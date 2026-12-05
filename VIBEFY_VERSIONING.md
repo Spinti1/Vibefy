@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.104**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.105**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+
+0.4.105: Reserve the full desktop volume track beside playback controls, including with Track Peek enabled. Skip idle visualizer work and reduce repeated playlist and lyric processing during playback.
 
 For each future user-requested functional update, increment the Vibefy patch version once, update Cargo.toml and the root package in Cargo.lock, and record the changes here. Do not auto-update this fork from the Spotifast release feed.
 

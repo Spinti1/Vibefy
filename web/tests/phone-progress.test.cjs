@@ -3,7 +3,7 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../public/play
 function progress(duration){
  const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{value:0,max:100});return nodes.get(id);};let observed;
  const c={$:node,media:{duration,currentTime:45},current:()=>({duration:180}),seekingSlider:false,pendingAudioSeek:null,shownPosition:()=>45,time:n=>String(n),lyricLines:[],window:{},navigator:{},Event,document:{dispatchEvent(){observed=node('mini-seek').value;}}};
- vm.createContext(c);vm.runInContext(source.match(/function updatePosition\([^\n]+/)[0],c);return {c,node,observed:()=>observed};
+ vm.createContext(c);vm.runInContext(source.slice(source.indexOf('function lyricIndex('),source.indexOf("audio.addEventListener('timeupdate'")),c);return {c,node,observed:()=>observed};
 }
 test('unknown stream duration uses track metadata and notifies Nyan after the slider is updated',()=>{
  const p=progress(NaN);p.c.updatePosition();assert.equal(p.node('seek').max,180);assert.equal(p.node('mini-seek').max,180);assert.equal(p.node('mini-progress').value,.25);assert.equal(p.observed(),45);
@@ -15,12 +15,14 @@ test('position is published through MediaSession itself for lock-screen progress
 });
 
 test('lyric DOM updates only on line changes, including seeking backwards',()=>{
- const p=progress(200);let scans=0;const nodes=[0,1].map(()=>({classList:{toggle(){}},setAttribute(){},removeAttribute(){}}));
+ const p=progress(200);let writes=0;
+ const rows=[0,1].map(()=>({classList:{add(){writes++;},remove(){writes++;}},setAttribute(){},removeAttribute(){}}));
  Object.assign(p.c,{lyricLines:[{at:0},{at:60}],lyricOffset:0,activeLyric:-1,lyricScrollUntil:Infinity});
- p.c.document.querySelectorAll=()=>{scans++;return nodes;};
- p.c.updatePosition();p.c.updatePosition();assert.equal(scans,1);
- p.c.shownPosition=()=>80;p.c.updatePosition();assert.equal(scans,2);
- p.c.shownPosition=()=>20;p.c.updatePosition();assert.equal(scans,3);
+ p.node('lyrics-content').children=rows;
+ p.c.updatePosition();p.c.updatePosition();assert.equal(writes,1);
+ p.c.shownPosition=()=>80;p.c.updatePosition();assert.equal(writes,3);
+ p.c.shownPosition=()=>20;p.c.updatePosition();assert.equal(writes,5);
+ p.c.shownPosition=()=>-1;p.c.updatePosition();assert.equal(writes,6);
 });
 test('position updates never pull a dragged thumb back to the playing position',()=>{
  const p=progress(200);p.c.seekingSlider=true;p.node('seek').value=120;p.node('mini-seek').value=120;p.c.updatePosition();assert.equal(p.node('seek').value,120);assert.equal(p.node('mini-seek').value,120);assert.equal(p.node('position').textContent,'120');assert.equal(p.node('mini-progress').value,.6);

@@ -16,9 +16,9 @@
  function local(t){if(!t)return null;let uri;if(/^[A-Za-z0-9_-]{11}$/.test(t.id))uri='vibefy:youtube:'+t.id;else if(t.id?.startsWith('jv:')&&uuid.test(t.id.slice(3)))uri='vibefy:juicevault:'+t.id.slice(3);else return null;return {uri,title:t.title,artists:[{name:t.artist||''}],album:t.album||'',duration_ms:Math.round((t.duration||0)*1000),cover_url:t.image||null};}
  function send(p){if(socket?.readyState===WebSocket.OPEN){const s=JSON.stringify(p);if(s.length<=23000)socket.send(s);}}
  function broadcast(){if(!host)return;const s=bridge().snapshot(),t=local(s.track);let queue=(bridge().queue?.()||[]).map(local).filter(Boolean);const p={type:'state',snapshot:t?{track:t,position_ms:Math.min(86400000,Math.max(0,Math.round(s.position*1000))),playing:!s.paused}:null,queue};while(JSON.stringify(p).length>23000&&queue.length)queue.pop();send(p);}
- let pendingSeek=null,pendingPlaying=null;
+ let pendingSeek=null,pendingPlaying=null,lastRemoteQueue=null;
  function followState(t,s){const now=Date.now();if(pendingSeek&&(pendingSeek.uri!==s.track.uri||now-pendingSeek.at>6000||Math.abs(s.position_ms/1000-(pendingSeek.position+(s.playing?(now-pendingSeek.at)/1000:0)))<2))pendingSeek=null;if(pendingPlaying&&(pendingPlaying.uri!==s.track.uri||now-pendingPlaying.at>6000||s.playing===pendingPlaying.playing))pendingPlaying=null;if(pendingSeek||pendingPlaying)return;bridge().follow(t,(s.position_ms+(s.playing?rtt:0))/1000,!s.playing);}
- function leave(announce=true){pendingSeek=null;pendingPlaying=null;stopping=true;clearInterval(timer);clearTimeout(retryTimer);clearTimeout(connectTimer);if(host)send({type:'end'});socket?.close();socket=null;listeners=null;const followed=state.following;host=false;token=null;state.following=false;state.active=false;state.host=false;state.code='';window.vibefyJamRoom?.activate(false);state.queue=[];state.sharedControls=false;if(followed)bridge()?.followMode(false);controls(false);$('jam-invite-row').hidden=true;const note=$('jam-notice');if(note)note.hidden=true;if(announce)status('Session ended.');}
+ function leave(announce=true){lastRemoteQueue=null;pendingSeek=null;pendingPlaying=null;stopping=true;clearInterval(timer);clearTimeout(retryTimer);clearTimeout(connectTimer);if(host)send({type:'end'});socket?.close();socket=null;listeners=null;const followed=state.following;host=false;token=null;state.following=false;state.active=false;state.host=false;state.code='';window.vibefyJamRoom?.activate(false);state.queue=[];state.sharedControls=false;if(followed)bridge()?.followMode(false);controls(false);$('jam-invite-row').hidden=true;const note=$('jam-notice');if(note)note.hidden=true;if(announce)status('Session ended.');}
  function connect(){
   if(stopping)return;
   clearTimeout(connectTimer);welcomed=false;
@@ -28,7 +28,23 @@
   ws.onmessage=e=>{if(ws!==socket||typeof e.data!=='string'||e.data.length>64000)return;let p;try{p=JSON.parse(e.data);}catch{return;}if(!p||typeof p!=='object')return;
    if(p.type==='welcome'){clearTimeout(connectTimer);const first=!state.following;welcomed=true;attempt=0;state.active=true;state.host=host;state.code=code;window.vibefyJamRoom?.activate(true);state.following=!host;if(!host)bridge().followMode(true);status(host?'Hosting · code '+code.match(/.{4}/g).join('-'):'Joined session · waiting for the host');if(!host&&first)notify('Joined the Jam. Press Play if your browser asks.');clearInterval(timer);timer=setInterval(()=>{broadcast();if(Date.now()-lastPing>10000){lastPing=Date.now();send({type:'ping',echo:lastPing});}},1000);broadcast();return;}
    if(p.type==='pong'&&p.echo===lastPing){rtt=Math.min(1500,Math.max(0,(Date.now()-lastPing)/2));return;}
-   if(p.type==='state'){const count=Math.min(24,Math.max(0,Number(p.listeners)||0));if(listeners!==null&&count>listeners)notify(count-listeners===1?'A listener joined your Jam.':`${count-listeners} listeners joined your Jam.`);listeners=count;state.sharedControls=p.shared_controls===true;state.queue=Array.isArray(p.queue)?p.queue.slice(0,100).map(remote).filter(Boolean):[];bridge().refreshQueue?.();window.vibefyJamRoom?.update({...p,track:remote(p.snapshot?.track),queue:state.queue});if(host){status(`Hosting · ${count} listeners · code ${code.match(/.{4}/g).join('-')}`);return;}const s=p.snapshot,t=remote(s?.track);if(!s||!t){status('Joined session · waiting for a YouTube or JuiceVault recording…');bridge().pause?.();return;}if(typeof s.playing!=='boolean'||!Number.isFinite(s.position_ms)||s.position_ms<0||s.position_ms>86400000)return;status(s.playing?'Joined session · following host · press Play if needed':'Joined session · host paused');followState(t,s);return;}
+   if(p.type==='state'){
+    const count=Math.min(24,Math.max(0,Number(p.listeners)||0));
+    if(listeners!==null&&count>listeners)notify(count-listeners===1?'A listener joined your Jam.':`${count-listeners} listeners joined your Jam.`);
+    listeners=count;
+    const controlsChanged=state.sharedControls!==(p.shared_controls===true);
+    state.sharedControls=p.shared_controls===true;
+    const rows=Array.isArray(p.queue)?p.queue.slice(0,100):[],key=JSON.stringify(rows);
+    const queueChanged=lastRemoteQueue!==key;
+    if(queueChanged){lastRemoteQueue=key;state.queue=rows.map(remote).filter(Boolean);}
+    if(!host&&(queueChanged||controlsChanged))bridge().refreshQueue?.();
+    const s=p.snapshot,t=remote(s?.track);
+    window.vibefyJamRoom?.update({...p,track:t,queue:state.queue});
+    if(host){status(`Hosting · ${count} listeners · code ${code.match(/.{4}/g).join('-')}`);return;}
+    if(!s||!t){status('Joined session · waiting for a YouTube or JuiceVault recording…');bridge().pause?.();return;}
+    if(typeof s.playing!=='boolean'||!Number.isFinite(s.position_ms)||s.position_ms<0||s.position_ms>86400000)return;
+    status(s.playing?'Joined session · following host · press Play if needed':'Joined session · host paused');followState(t,s);return;
+   }
    if(p.type==='add'&&host){const t=remote(p.track);if(t)bridge().enqueue(t);broadcast();return;}
    if(p.type==='control'&&host){if(bridge().control?.(p))broadcast();return;}
    if(p.type==='notice'||p.type==='error'){if(p.type==='error'){pendingSeek=null;pendingPlaying=null;}const message=String(p.message||'Jam notification').slice(0,200);status(message);notify(message);}

@@ -73,7 +73,7 @@ test('an asynchronous YouTube seek never snaps the visible slider back to its ol
  const p=player();p.queue=[jv];p.index=0;p.audio.duration=200;p.audio.currentTime=110;p.audio.paused=true;
  let destination;Object.defineProperty(p.media,'currentTime',{get:()=>p.audio.currentTime,set:value=>{destination=value;}});
  p.window.vibefyJam={following:true,seek:()=>true};p.window.vibefyPlayerBridge.seek(67);
- vm.runInContext(source.match(/function updatePosition\([^\n]+/)[0]+'\nupdatePosition();',p);
+ vm.runInContext(source.slice(source.indexOf('function lyricIndex('),source.indexOf("audio.addEventListener('timeupdate'"))+'\nupdatePosition();',p);
  assert.equal(destination,67);assert.equal(p.audio.currentTime,110);assert.equal(p.$('seek').value,67);assert.equal(p.$('mini-seek').value,67);
  vm.runInContext('updatePosition();',p);assert.equal(p.$('seek').value,67);
  p.audio.currentTime=67;vm.runInContext('updatePosition();',p);assert.equal(p.$('seek').value,67);assert.equal(p.optimisticSeek,null);

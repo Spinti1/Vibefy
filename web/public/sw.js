@@ -1,4 +1,4 @@
-const CACHE='vibefy-shell-127';
+const CACHE='vibefy-shell-128';
 async function offlineAudio(request){
  const cache=await caches.open('vibefy-offline-audio-v1');
  const file=await cache.match(request.url);
@@ -17,6 +17,40 @@ async function offlineAudio(request){
   'Content-Range':'bytes '+start+'-'+end+'/'+size,'Content-Length':String(end-start+1)}});
 }
 const SHELL=['/mobile-media.js','/phone-gestures.js','/phone-player.js','/phone-player.css','/offline-playlists.js','/listening-stats.js','/unreleased-world.js','/audio-catalog.js','/browser-sessions.js','/browser-audio-session.js','/native-playback.js','/phone-experience.js','/phone-experience.css','/install-app.js','/install-app.css','/web','/app','/phone','/device.js','/youtube-account.js','/web-library.js','/playlist-share.js','/playlist-scanner.js','/mobile-mods.js','/mobile.css','/web.css','/workspace.css','/native-ui.css','/jam-player.css','/jam-room.css','/jam-room.js','/native-ui.js','/web-settings.js','/assets/ui-icons.svg','/player.js','/jam.js','/source-player.js','/embedded-player.js','/player.css','/style.css','/assets/icon.png','/manifest.webmanifest'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
-self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('vibefy-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
-self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==location.origin||u.pathname.startsWith('/api/'))return;if(/^\/offline-audio\/[a-f0-9]{64}$/.test(u.pathname)){e.respondWith(offlineAudio(e.request));return;}if(SHELL.includes(u.pathname))e.respondWith(fetch(e.request).then(r=>{if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return r}).catch(()=>caches.match(e.request,{ignoreSearch:true}).then(r=>r||Response.error())))});
+const playerRoutes=new Set(['/web','/app','/phone']);
+async function installShell(){
+ const cache=await caches.open(CACHE);
+ const page=await fetch('/web',{cache:'reload'});
+ if(!page.ok)throw Error('Cannot cache the player');
+ const html=await page.clone().text();
+ const assets=new Map(SHELL.filter(path=>!playerRoutes.has(path)).map(path=>[path,path]));
+ for(const match of html.matchAll(/(?:src|href)="(\/[\w./-]+)\?v=([\w.-]+)"/g)){
+  if(assets.has(match[1]))assets.set(match[1],match[1]+'?v='+match[2]);
+ }
+ await cache.addAll([...assets.values()]);
+ await Promise.all([...playerRoutes].map(path=>cache.put(path,page.clone())));
+ await self.skipWaiting();
+}
+self.addEventListener('install',event=>event.waitUntil(installShell()));
+self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('vibefy-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
+async function fromShell(request,url){
+ const cache=await caches.open(CACHE);
+ if(!playerRoutes.has(url.pathname)&&/^\?v=[\w.-]+$/.test(url.search)){
+  const stored=await cache.match(request);
+  if(stored)return stored;
+ }
+ try{
+  return await fetch(request);
+ }catch{
+  return (await cache.match(url.pathname,{ignoreSearch:true}))||Response.error();
+ }
+}
+self.addEventListener('fetch',event=>{
+ const request=event.request,url=new URL(request.url);
+ if(request.method!=='GET'||url.origin!==location.origin)return;
+ if(/^\/offline-audio\/[a-f0-9]{64}$/.test(url.pathname)){
+  event.respondWith(offlineAudio(request));
+ }else if(SHELL.includes(url.pathname)){
+  event.respondWith(fromShell(request,url));
+ }
+});

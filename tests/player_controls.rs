@@ -160,6 +160,42 @@ fn direct_http_ignores_environment_proxy() {
     worker.join().unwrap();
 }
 #[test]
+fn volume_track_has_full_width_with_or_without_track_peek() {
+    let mut app = player_fixture();
+    for peek in [false, true] {
+        app.settings.addons.set(addons::Id::TrackPeek, peek);
+        for (width, light) in [(900.0, true), (1280.0, false), (760.0, false)] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            if light {
+                ctx.set_visuals(egui::Visuals::light());
+            }
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 640.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| spotifast::ui::player_bar::show(&mut app, ui),
+            );
+            let slider = ctx
+                .read_response(egui::Id::new("volume-slider"))
+                .unwrap()
+                .rect;
+            assert!(slider.left() > width / 2.0 && slider.right() < width);
+            if width >= 900.0 {
+                assert_eq!(slider.width(), 100.0);
+            } else {
+                assert!((24.0..100.0).contains(&slider.width()));
+            }
+        }
+    }
+    app.backend.shutdown();
+}
+
+#[test]
 fn distinct_lyrics_and_visualizer_controls_are_present() {
     let mut app = player_fixture();
     let ctx = egui::Context::default();

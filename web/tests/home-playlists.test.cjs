@@ -8,6 +8,7 @@ test('back from a playlist returns Home and empty legacy library routes resolve 
 test('bulk playlist loading persists each completed playlist and renders the library once',()=>{
  const renders={home:0,playlist:0},saved=[];
  const context={
+  lyricIndex(){},
   window:{},state:{collections:[]},BLANK:()=>({collections:[]}),
   normalizeLibrary:value=>value,persist(){saved.push(structuredClone(context.state.collections));},
   renderCollections(){renders.home++;},renderCollection(){renders.playlist++;},

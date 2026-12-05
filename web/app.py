@@ -6,7 +6,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -32,6 +32,7 @@ app.include_router(stats_router)
 VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST = re.compile(r"^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$")
 CACHE = OrderedDict()
+IN_FLIGHT = {}
 LOCK = threading.Lock()
 LIMITS = defaultdict(deque)
 SLOTS = threading.BoundedSemaphore(4)
@@ -43,13 +44,27 @@ def cached(key, ttl, work):
         if found and found[0] > time.monotonic():
             CACHE.move_to_end(key)
             return found[1]
-    value = work()
-    with LOCK:
-        CACHE[key] = (time.monotonic() + ttl, value)
-        CACHE.move_to_end(key)
-        while len(CACHE) > 128:
-            CACHE.popitem(last=False)
-    return value
+        pending = IN_FLIGHT.get(key)
+        owner = pending is None
+        if owner:
+            pending = IN_FLIGHT[key] = Future()
+    if not owner:
+        return pending.result()
+    try:
+        value = work()
+        with LOCK:
+            CACHE[key] = (time.monotonic() + ttl, value)
+            CACHE.move_to_end(key)
+            while len(CACHE) > 128:
+                CACHE.popitem(last=False)
+        pending.set_result(value)
+        return value
+    except BaseException as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with LOCK:
+            del IN_FLIGHT[key]
 
 def safe_art(value):
     try:

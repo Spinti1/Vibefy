@@ -14,9 +14,9 @@ const ORIGIN: &str = "https://vibefy-neon.vercel.app";
 pub struct Stats {
     pub milliseconds: u64,
     pub plays: u64,
-    pub tracks: BTreeMap<String, Entry>,
-    pub playlists: BTreeMap<String, Entry>,
-    pub artists: BTreeMap<String, Entry>,
+    pub(crate) tracks: BTreeMap<String, Entry>,
+    pub(crate) playlists: BTreeMap<String, Entry>,
+    pub(crate) artists: BTreeMap<String, Entry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -50,7 +50,7 @@ impl Stats {
         }
     }
 
-    pub fn top(entries: &BTreeMap<String, Entry>) -> &str {
+    pub(crate) fn top(entries: &BTreeMap<String, Entry>) -> &str {
         entries
             .values()
             .max_by_key(|entry| (entry.plays, entry.milliseconds))

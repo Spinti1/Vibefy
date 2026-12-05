@@ -42,8 +42,7 @@
  for(const event of ['pointerdown','touchstart','wheel','keydown'])lines.addEventListener(event,holdScroll,{passive:true});
  function paint(position){
   if(!words.length||words[0].at===null)return;
-  let next=-1;
-  for(let i=0;i<words.length&&words[i].at<=position;i++)next=i;
+  const next=bridge.lyricIndex(words,position,active);
   if(active===next)return;
   if(active>=0){lines.children[active].classList.remove('current');lines.children[active].removeAttribute('aria-current');}
   active=next;

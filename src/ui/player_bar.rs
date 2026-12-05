@@ -93,11 +93,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 egui::Stroke::new(1.0, palette.outline),
             );
             let width = rect.width();
-            let side = if app.settings.addons.active(crate::addons::Id::TrackPeek) {
+            let preferred_side = if app.settings.addons.active(crate::addons::Id::TrackPeek) {
                 (width * 0.24).clamp(225.0, 300.0)
             } else {
                 (width * 0.3).clamp(200.0, 420.0)
             };
+            let side = preferred_side
+                .max(EXTRAS_BUTTON_ROW + VOLUME_TRACK_WIDTH)
+                .min(((width - transport_width()) * 0.5 - TRANSPORT_GAP).max(0.0));
             let cy = rect.center().y;
             let left = Rect::from_min_max(rect.min, pos2(rect.left() + side, rect.bottom()));
             let center = Rect::from_min_max(
@@ -119,12 +122,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .max_rect(right_band)
                     .layout(Layout::right_to_left(Align::Center)),
             );
-            let transport_right = if app.settings.addons.active(crate::addons::Id::TrackPeek) {
-                center.right()
-            } else {
-                center.center().x + transport_width() / 2.0
-            };
-            extras(app, &mut right_ui, now.as_ref(), transport_right);
+            extras(app, &mut right_ui, now.as_ref());
         });
 }
 
@@ -137,6 +135,11 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
     use crate::vis;
     let mode = app.settings.player_bar_vis;
     let sounding = now.is_some_and(|now| (now.playing || now.loading) && now.local);
+    if mode == PlayerBarVis::Off
+        || (!sounding && (mode == PlayerBarVis::Waveform || app.player_bar_analyser.settled()))
+    {
+        return false;
+    }
     let dark = ui.visuals().dark_mode;
     let colours = vis_colours(app.now_playing_palette(), app.palette.accent, dark);
     // Over a light bar the same colour paints more strongly, or white
@@ -146,9 +149,6 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
     match mode {
         PlayerBarVis::Off => false,
         PlayerBarVis::Spectrum => {
-            if !sounding && app.player_bar_analyser.settled() {
-                return false;
-            }
             let mut samples = [0.0; vis::WIDE_SAMPLES];
             if sounding {
                 app.winamp.tap.window_into(&mut samples, vis::LAG);
@@ -161,9 +161,6 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
             sounding || !app.player_bar_analyser.settled()
         }
         PlayerBarVis::Waveform => {
-            if !sounding {
-                return false;
-            }
             // Winamp's scope with a column every eight points or so.
             let count = (rect.width() / 8.0).clamp(75.0, 320.0) as usize;
             let mut storage = [0.0; 320 * vis::SCOPE_STEP];
@@ -929,28 +926,27 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     );
 }
 
-fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
+const VOLUME_TRACK_WIDTH: f32 = 100.0;
+const EXTRAS_GAP: f32 = 4.0;
+// Lyrics, visualizers, queue, devices, mute and fullscreen, plus the device separator.
+const EXTRAS_BUTTON_ROW: f32 = 6.0 * (18.0 + theme::ICON_BUTTON_PAD + EXTRAS_GAP) + 4.0;
+
+fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>) {
     let palette = app.palette;
-    let fullscreen = true;
-    ui.spacing_mut().item_spacing.x = if ui.max_rect().width() < 270.0 {
-        2.0
-    } else {
-        6.0
-    };
-    if fullscreen
-        && theme::icon_button(
-            ui,
-            if ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-                Icon::Shrink
-            } else {
-                Icon::Expand
-            },
-            18.0,
-            palette.secondary,
-            palette.text,
-            "Fullscreen",
-        )
-        .clicked()
+    ui.spacing_mut().item_spacing.x = EXTRAS_GAP;
+    if theme::icon_button(
+        ui,
+        if ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            Icon::Shrink
+        } else {
+            Icon::Expand
+        },
+        18.0,
+        palette.secondary,
+        palette.text,
+        "Fullscreen",
+    )
+    .clicked()
     {
         app.actions.push(Action::ToggleFullscreen);
     }
@@ -966,20 +962,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     // change it.
     let adjustable = now.is_none_or(|now| now.can_set_volume);
     let wheel_step = (app.settings.volume_scroll_step.clamp(1, 20) as f32) / 100.0;
-    // Keep both lyrics buttons available on narrow windows. The slider
-    // yields space before any of the transport controls are crowded.
-    let room = ui.max_rect().right() - transport_right - TRANSPORT_GAP;
-    let slider_width = (room
-        - (5.0
-            + if app.settings.addons.available_visualizers().next().is_some() {
-                1.0
-            } else {
-                0.0
-            }
-            + if fullscreen { 1.0 } else { 0.0 })
-            * (18.0 + theme::ICON_BUTTON_PAD)
-        - 40.0)
-        .clamp(if fullscreen { 24.0 } else { 36.0 }, 92.0);
+    let slider_width = (ui.max_rect().width() - EXTRAS_BUTTON_ROW).clamp(24.0, VOLUME_TRACK_WIDTH);
     let controls = ui.add_enabled_ui(adjustable, |ui| {
         match thin_slider(
             ui,
@@ -1113,7 +1096,8 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
                 .push(Action::Addon(crate::addons::Command::Fullscreen));
         }
     }
-    if now.is_none_or(|now| !app.spicy.known_missing(&now.uri))
+    let missing = now.filter(|now| app.spicy.known_missing(&now.uri));
+    if missing.is_none()
         && theme::icon_button(
             ui,
             Icon::Mic,
@@ -1130,7 +1114,17 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     {
         app.actions.push(Action::ToggleSpicyLyrics);
     }
-    if let Some(now) = now.filter(|now| app.spicy.known_missing(&now.uri)) {
+    if let Some(now) = missing.filter(|now| now.uri.starts_with("vibefy:juicevault:"))
+        && theme::icon_button(
+            ui,
+            Icon::Search,
+            18.0,
+            palette.secondary,
+            palette.text,
+            "Find lyrics on Genius · opens your browser",
+        )
+        .clicked()
+    {
         let artist = now
             .artists
             .iter()
@@ -1138,18 +1132,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             .collect::<Vec<_>>()
             .join(" ");
         if let Some(url) = crate::spicy_lyrics::juice_genius_search(&now.uri, &now.title, &artist) {
-            if theme::icon_button(
-                ui,
-                Icon::Search,
-                18.0,
-                palette.secondary,
-                palette.text,
-                "Find lyrics on Genius · opens your browser",
-            )
-            .clicked()
-            {
-                app.actions.push(Action::OpenUrl(url));
-            }
+            app.actions.push(Action::OpenUrl(url));
         }
     }
 }
