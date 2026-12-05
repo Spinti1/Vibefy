@@ -59,7 +59,7 @@ fn rows(app: &App, provider: u8, needle: &str, sort: u8) -> Vec<Row> {
         }
     }
     for (i, account) in app.music_accounts.iter().enumerate() {
-        if !account.connected
+        if i == 0 || !account.connected
             || (i == 1 && !app.settings.addons.active(crate::addons::Id::JuiceVault))
         {
             continue;
@@ -280,7 +280,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if provider == 0 || provider == 1 {
                     ui.small("Create a playlist or import a public Spotify playlist from Home.");
                 } else if provider == 2 && !app.music_accounts[0].connected {
-                    ui.small("Connect YouTube in Settings to load its playlists.");
+                    ui.small("Connect YouTube on Home to load its playlists.");
                 }
             }
             let columns = if app.settings.sidebar_grid {

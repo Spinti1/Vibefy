@@ -388,12 +388,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut any_visible = false;
     let open_folder = gettext(locale, "Open folder");
 
-    if needle.is_empty() || "connected accounts google youtube juicevault login".contains(&needle) {
-        any_visible = true;
-        section(ui, &palette, "Connected music accounts", |ui| {
-            super::music_accounts::show(app, ui);
-        });
-    }
     let (status, detail, action) = match &app.local_playback {
         crate::backend::LocalPlayback::Ready { .. } => (
             pgettext(locale, "playback status", "Ready"),

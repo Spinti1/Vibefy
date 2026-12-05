@@ -150,7 +150,7 @@ fn music_cache_separates_categories_and_is_bounded() {
     assert!(state.cached("7", Filter::Songs).is_some());
 }
 #[test]
-fn videos_are_rejected_in_every_filter_browse_and_continuation() {
+fn music_clips_are_audio_sources_in_search_browse_and_continuation() {
     let mut video = row("abcdefghijk", "Official video");
     video["musicResponsiveListItemRenderer"]["musicVideoType"] = "MUSIC_VIDEO_TYPE_OMV".into();
     let mut unknown = row("bbbbbbbbbbb", "Unclassified clip");
@@ -159,20 +159,39 @@ fn videos_are_rejected_in_every_filter_browse_and_continuation() {
         let value =
             json!({"contents":[video.clone(),unknown.clone(),row("iEtJQmv7-LY","Digital Bath")]});
         let parsed = music::parse(&value, filter).unwrap();
-        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries.len(), 3);
         assert_eq!(parsed.entries[0].kind, Kind::Song);
-        assert_eq!(music::parse_browse(&value).unwrap().entries.len(), 1);
+        assert_eq!(music::parse_browse(&value).unwrap().entries.len(), 3);
         let page = json!({"continuationContents":{"musicShelfContinuation":{"contents":[video.clone(),unknown.clone()]}}});
-        assert!(music::parse(&page, filter).unwrap().entries.is_empty());
+        assert_eq!(music::parse(&page, filter).unwrap().entries.len(), 2);
     }
     assert!(Filter::ALL.iter().all(|f| f.label() != "Videos"));
 }
 #[test]
-fn video_cards_are_never_relabelled_as_songs() {
+fn music_video_cards_use_the_same_audio_track_rows() {
     let value = json!({"contents":[{"musicCardShelfRenderer":{"title":{"runs":[{"text":"Official clip"}]},"subtitle":{"runs":[{"text":"Video • Artist • 3:00"}]},"onTap":{"watchEndpoint":{"videoId":"abcdefghijk"}}}}]});
     for filter in Filter::ALL {
-        assert!(music::parse(&value, filter).unwrap().entries.is_empty());
+        assert_eq!(
+            music::parse(&value, filter).unwrap().entries[0].kind,
+            Kind::Song
+        );
     }
+}
+#[test]
+fn search_borrows_a_matching_cover_while_retaining_the_clip_for_playback() {
+    let mut clip = row("abcdefghijk", "Digital Bath (Official Video)");
+    let value = &mut clip["musicResponsiveListItemRenderer"];
+    value["thumbnail"] = json!({"thumbnails":[{"url":"https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg","width":480,"height":360}]});
+    value["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        .as_array_mut().unwrap().truncate(1);
+    let mut parsed = music::parse(&json!({"contents":[clip,row("iEtJQmv7-LY","Digital Bath")]}), Filter::Songs).unwrap();
+    assert!(parsed.entries[0].image.is_none());
+    music::rank_results(&mut parsed, "Digital Bath");
+    let clip = parsed.entries.iter().find(|e| e.id == "abcdefghijk").unwrap();
+    assert!(clip.image.as_deref().is_some_and(music::is_album_art));
+    let track = clip.track.as_ref().unwrap();
+    assert_eq!(track.art_small_url, clip.image);
+    assert_eq!(track.uri, "vibefy:youtube:abcdefghijk");
 }
 #[test]
 fn imports_prefer_main_thumbnails_over_larger_numbered_video_frames() {

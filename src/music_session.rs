@@ -1,7 +1,7 @@
 //! YouTube Music sessions: dedicated first-party window and legacy connections.
 //! Protocol reference: sigma67/ytmusicapi (see CREDITS.md); no Python runtime.
 use crate::{addons::Collection, music_accounts::LibraryPlaylist, settings::ProxyConfig};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -17,18 +17,40 @@ pub enum Failure {
     Rejected(u16),
     #[error("YouTube Music did not confirm the change; verify the playlist before retrying")]
     Unconfirmed,
+    #[error("The YouTube copy is no longer available. Click Save to YouTube to create it again.")]
+    PlaylistMissing,
 }
 
 const ORIGIN: &str = "https://music.youtube.com";
 const MAX_SESSION: usize = 64 * 1024;
 
-fn managed_prefix(current: &[(String, String)], desired: &[String]) -> usize {
-    current
+pub fn pending_playlist_additions(current: &[(String, String)], desired: &[String]) -> Vec<String> {
+    let present: HashSet<_> = current.iter().map(|(video, _)| video).collect();
+    let mut unique = HashSet::new();
+    desired
         .iter()
-        .map(|(video, _)| video)
-        .zip(desired)
-        .take_while(|(a, b)| a == b)
-        .count()
+        .filter(|video| !present.contains(video) && unique.insert(*video))
+        .cloned()
+        .collect()
+}
+
+/// Music may display an audio counterpart while the playlist still stores the
+/// requested video. Trust only an explicit same-row like target as that alias.
+pub fn playlist_row_video<'a>(row: &'a Value, desired: &HashSet<&str>) -> Option<&'a str> {
+    let video = row.pointer("/playlistItemData/videoId")?.as_str()?;
+    if desired.contains(video) {
+        return Some(video);
+    }
+    if let Some(buttons) = row.pointer("/menu/menuRenderer/topLevelButtons").and_then(Value::as_array) {
+        for button in buttons {
+            if let Some(original) = button.pointer("/likeButtonRenderer/target/videoId").and_then(Value::as_str) {
+                if crate::addons::valid_video_id(original) && desired.contains(original) {
+                    return Some(original);
+                }
+            }
+        }
+    }
+    Some(video)
 }
 
 fn find_section<'a>(value: &'a Value, key: &str, depth: usize) -> Option<&'a Value> {
@@ -43,6 +65,15 @@ fn find_section<'a>(value: &'a Value, key: &str, depth: usize) -> Option<&'a Val
         Value::Array(list) => list.iter().find_map(|v| find_section(v, key, depth + 1)),
         _ => None,
     }
+}
+
+/// A deleted browse ID can return HTTP 200 with response context only.
+/// Other unsupported pages must not be mistaken for a deleted playlist.
+pub fn missing_playlist_response(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.get("responseContext").is_some_and(Value::is_object)
+            && object.keys().all(|key| matches!(key.as_str(), "responseContext" | "trackingParams" | "microformat"))
+    })
 }
 
 fn playlist_section(value: &Value) -> Result<&Value> {
@@ -211,8 +242,32 @@ impl Session {
             browser_proxy: proxy.clone(),
         })
     }
+    pub async fn connect_hosted_google(proxy: &ProxyConfig, account: Option<&str>) -> Result<Self> {
+        let google = crate::google_youtube::Session::connect_hosted(proxy, account).await?;
+        Ok(Self {
+            cookie: String::new(),
+            account: account.unwrap_or_default().to_owned(),
+            page: None,
+            google: Some(google),
+            browser: None,
+            browser_proxy: proxy.clone(),
+        })
+    }
+
+    pub(crate) fn stats_google_ready(&self) -> bool {
+        self.google.as_ref().is_some_and(crate::google_youtube::Session::stats_google_ready)
+    }
+
+    pub(crate) async fn stats_token(&self, proxy: &ProxyConfig) -> Result<Option<(&str, String)>> {
+        match &self.google {
+            Some(google) => google.stats_token(proxy).await,
+            None => Ok(None),
+        }
+    }
     pub fn append_batch_size(&self) -> usize {
-        if self.google.is_some() { 1 } else { 50 }
+        // Individual writes preserve ordering if YouTube partially accepts a
+        // request. Confirmed replies avoid extra reads between songs.
+        1
     }
     pub async fn display_name(&self, proxy: &ProxyConfig) -> Result<String> {
         if let Some(google) = &self.google {
@@ -487,7 +542,8 @@ impl Session {
     }
     pub async fn identity(&self, proxy: &ProxyConfig) -> Result<(String, String)> {
         if let Some(google) = &self.google {
-            return google.identity(proxy).await;
+            let (channel, name) = google.identity(proxy).await?;
+            return Ok((if self.account.is_empty() { channel } else { self.account.clone() }, name));
         }
         let value = self
             .post(
@@ -524,6 +580,7 @@ impl Session {
         let value = self
             .request(&Self::client(proxy)?, None, &format!("VL{id}"))
             .await?;
+        ensure!(!missing_playlist_response(&value), Failure::PlaylistMissing);
         Ok(playlist_details(&value))
     }
     pub async fn create_unlisted(
@@ -553,13 +610,12 @@ impl Session {
     /// owned by somebody else. The server authorizes the write again.
     pub async fn delete(&self, proxy: &ProxyConfig, id: &str) -> Result<()> {
         ensure!(
-            self.google.is_none(),
-            "Reconnect YouTube before deleting playlists"
-        );
-        ensure!(
             valid_playlist_id(id) && id.starts_with("PL"),
             "Only ordinary owned YouTube playlists can be deleted"
         );
+        if let Some(google) = &self.google {
+            return google.delete(proxy, id).await;
+        }
         let value = match self
             .request(&Self::client(proxy)?, None, &format!("VL{id}"))
             .await
@@ -610,6 +666,25 @@ impl Session {
         );
         Ok(())
     }
+    pub async fn move_video(&self, proxy: &ProxyConfig, playlist: &str, song: &str, anchor: &str, down: bool) -> Result<()> {
+        self.google.as_ref().context("Connect with Google to change the order on YouTube.")?
+            .move_video(proxy, playlist, song, anchor, down).await
+    }
+
+    pub async fn remove_video(&self, proxy: &ProxyConfig, playlist: &str, video: &str) -> Result<()> {
+        ensure!(valid_playlist_id(playlist) && crate::addons::valid_video_id(video), "Invalid YouTube playlist item");
+        if let Some(google) = &self.google { return google.remove_video(proxy, playlist, video).await; }
+        let rows = self.managed_rows(proxy, playlist, &[video.to_owned()]).await?;
+        let actions: Vec<_> = rows.into_iter().filter(|(id, _)| id == video)
+            .map(|(id,set)| json!({"action":"ACTION_REMOVE_VIDEO","removedVideoId":id,"setVideoId":set})).collect();
+        let client = Self::client(proxy)?;
+        for chunk in actions.chunks(50) {
+            let response = self.post(&client,"browse/edit_playlist",
+                json!({"playlistId":playlist,"actions":chunk}),None).await?;
+            ensure!(response["status"].as_str()==Some("STATUS_SUCCEEDED"),Failure::Unconfirmed);
+        }
+        Ok(())
+    }
     pub async fn append(&self, proxy: &ProxyConfig, id: &str, videos: &[String]) -> Result<bool> {
         if let Some(google) = &self.google {
             return google.append(proxy, id, videos).await;
@@ -621,7 +696,12 @@ impl Session {
                 && videos.iter().all(|id| crate::addons::valid_video_id(id)),
             "Invalid playlist addition"
         );
-        let actions: Vec<_> = videos.iter().map(|id|json!({"action":"ACTION_ADD_VIDEO","addedVideoId":id,"dedupeOption":"DEDUPE_OPTION_SKIP"})).collect();
+        // Do not bypass YouTube's duplicate check. DEDUPE_OPTION_SKIP means
+        // skip that check, not skip an already-present video.
+        let actions: Vec<_> = videos
+            .iter()
+            .map(|id| json!({"action":"ACTION_ADD_VIDEO","addedVideoId":id}))
+            .collect();
         let value = self
             .post(
                 &Self::client(proxy)?,
@@ -677,7 +757,7 @@ impl Session {
             "The Music library exceeded the supported page limit; no partial library was saved"
         )
     }
-    /// Reconcile only a Vibefy-created copy, using server row identities for removals.
+    /// Add missing songs only to a verified Vibefy-created copy.
     /// Every retry reads the current list first, including after an interrupted write.
     pub async fn sync_managed(
         &self,
@@ -686,10 +766,6 @@ impl Session {
         marker: &str,
         desired: &[String],
     ) -> Result<()> {
-        ensure!(
-            self.google.is_none(),
-            "Reconnect YouTube to update this backup"
-        );
         ensure!(
             valid_playlist_id(id)
                 && desired.len() <= 20_000
@@ -701,48 +777,61 @@ impl Session {
             private && description.contains(marker),
             "This playlist is no longer a private or unlisted Vibefy backup"
         );
-        let current = self.managed_rows(proxy, id).await?;
-        let prefix = managed_prefix(&current, desired);
-        for batch in current[prefix..].chunks(50) {
-            let actions:Vec<_>=batch.iter().map(|(video,set)|json!({"action":"ACTION_REMOVE_VIDEO","removedVideoId":video,"setVideoId":set})).collect();
-            let value = self
-                .post(
-                    &Self::client(proxy)?,
-                    "browse/edit_playlist",
-                    json!({"playlistId":id,"actions":actions}),
-                    None,
-                )
-                .await?;
-            ensure!(
-                value["status"].as_str() == Some("STATUS_SUCCEEDED"),
-                Failure::Unconfirmed
-            );
+        let current = self.managed_rows(proxy, id, desired).await?;
+        let additions = pending_playlist_additions(&current, desired);
+        // Complete additions first. An interrupted save must never shrink a
+        // previously usable playlist by deleting its tail before it can refill it.
+        for batch in additions.chunks(self.append_batch_size()) {
+            // A successful HTTP/status response can still apply only some
+            // actions. Re-read before retrying, including after a timeout.
+            let mut missing = batch.to_vec();
+            for attempt in 0..3 {
+                let sent = self.append(proxy, id, &missing).await;
+                if matches!(sent, Ok(true)) {
+                    break;
+                }
+                if matches!(
+                    sent.as_ref()
+                        .err()
+                        .and_then(|e| e.downcast_ref::<Failure>()),
+                    Some(Failure::RateLimited(_) | Failure::Rejected(_) | Failure::NotSent)
+                ) {
+                    sent?;
+                }
+                let mut rows = self.managed_rows(proxy, id, desired).await?;
+                for delay in [1, 2] {
+                    if batch
+                        .iter()
+                        .all(|v| rows.iter().any(|(found, _)| found == v))
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    rows = self.managed_rows(proxy, id, desired).await?;
+                }
+                missing = pending_playlist_additions(&rows, batch);
+                if missing.is_empty() {
+                    break;
+                }
+                ensure!(attempt < 2, Failure::Unconfirmed);
+            }
         }
-        // Read back removals before adding, so an uncertain deletion never duplicates songs.
-        let remaining = self.managed_rows(proxy, id).await?;
-        ensure!(
-            remaining
-                .iter()
-                .map(|(v, _)| v)
-                .eq(desired[..prefix].iter()),
-            Failure::Unconfirmed
-        );
-        for batch in desired[prefix..].chunks(self.append_batch_size()) {
-            self.append(proxy, id, batch).await?;
-        }
-        let result = self.managed_rows(proxy, id).await?;
-        ensure!(
-            result.iter().map(|(v, _)| v).eq(desired.iter()),
-            Failure::Unconfirmed
-        );
+        let result = self.managed_rows(proxy, id, desired).await?;
+        // Copy updates are additions-only. Songs added on YouTube, their order
+        // and existing occurrences remain untouched.
+        let present: HashSet<_> = result.iter().map(|(video, _)| video.as_str()).collect();
+        ensure!(desired.iter().all(|video| present.contains(video.as_str())), Failure::Unconfirmed);
         Ok(())
     }
-    async fn managed_rows(&self, proxy: &ProxyConfig, id: &str) -> Result<Vec<(String, String)>> {
-        fn rows(value: &Value, result: &mut Vec<(String, String)>, depth: usize) -> Result<()> {
+    async fn managed_rows(&self, proxy: &ProxyConfig, id: &str, desired: &[String]) -> Result<Vec<(String, String)>> {
+        if let Some(google) = &self.google {
+            return google.playlist_rows(proxy, id).await;
+        }
+        fn rows(value: &Value, result: &mut Vec<(String, String)>, desired: &HashSet<&str>, depth: usize) -> Result<()> {
             ensure!(depth <= 60, "Unsupported playlist response");
             if let Some(row) = value.get("musicResponsiveListItemRenderer") {
                 let data = &row["playlistItemData"];
-                if let Some(video) = data["videoId"].as_str() {
+                if let Some(video) = playlist_row_video(row, desired) {
                     let set = data["playlistSetVideoId"].as_str().ok_or_else(|| {
                         anyhow::anyhow!("YouTube did not provide editable song identities")
                     })?;
@@ -759,12 +848,12 @@ impl Session {
             match value {
                 Value::Object(map) => {
                     for child in map.values() {
-                        rows(child, result, depth + 1)?;
+                        rows(child, result, desired, depth + 1)?;
                     }
                 }
                 Value::Array(list) => {
                     for child in list {
-                        rows(child, result, depth + 1)?;
+                        rows(child, result, desired, depth + 1)?;
                     }
                 }
                 _ => {}
@@ -775,11 +864,12 @@ impl Session {
         let mut next = None;
         let mut seen = HashSet::new();
         let mut result = Vec::new();
+        let desired: HashSet<_> = desired.iter().map(String::as_str).collect();
         for _ in 0..400 {
             let value = self
                 .request(&client, next.as_deref(), &format!("VL{id}"))
                 .await?;
-            rows(playlist_section(&value)?, &mut result, 0)?;
+            rows(playlist_section(&value)?, &mut result, &desired, 0)?;
             ensure!(result.len() <= 20_000, "Playlist exceeds 20,000 songs");
             match parse_playlist_page(&value)?.continuation {
                 Some(token) => {
@@ -872,19 +962,4 @@ pub fn valid_playlist_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-#[cfg(test)]
-mod personal_playlist_tests {
-    use super::*;
-    #[test]
-    fn personal_library_managed_reconciliation_preserves_confirmed_prefix() {
-        let current = vec![("a".into(), "row-a".into()), ("b".into(), "row-b".into())];
-        let ids = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(managed_prefix(&current, &ids(&["a", "b"])), 2);
-        assert_eq!(managed_prefix(&current, &ids(&["a", "b", "c"])), 2);
-        assert_eq!(managed_prefix(&current, &ids(&["a", "c"])), 1);
-        assert_eq!(managed_prefix(&current, &ids(&["b", "a"])), 0);
-        assert_eq!(managed_prefix(&current, &[]), 0);
-    }
 }

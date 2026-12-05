@@ -1280,6 +1280,12 @@ pub enum Action {
         from: usize,
         to: usize,
     },
+    MoveContextQueueRow {
+        from: usize,
+        to: usize,
+        uri: String,
+    },
+
     /// Insert dragged songs into "Playing next" at a position, instead of
     /// always appending like `QueueMany`. Falls back to appending when the
     /// local player is not the active target.
@@ -1390,6 +1396,7 @@ pub enum Action {
     },
     OpenInSpotify(String),
     Search(String),
+    PreviewSearch(String),
     MusicFilter(crate::music::Filter),
     MusicMore,
     MusicBrowse(String),
@@ -1441,7 +1448,10 @@ pub enum Action {
     AnalyzeSpicyAudio,
     OpenSpicySettings(usize),
     RemoveSpicySyncPoint(usize),
+    SetVisualizerBackground(crate::spicy_lyrics::Appearance),
     SetSpicyAppearance(crate::spicy_lyrics::Appearance),
+    SaveSpicyStyle(String, crate::spicy_lyrics::Appearance),
+    DeleteSpicyStyle(String),
     CalibrateSpicyLyrics {
         audio_ms: u32,
         lyric_ms: u32,

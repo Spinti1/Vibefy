@@ -51,48 +51,45 @@ pub fn counts(ids: impl IntoIterator<Item = String>) -> BTreeMap<String, usize> 
 }
 /// High-confidence catalogue matches only. Ambiguous versions remain unmatched.
 pub fn choose_recording(source: &LocalTrack, candidates: &[LocalTrack]) -> Option<LocalTrack> {
+    use crate::recording_match::{Recording, Reference, verified_match};
     let norm = crate::audio_match::normalized;
-    let title = norm(&source.title);
-    let artist = source.artists.first().map(|a| norm(&a.name))?;
-    if title.is_empty() || artist.is_empty() || source.duration_ms == 0 {
+    if source.duration_ms == 0 {
         return None;
     }
+    let reference = Reference {
+        title: source.title.clone(),
+        artists: source.artists.iter().map(|artist| artist.name.clone()).collect(),
+        album: source.album.clone(),
+        duration_secs: source.duration_ms.div_ceil(1000),
+    };
     let mut scored: Vec<_> = candidates
         .iter()
-        .filter(|c| {
-            c.uri
-                .strip_prefix("vibefy:youtube:")
-                .is_some_and(crate::addons::valid_video_id)
-                && norm(&c.title) == title
-                && c.artists.iter().any(|a| norm(&a.name) == artist)
-                && source.artists.iter().all(|expected| {
-                    c.artists
-                        .iter()
-                        .any(|found| norm(&found.name) == norm(&expected.name))
-                })
-                && c.duration_ms > 0
-                && source.duration_ms.abs_diff(c.duration_ms) <= 3500
-                && crate::audio_match::compatible_version(&source.title, &c.title)
-                && crate::audio_match::audio_edition_allowed(
-                    &format!("{} {}", source.title, source.album),
-                    &c.album,
-                )
-        })
-        .map(|c| {
-            let album = (!source.album.is_empty() && norm(&c.album) == norm(&source.album)) as i32;
-            (
-                album * 20
-                    + (crate::audio_match::normalized(&c.album).contains("explicit") as i32 * 30)
-                    - (source.duration_ms.abs_diff(c.duration_ms) / 1000) as i32,
-                c,
-            )
+        .filter_map(|candidate| {
+            let id = candidate.uri.strip_prefix("vibefy:youtube:")?;
+            if !crate::addons::valid_video_id(id) || candidate.duration_ms == 0 {
+                return None;
+            }
+            let artists = candidate.artists.iter().map(|artist| {
+                let name = norm(&artist.name);
+                name.strip_suffix(" topic").unwrap_or(&name).to_owned()
+            }).collect();
+            let recording = Recording {
+                title: Some(candidate.title.clone()),
+                artists: Some(artists),
+                album: Some(candidate.album.clone()),
+                duration: Some(f64::from(candidate.duration_ms) / 1000.0),
+                ..Default::default()
+            };
+            let matched = verified_match(&reference, &recording)?;
+            Some((matched.score, candidate))
         })
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let (score, best) = scored.first()?;
-    if let Some((second, other)) = scored.get(1) {
-        let equivalent = norm(&best.album) == norm(&other.album)
-            && best.duration_ms.abs_diff(other.duration_ms) <= 1000;
+    if let Some((second, other)) = scored.iter().skip(1).find(|(_, other)| other.uri != best.uri) {
+        // The same studio recording is commonly released on an album, single
+        // and compilation. Different album names alone do not make it ambiguous.
+        let equivalent = best.duration_ms.abs_diff(other.duration_ms) <= 3500;
         if score - second < 10 && !equivalent {
             return None;
         }

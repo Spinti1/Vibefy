@@ -41,19 +41,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     let filter = app.addons.filter.trim().to_lowercase();
-    let visible: Vec<_> = addons::ALL
+    let mut visible: Vec<_> = addons::ALL
         .into_iter()
         .filter(|id| {
             filter.is_empty()
                 || id.name().to_lowercase().contains(&filter)
                 || id.description().to_lowercase().contains(&filter)
         })
-        .collect();
+        .map(Some).collect();
+    if filter.is_empty() || "unreleased world artist catalogue recent tracks".contains(&filter) {
+        visible.insert(visible.len().min(1), None);
+    }
     ui.add_space(12.0);
     ui.small(format!(
         "{} of {} optional add-ons · 2 included lyrics mods · scroll to explore",
         visible.len(),
-        addons::ALL.len()
+        addons::ALL.len() + 1
     ));
     let columns = if ui.available_width() >= 1000.0 {
         3
@@ -72,13 +75,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.push_id(id, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(width);
-                        card(app, ui, id, width);
+                        if let Some(id) = id { card(app, ui, id, width); }
+                        else { super::unreleased_world::card(app, ui, width); }
                     });
                 });
             }
         });
         ui.add_space(gap);
     }
+    super::unreleased_world::catalogue(app, ui.ctx());
     if let Some(id) = app.addons.settings_open {
         if app.settings.addons.installed.contains(&id) {
             let mut open = true;
@@ -237,7 +242,6 @@ fn card(app: &mut App, ui: &mut egui::Ui, id: Id, width: f32) {
                         Id::YouTube => Icon::ListVideo,
                         Id::WaveLink => Icon::AudioLines,
                         Id::Vivy => Icon::AudioLines,
-                        Id::Backmusic => Icon::Disc,
                         _ => Icon::Sparkles,
                     };
                     let (rect, _) =
@@ -385,7 +389,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: Id) {
             );
         }
         Id::YouTube => {}
-        Id::Vivy | Id::Backmusic | Id::SoundVisualizer => {
+        Id::Vivy | Id::SoundVisualizer => {
             ui.small("Open Visualizers beside Lyrics. Display settings are available inside the visualizer; fullscreen is optional.");
         }
         Id::Oneko => {

@@ -1,6 +1,5 @@
 """Vibefy web beta. Public catalogue only; never accepts account cookies or arbitrary URLs."""
 import asyncio
-import base64
 import json
 import os
 import re
@@ -14,14 +13,22 @@ from urllib.parse import urlparse
 import httpx
 import yt_dlp
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from ytmusicapi import YTMusic
 from services import spotify_page, soundcloud_search, recording_score
+from search_quality import describe, normalize, rank_tracks, view_count
+from unreleased_world import load_catalogue as load_unreleased_catalogue, load_detail as load_unreleased_detail
 from pydantic import BaseModel, Field
+from jam_gateway import router as jam_router
+from google_session import router as google_router, configured as google_renewal_configured
+from listening_stats import router as stats_router
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Vibefy", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(jam_router)
+app.include_router(google_router)
+app.include_router(stats_router)
 VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST = re.compile(r"^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$")
 CACHE = OrderedDict()
@@ -53,18 +60,34 @@ def safe_art(value):
         pass
     return ""
 
+def album_art(thumbnails):
+    """Choose genuine cover art by pixel dimensions, independent of provider ordering."""
+    best, best_size = "", -1
+    for thumb in thumbnails or []:
+        if not isinstance(thumb, dict):
+            continue
+        image = safe_art(thumb.get("url"))
+        if not image or urlparse(image).hostname == "i.ytimg.com":
+            continue
+        width, height = thumb.get("width"), thumb.get("height")
+        size = min(width, height) if isinstance(width, int) and isinstance(height, int) else 0
+        if size >= best_size:
+            best, best_size = image, size
+    return best
+
 def track(row):
     identity = row.get("videoId", "")
-    # Never turn a music video, UGC clip or an unclassified browse item into a song.
-    if not VIDEO.fullmatch(identity) or row.get("videoType") != "MUSIC_VIDEO_TYPE_ATV":
+    # Presentation uses artwork; a playable recording may still originate from a clip.
+    if not isinstance(identity, str) or not VIDEO.fullmatch(identity) or row.get("isAvailable") is False:
         return None
-    return {"id": identity, "title": str(row.get("title", "Untitled"))[:300],
+    title = str(row.get("title", "Untitled"))[:300]
+    return {"id": identity, "title": title,
             "artist": ", ".join(str(a.get("name", "")) for a in row.get("artists", []))[:300],
             "artistId": next((a["id"] for a in row.get("artists", []) if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", a.get("id") or "")), ""),
             "explicit": row.get("isExplicit") if isinstance(row.get("isExplicit"), bool) else None,
             "album": str((row.get("album") or {}).get("name", ""))[:300],
             "duration": row.get("duration_seconds") or 0,
-            "image": safe_art((row.get("thumbnails") or [{}])[-1].get("url", ""))}
+            "image": album_art(row.get("thumbnails"))}
 
 @app.middleware("http")
 async def security(request: Request, call_next):
@@ -99,7 +122,9 @@ async def security(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["X-Frame-Options"] = "DENY"
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") and (
+        not request.url.path.startswith("/api/unreleased-world") or response.status_code != 200
+    ):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -123,7 +148,7 @@ async def worker(work):
 
 @app.get("/api/capabilities")
 def capabilities():
-    return {"version": "0.4.53", "beta": True, "search": True, "playback": "official-embedded-player",
+    return {"version": "0.4.74", "beta": True, "search": True, "playback": "official-embedded-player",
             "nativeOnly": ["local Whisper Auto Sync", "audio-reactive desktop visualizers", "classic mini window"],
             "storage": "browser-local", "analytics": False, "jam": "shared Cloudflare relay; desktop and web"}
 
@@ -132,11 +157,29 @@ def google_config():
     identity = os.getenv("VIBEFY_GOOGLE_WEB_CLIENT_ID", "")
     if not re.fullmatch(r"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", identity):
         identity = ""
-    return {"clientId": identity}
+    return {"clientId": identity, "renewable": google_renewal_configured()}
+
+@app.get("/api/audio-catalog-config")
+def audio_catalog_config():
+    origin = os.getenv("VIBEFY_AUDIO_CATALOG_ORIGIN", "").strip().rstrip("/")
+    if not re.fullmatch(r"https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev", origin):
+        origin = ""
+    return {"origin": origin}
 
 @app.get("/api/import/spotify")
 async def import_spotify(id: str = Query(max_length=22), offset: int = Query(default=0, ge=0, le=20000)):
     return await spotify_page(id, offset)
+
+@app.get("/api/unreleased-world")
+async def unreleased_catalogue():
+    data = await worker(lambda: cached(("unreleased-world",), 1800, load_unreleased_catalogue))
+    return JSONResponse(data, headers={"Cache-Control": "public, max-age=300, s-maxage=1800, stale-while-revalidate=86400"})
+
+@app.get("/api/unreleased-world/{artist}")
+@app.get("/api/unreleased-world/{artist}/{era}")
+async def unreleased_detail(artist: str, era: str = ""):
+    data = await worker(lambda: cached(("unreleased-world", artist, era), 1800, lambda: load_unreleased_detail(artist, era)))
+    return JSONResponse(data, headers={"Cache-Control": "public, max-age=300, s-maxage=1800, stale-while-revalidate=86400"})
 
 class MatchSong(BaseModel):
     title: str = Field(min_length=1, max_length=300)
@@ -145,33 +188,88 @@ class MatchSong(BaseModel):
     primary_artist: str = Field(default="", max_length=300)
     explicit: bool | None = None
 
+class MatchCandidate(MatchSong):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    image: str = Field(default="", max_length=600)
+
+
+class RecordingMatch(MatchSong):
+    candidates: list[MatchCandidate] | None = Field(default=None, max_length=8)
+
+
+class RecordingBatch(BaseModel):
+    songs: list[MatchSong] = Field(min_length=1, max_length=3)
+
+
+def best_recording(source, tracks):
+    return max(((recording_score(source, item), item) for item in tracks),
+               key=lambda item: item[0], default=(0, None))
+
+
+def find_recording(song):
+    source = song.model_dump(exclude={"candidates"})
+    key = ("recording-match-v4", *(source[field] for field in MatchSong.model_fields))
+
+    def load():
+        music = YTMusic(requests_session=False)
+        query = f"{song.title} {song.primary_artist or song.artist}".strip()[:160]
+        best = (0, None)
+        failed = False
+        queries = dict.fromkeys(((query, "songs"), (query, None), (query, "videos"),
+                                 (song.title.strip()[:160], "videos")))
+        for words, category in queries:
+            try:
+                rows = music.search(words, filter=category, limit=35)
+            except Exception:
+                failed = True
+                continue
+            result = best_recording(source, (item for row in rows if (item := track(row))))
+            if result[0] > best[0]:
+                best = result
+            if best[0] >= .96 and (source.get("explicit") is not True or best[1]["explicit"] is True):
+                break
+        if best[0] >= .7:
+            return best[1]
+        if failed:
+            raise HTTPException(503, "Recording lookup is temporarily unavailable.")
+        return None
+
+    return cached(key, 900, load)
+
+
+@app.post("/api/match/batch")
+async def match_batch(batch: RecordingBatch):
+    return {"tracks": await asyncio.gather(*(worker(lambda song=song: find_recording(song))
+                                             for song in batch.songs))}
+
+
 @app.post("/api/match")
-async def match_recording(song: MatchSong):
-    data = await search((song.title + " " + song.artist)[:160])
-    scored = sorted(((recording_score(song.model_dump(), t), t) for t in data["tracks"]), key=lambda item: item[0], reverse=True)
-    return {"track": scored[0][1] if scored and scored[0][0] >= .7 else None}
+async def match_recording(song: RecordingMatch):
+    source = song.model_dump(exclude={"candidates"})
+    if song.candidates is None:
+        return {"track": await worker(lambda: find_recording(song))}
+    tracks = [candidate.model_dump() for candidate in song.candidates]
+    for recording in tracks:
+        recording["image"] = safe_art(recording["image"])
+    score, best = best_recording(source, tracks)
+    return {"track": best if score >= .7 else None}
 
 @app.get("/api/soundcloud/search")
 async def search_soundcloud(q: str = Query(min_length=2, max_length=160)):
     return await worker(lambda: cached(("soundcloud", q.casefold()), 120, lambda: soundcloud_search(q)))
 
-async def juice_request(path, token="", body=None, grant=""):
+async def juice_request(operation, token="", body=None):
+    """Compatibility endpoint; the browser calls the fixed Cloudflare adapter directly."""
     headers = {"Authorization": "Bearer " + token} if token else {}
-    if grant:
-        headers["X-CA"] = grant
-    async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-        async with client.stream("POST" if body is not None else "GET", "https://api.juicevault.xyz" + path, json=body, headers=headers) as response:
-            if response.status_code == 403 or (response.status_code == 401 and not token and body is None):
-                raise HTTPException(503, "JuiceVault is blocking requests from this web host. Open JuiceVault directly or use the desktop add-on.")
-            if response.status_code == 401:
-                raise HTTPException(401, "JuiceVault could not authorize this request. Check your login or try again later.")
-            if response.status_code != 200:
-                raise HTTPException(502, "JuiceVault is temporarily unavailable.")
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        async with client.stream("POST" if body is not None else "GET", "https://vibefy-jam.pex-am.workers.dev/juice/" + operation, json=body, headers=headers) as response:
             data = bytearray()
             async for chunk in response.aiter_bytes():
                 data.extend(chunk)
                 if len(data) > 2 * 1024 * 1024:
                     raise HTTPException(502, "JuiceVault returned too much data.")
+            if response.status_code != 200:
+                raise HTTPException(429 if response.status_code == 429 else 401 if response.status_code == 401 else 502, "JuiceVault could not answer. Please try again later.")
             return json.loads(data)
 
 def juice_token(request):
@@ -188,54 +286,117 @@ class JuiceLogin(BaseModel):
 
 @app.post("/api/juice/login")
 async def juice_login(value: JuiceLogin):
-    ticket = await juice_request("/user/auth/token", body={})
-    token = ticket.get("data", {}).get("token", "")
-    try:
-        payload = token.split(".")[1]
-        grant = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["ca"]
-        if not isinstance(grant, str) or not re.fullmatch(r"[!-~]{1,16384}", grant):
-            raise ValueError()
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise HTTPException(502, "JuiceVault sign-in is unavailable in this browser. Public search still works.") from None
-    result = await juice_request("/user/auth/login", body={"login": value.username, "password": value.password, "loginToken": token}, grant=grant)
-    access = result.get("data", {}).get("accessToken", "")
-    if not isinstance(access, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,16384}", access):
-        raise HTTPException(401, "JuiceVault did not grant a session.")
-    return {"accessToken": access}
+    return await juice_request("login", body=value.model_dump())
 
 @app.get("/api/juice/search")
 async def juice_search(q: str = Query(min_length=2, max_length=160)):
     from urllib.parse import urlencode
-    return await juice_request("/music/search?" + urlencode({"q": q}))
+    # Older cached clients can follow the same CORS-enabled public adapter,
+    # without another data-centre-to-provider request.
+    return RedirectResponse("https://vibefy-jam.pex-am.workers.dev/juice/search?" + urlencode({"q": q}), status_code=307)
 
 @app.get("/api/juice/playlists")
 async def juice_playlists(request: Request, username: str = Query(min_length=1, max_length=100)):
-    from urllib.parse import quote
-    return await juice_request("/user/playlists/user/" + quote(username, safe=""), token=juice_token(request))
+    from urllib.parse import urlencode
+    return await juice_request("playlists?" + urlencode({"username": username}), token=juice_token(request))
 
 @app.get("/api/juice/playlist")
 async def juice_playlist(request: Request, id: str = Query(max_length=36)):
     if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", id):
         raise HTTPException(400, "Invalid playlist ID.")
-    return await juice_request("/user/playlists/" + id, token=juice_token(request))
+    return await juice_request("playlist?id=" + id, token=juice_token(request))
 
 @app.get("/api/search")
-async def search(q: str = Query(min_length=1, max_length=160)):
+async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query(default="all", pattern="^(all|songs|videos|artists)$")):
     q = " ".join(q.split())
     if not q:
         raise HTTPException(400, "Enter an artist or song.")
-    def load():
+    def load(filter_name):
         def fetch():
-            api = YTMusic(requests_session=False)
-            rows = api.search(q, filter="songs", limit=25)
-            # The songs filter explicitly identifies catalogue audio tracks. Older
-            # responses omit videoType, so infer ATV only for this exact category.
+            rows = YTMusic(requests_session=False).search(q, filter=filter_name, limit=40)
+            tracks, artists, seen, artist_seen = [], [], set(), set()
             for row in rows:
-                if row.get("resultType") == "song":
-                    row.setdefault("videoType", "MUSIC_VIDEO_TYPE_ATV")
-            return [item for row in rows if (item := track(row))]
-        return cached(("search", q.casefold()), 120, fetch)
-    return {"tracks": await worker(load)}
+                if row.get("resultType") in {"song", "video"}:
+                    item = track(row)
+                    if item and item["id"] not in seen:
+                        seen.add(item["id"])
+                        source = row.get("videoType")
+                        item["version"] = describe(item["title"], item["artist"], source, item["album"])
+                        item["views"] = (
+                            view_count(row.get("views") or row.get("viewCount"))
+                            if row.get("resultType") == "video" else None
+                        )
+                        tracks.append(item)
+                elif row.get("resultType") == "artist":
+                    identity = row.get("browseId") or ""
+                    if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", identity) and identity not in artist_seen:
+                        artist_seen.add(identity)
+                        artists.append({"id": identity, "name": str(row.get("artist") or row.get("title") or "Artist")[:200], "image": safe_art((row.get("thumbnails") or [{}])[-1].get("url", ""))})
+            return {"tracks": tracks, "artists": artists}
+        return cached(("search-v5", q.casefold(), filter_name), 120, fetch)
+    if kind != "all":
+        result = await worker(lambda: load(kind))
+        return {**result, "tracks": rank_tracks(result["tracks"], q)}
+    primary, clips = await asyncio.gather(
+        worker(lambda: load(None)),
+        asyncio.wait_for(worker(lambda: load("videos")), timeout=2.2),
+        return_exceptions=True,
+    )
+    if isinstance(primary, Exception):
+        if isinstance(clips, Exception):
+            raise primary
+        primary = {"tracks": [], "artists": []}
+    if not isinstance(clips, Exception):
+        merged = {item["id"]: item for item in primary["tracks"]}
+        for item in clips["tracks"]:
+            previous = merged.get(item["id"])
+            merged[item["id"]] = {
+                **item, **previous,
+                "version": previous["version"] or item["version"],
+                "views": (previous.get("views") or item["views"]),
+                "image": previous["image"] or item["image"],
+            } if previous else item
+        primary = {**primary, "tracks": list(merged.values())}
+    artists = sorted(primary["artists"], key=lambda item: normalize(item["name"]) != normalize(q))
+    tracks = rank_tracks(primary["tracks"], q)
+    query = normalize(q)
+    def missing_album(item):
+        title, artist = normalize(item["title"]), normalize(item["artist"])
+        return (artist and not item["album"] and item["version"] in {"", "Audio", "Official audio"}
+                and query in (f"{title} {artist}", f"{artist} {title}"))
+    if any(missing_album(item) for item in tracks) or any(
+        item["artist"] and not item["image"] for item in tracks[:8]
+    ):
+        try:
+            songs = await asyncio.wait_for(worker(lambda: load("songs")), timeout=1.2)
+        except (HTTPException, TimeoutError):
+            pass
+        else:
+            albums = {song["id"]: song for song in songs["tracks"] if song["album"]}
+            enriched = [
+                {**item, **albums[item["id"]], "views": item["views"],
+                 "image": albums[item["id"]]["image"] or item["image"]}
+                if item["id"] in albums else item for item in tracks
+            ]
+            seen = {item["id"] for item in enriched}
+            enriched.extend(item for item in albums.values() if item["id"] not in seen)
+            tracks = rank_tracks(enriched, q)
+    return {"tracks": tracks, "artists": artists}
+
+@app.get("/api/recording-artist")
+async def recording_artist(id: str = Query(max_length=11)):
+    if not VIDEO.fullmatch(id):
+        raise HTTPException(400, "Invalid recording.")
+    def load():
+        music = YTMusic(requests_session=False)
+        rows = music.get_watch_playlist(videoId=id, limit=1).get("tracks", [])
+        recording = next((row for row in rows if row.get("videoId") == id), None)
+        for item in (recording or {}).get("artists", []):
+            artist_id = item.get("id") or ""
+            if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", artist_id):
+                return {"id": artist_id, "name": str(item.get("name", "Artist"))[:200]}
+        raise HTTPException(404, "No artist profile is available for this recording.")
+    return await worker(lambda: cached(("recording-artist", id), 3600, load))
 
 @app.get("/api/artist")
 async def artist(id: str = Query(max_length=24)):
@@ -260,8 +421,15 @@ async def album(id: str = Query(max_length=110)):
         for row in rows:
             row.setdefault("videoType", "MUSIC_VIDEO_TYPE_ATV")
             row.setdefault("artists", data.get("artists", []))
-            row.setdefault("thumbnails", data.get("thumbnails", []))
-        return {"title": str(data.get("title", "Album"))[:200], "tracks": [t for row in rows if (t := track(row))]}
+            if not row.get("thumbnails"):
+                row["thumbnails"] = data.get("thumbnails", [])
+            if not row.get("album"):
+                row["album"] = {"name": data.get("title", "")}
+        cover = album_art(data.get("thumbnails"))
+        tracks = [item for row in rows if (item := track(row))]
+        for item in tracks:
+            item["image"] = item["image"] or cover
+        return {"title": str(data.get("title", "Album"))[:200], "tracks": tracks}
     return await worker(lambda: cached(("album", id), 300, load))
 
 @app.get("/api/playlist")
@@ -282,10 +450,10 @@ def audio_url(identity):
     def extract():
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
                 "socket_timeout": 12, "retries": 1, "extractor_retries": 1,
-                "format": "bestaudio[ext=m4a]/bestaudio", "cachedir": False}
+                "format": "bestaudio[vcodec=none][ext=m4a]/bestaudio[vcodec=none]", "cachedir": False}
         with yt_dlp.YoutubeDL(opts) as extractor:
             data = extractor.extract_info("https://www.youtube.com/watch?v=" + identity, download=False)
-        if not data or data.get("is_live") or data.get("has_drm"):
+        if not data or data.get("is_live") or data.get("has_drm") or data.get("vcodec") != "none" or data.get("acodec") in (None, "none"):
             raise ValueError("Unavailable recording")
         uri = data.get("url", "")
         parsed = urlparse(uri)
@@ -295,10 +463,27 @@ def audio_url(identity):
         return uri, mime
     return cached(("audio", identity), 180, extract)
 
+@app.get("/api/soundcloud/resolve")
+async def resolve_soundcloud(url: str = Query(max_length=512)):
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != "soundcloud.com" or parsed.username or parsed.password or parsed.port or parsed.query or parsed.fragment or not re.fullmatch(r"/[A-Za-z0-9_%~-]+/[A-Za-z0-9_%~-]+", parsed.path):
+        raise HTTPException(400, "Use a public SoundCloud song link.")
+    def resolve():
+        def fetch():
+            options = {"quiet":True,"no_warnings":True,"skip_download":True,"extract_flat":True,"socket_timeout":8,"retries":0,"cachedir":False}
+            with yt_dlp.YoutubeDL(options) as extractor:
+                data = extractor.extract_info(url, download=False)
+            identity = str((data or {}).get("id", ""))
+            if not re.fullmatch(r"\d{1,20}", identity):
+                raise ValueError("Unsupported recording")
+            return {"track":{"id":"sc:"+identity,"title":str(data.get("title","Untitled"))[:300],"artist":str(data.get("uploader","SoundCloud"))[:300],"duration":data.get("duration") or 0,"image":data.get("thumbnail") or "","album":"SoundCloud"}}
+        return cached(("sc-resolve",url),300,fetch)
+    return await worker(resolve)
+
 @app.get("/api/audio/{identity}")
 async def audio(identity: str, request: Request):
     if os.getenv("VERCEL") and os.getenv("VIBEFY_DIRECT_AUDIO") != "1":
-        raise HTTPException(501, "Use the official browser player on this deployment.")
+        raise HTTPException(501, "Audio-only YouTube playback requires the updated mobile or desktop app on this host.")
     if not VIDEO.fullmatch(identity):
         raise HTTPException(400, "Invalid recording ID.")
     range_header = request.headers.get("range", "bytes=0-")
@@ -325,6 +510,44 @@ async def audio(identity: str, request: Request):
     return Response(bytes(body), status_code=206, media_type=mime,
                     headers={"Accept-Ranges": "bytes", "Content-Range": content_range, "Cache-Control": "private, max-age=60"})
 
+async def more_lyrics(title, artist, duration):
+    """Accept a fallback only when it identifies the requested recording."""
+    try:
+        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            response = await client.get("https://lyrics.kamiloo13.me/api/get", params={"track": title, "artist": artist, "duration": duration})
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200 or len(response.content) > 512 * 1024:
+            return None
+        data = response.json()
+        meta = data.get("metadata") or data
+        candidate = {"title": str(meta.get("trackName") or meta.get("track") or meta.get("title") or ""), "artist": str(meta.get("artistName") or meta.get("artist") or "")}
+        if not candidate["title"] or not candidate["artist"] or recording_score({"title": title, "artist": artist}, candidate) < .85:
+            return None
+        lines = data.get("lines")
+        if not isinstance(lines, list):
+            return None
+        plain, synced = [], []
+        for line in lines[:2000]:
+            if not isinstance(line, dict) or not isinstance(line.get("words"), str):
+                continue
+            words = line["words"][:2000]
+            plain.append(words)
+            if data.get("isSynced") is True:
+                try:
+                    milliseconds = int(line["startTimeMs"])
+                    if not 0 <= milliseconds <= 86400000:
+                        continue
+                    synced.append(f"[{milliseconds // 60000:02d}:{milliseconds % 60000 / 1000:05.2f}]{words}")
+                except (ValueError, TypeError, KeyError):
+                    pass
+        if not plain:
+            return None
+        provider = str(data.get("providerLyricsDisplayName") or data.get("provider") or "Lyrics")[:100]
+        return {"plain": "\n".join(plain)[:100000], "synced": "\n".join(synced)[:100000], "source": provider + " via More Lyrics", "complete": True}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return None
+
 @app.get("/api/lyrics")
 async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str = Query(max_length=300), duration: int = Query(default=0, ge=0, le=86400), id: str = Query(default="", max_length=11)):
     if id and not VIDEO.fullmatch(id):
@@ -337,9 +560,14 @@ async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str =
     if answer.status_code not in (200, 404) or len(answer.content) > 512 * 1024:
         raise HTTPException(502, "Lyrics are temporarily unavailable.")
     data = answer.json() if answer.status_code == 200 else {}
-    result = {"plain": str(data.get("plainLyrics") or "")[:100000], "synced": str(data.get("syncedLyrics") or "")[:100000], "source": "LRCLIB"}
-    if result["synced"] or not id:
+    result = {"plain": str(data.get("plainLyrics") or "")[:100000], "synced": str(data.get("syncedLyrics") or "")[:100000], "source": "LRCLIB", "complete": not bool(id)}
+    if result["synced"]:
+        result["complete"] = True
         return result
+    more_task = asyncio.create_task(more_lyrics(title, artist, duration))
+    if not id:
+        extra = await more_task
+        return extra if extra and (extra["synced"] or not result["plain"]) else result
     def music_lyrics():
         api = YTMusic(requests_session=False)
         reference = api.get_watch_playlist(videoId=id).get("lyrics")
@@ -354,10 +582,14 @@ async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str =
         return {"plain": str(data.get("lyrics") or "")[:100000], "synced": "", "source": "YouTube Music · " + str(data.get("source") or "lyrics")[:100]}
     try:
         extra = await worker(lambda: cached(("lyrics", id), 3600, music_lyrics))
+        result["complete"] = True
         if extra and (extra["synced"] or not result["plain"]):
-            return extra
+            result = {**extra, "complete": True}
     except HTTPException:
         pass
+    extra = await more_task
+    if extra and not result["synced"] and (extra["synced"] or not result["plain"]):
+        return extra
     return result
 
 @app.get("/phone", include_in_schema=False)
@@ -365,6 +597,16 @@ async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str =
 @app.get("/app", include_in_schema=False)
 def player_page():
     return FileResponse(ROOT / "public" / "app.html")
+
+@app.get("/share/{share_id}", include_in_schema=False)
+def shared_playlist_page(share_id: str):
+    if not re.fullmatch(r"[a-f0-9]{32}", share_id):
+        raise HTTPException(404)
+    return player_page()
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+def android_app_links():
+    return FileResponse(ROOT / "public" / "assetlinks.json", media_type="application/json")
 
 @app.get("/privacy", include_in_schema=False)
 def privacy_page():

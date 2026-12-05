@@ -24,7 +24,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::personal_library::home(app, ui);
     let all = quick_access_tiles(app);
     for (group, title) in [(4, "Vibefy playlists"), (1, "Spotify")] {
-        if group == 1 && app.user_id().is_none() {
+        if group == 1
+            && app.user_id().is_none()
+            && !all.iter().any(|tile| tile_group(tile) == 1)
+        {
             continue;
         }
         ui.label(
@@ -47,7 +50,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.small(if group == 4 {
                 "Create a playlist above, then add songs from search using their right-click menu."
             } else {
-                "Your Spotify playlists appear here."
+                "Import a public Spotify playlist by link."
             });
         }
         quick_access(app, ui, &tiles);
@@ -86,27 +89,6 @@ struct Tile {
 }
 
 fn youtube_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
-    let backed_up: std::collections::HashSet<_> = app
-        .addons
-        .collections
-        .iter()
-        .filter_map(|c| app.personal.backups.get(&c.source))
-        .map(|b| b.remote.clone())
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    let playlists: Vec<_> = app.music_accounts[0]
-        .playlists
-        .iter()
-        .filter(|p| {
-            let id = p.id.strip_prefix("VL").unwrap_or(&p.id);
-            !crate::music_accounts::excluded_youtube_playlist(&p.id)
-                && !backed_up.contains(id)
-                && !app.playlist_hidden(&format!("https://www.youtube.com/playlist?list={id}"))
-                && seen.insert(id.to_owned())
-        })
-        .cloned()
-        .collect();
-
     ui.add_space(16.0);
     ui.label(
         egui::RichText::new("YouTube")
@@ -125,92 +107,13 @@ fn youtube_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
         .cloned()
         .collect();
     quick_access(app, ui, &saved);
-    if playlists.is_empty() && saved.is_empty() {
-        ui.small("Your YouTube playlists appear here.");
-    }
-    let columns = ((ui.available_width() / 230.0).floor() as usize).clamp(1, 5);
-    let width = (ui.available_width() - 12.0 * (columns - 1) as f32) / columns as f32;
-    let mut selected = None;
-    widgets::virtual_rows(ui, playlists.len().div_ceil(columns), 92.0, |ui, row| {
-        ui.horizontal(|ui| {
-            for playlist in playlists.iter().skip(row * columns).take(columns) {
-                let (rect, response) = ui.allocate_exact_size(vec2(width, 80.0), Sense::click());
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &playlist.title)
-                });
-                if ui.is_rect_visible(rect) {
-                    ui.painter().rect_filled(
-                        rect,
-                        8.0,
-                        if response.hovered() {
-                            app.palette.surface_hover
-                        } else {
-                            app.palette.surface
-                        },
-                    );
-                    let cover = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(64.0, 64.0));
-                    widgets::paint_cover(
-                        ui,
-                        &app.palette,
-                        playlist.image.as_deref(),
-                        cover,
-                        5.0,
-                        Icon::Music,
-                        Some(app.backend.art()),
-                    );
-                    let text = Rect::from_min_max(
-                        pos2(cover.right() + 10.0, rect.top()),
-                        rect.max - vec2(8.0, 0.0),
-                    );
-                    crate::bidi::paint_line(
-                        &ui.painter().with_clip_rect(text),
-                        text.left(),
-                        text.right(),
-                        rect.center().y,
-                        &playlist.title,
-                        theme::medium(14.0),
-                        app.palette.text,
-                    );
-                }
-                if response.clicked() && !app.music_accounts[0].busy {
-                    selected = Some(playlist.clone());
-                }
-                let source = format!(
-                    "https://www.youtube.com/playlist?list={}",
-                    playlist.id.strip_prefix("VL").unwrap_or(&playlist.id)
-                );
-                egui::Popup::context_menu(&response)
-                    .frame(widgets::menu_frame(&app.palette))
-                    .show(|ui| source_menu(app, ui, &source, &playlist.title));
-                response.on_hover_text(&playlist.title);
-            }
-        });
-        ui.add_space(12.0);
-    });
-    if app.music_accounts[0].busy {
-        ui.spinner();
-        ui.label("Loading YouTube playlist…");
-    }
-    if let Some(playlist) = selected {
-        let id = playlist.id.strip_prefix("VL").unwrap_or(&playlist.id);
-        let source = format!("https://www.youtube.com/playlist?list={id}");
-        if app.source_collection(&source).is_some() {
-            app.actions
-                .push(Action::Open(Page::LocalCollection(source)));
-        } else {
-            app.actions
-                .push(Action::Personal(crate::personal_library::Action::Import {
-                    youtube: true,
-                    url: source,
-                    backup: false,
-                }));
-        }
-    }
+    if saved.is_empty() { ui.small("Choose playlists from the YouTube menu to add them here."); }
 }
 
 fn tile_group(tile: &Tile) -> u8 {
     match &tile.page {
         Page::Playlist(_) | Page::LikedSongs => 1,
+        Page::LocalCollection(source) if crate::personal_library::spotify_id(source).is_some() => 1,
         Page::LocalCollection(source) if source.starts_with("https://api.juicevault.xyz/") => 3,
         Page::LocalCollection(source) if crate::addons::playlist_url(source).is_ok() => 2,
         _ => 4,
@@ -368,13 +271,7 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
         Vec::new()
     };
     let mut seen = std::collections::HashSet::from([Page::LikedSongs]);
-    for saved in app.addons.collections.iter().rev().filter(|saved| {
-        !app.music_accounts[0].connected
-            || !app.music_accounts[0].playlists.iter().any(|p| {
-                let id = p.id.strip_prefix("VL").unwrap_or(&p.id);
-                saved.source == format!("https://www.youtube.com/playlist?list={id}")
-            })
-    }) {
+    for saved in app.addons.collections.iter().rev() {
         let page = Page::LocalCollection(saved.source.clone());
         if seen.insert(page.clone()) {
             tiles.push(Tile {
@@ -388,7 +285,6 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
             });
         }
     }
-    // Library playlists are never truncated, regardless of history availability.
     for playlist in app.library.playlists.get().into_iter().flatten() {
         let tile = playlist_tile(playlist);
         if seen.insert(tile.page.clone()) {
@@ -569,6 +465,8 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &[Tile]) {
                                             tracks: saved.tracks.clone(),
                                             index: 0,
                                         }));
+                                } else {
+                                    open_tile(app, page);
                                 }
                             } else if song.is_some() {
                                 app.actions.push(Action::PlayUris {
@@ -1162,12 +1060,45 @@ mod tests {
             source: format!("https://open.spotify.com/playlist/{id}"),
             ..Default::default()
         });
+        app.personal.spotify = Some(crate::spotify_library::Catalog {
+            account: "example".into(),
+            name: "Example".into(),
+            loaded: true,
+            entries: vec![
+                crate::spotify_library::Entry {
+                    editable: false,
+                    id: id.into(),
+                    title: "Imported playlist".into(),
+                    image: None,
+                    count: None,
+                },
+                crate::spotify_library::Entry {
+                    editable: true,
+                    id: "liked".into(),
+                    title: "Liked Songs".into(),
+                    image: None,
+                    count: None,
+                },
+            ],
+            ..Default::default()
+        });
         assert_eq!(
             super::quick_access_tiles(&app)
                 .iter()
                 .filter(|t| t.name == "Imported playlist")
                 .count(),
             1
+        );
+        let tiles = super::quick_access_tiles(&app);
+        assert_eq!(
+            tiles.iter().filter(|t| super::tile_group(t) == 1).count(),
+            2
+        );
+        assert!(
+            tiles
+                .iter()
+                .filter(|t| super::tile_group(t) == 1)
+                .all(|t| matches!(t.page, Page::LocalCollection(_)))
         );
     }
     use super::*;
@@ -1407,6 +1338,8 @@ pub(crate) fn source_menu(app: &mut App, ui: &mut egui::Ui, source: &str, name: 
         super::personal_library::menu(app, ui, source, name);
         return;
     }
+
+    if super::widgets::menu_item(ui,&app.palette,Some(Icon::Copy),"Share to phone · QR") {app.actions.push(Action::Personal(crate::personal_library::Action::PhoneShare{source:source.into(),revoke:false}));}
     ui.set_min_width(200.0);
     widgets::playlist_visibility_menu(ui, app, source);
     if widgets::menu_item(ui, &app.palette, Some(Icon::Play), "Open playlist") {

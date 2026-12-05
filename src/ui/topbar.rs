@@ -731,15 +731,37 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
     );
     let submit = ui.interact(submit_rect, id.with("submit"), egui::Sense::click());
     submit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Search"));
-    if submit
+    let submitted = submit
         .on_hover_text("Search (Enter)")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
-        || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
-    {
+        || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+    let timer = id.with("live-search");
+    let now = ui.input(|input| input.time);
+    let search_focused = response.has_focus();
+    let due = ui.data_mut(|data| {
+        if submitted || cleared || !search_focused {
+            data.remove::<f64>(timer);
+            None
+        } else if before != app.search.query {
+            let due = now + 1.5;
+            data.insert_temp(timer, due);
+            Some(due)
+        } else {
+            data.get_temp::<f64>(timer)
+        }
+    });
+    if submitted {
         app.actions.push(Action::Search(app.search.query.clone()));
+    } else if let Some(due) = due {
+        if due <= now {
+            ui.data_mut(|data| data.remove::<f64>(timer));
+            app.actions.push(Action::PreviewSearch(app.search.query.clone()));
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+        }
     }
-    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if search_focused && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         response.surrender_focus();
     }
 

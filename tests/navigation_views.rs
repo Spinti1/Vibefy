@@ -52,6 +52,8 @@ fn entry(id: &str, title: &str, kind: Kind) -> Entry {
         image: None,
         browse_id: Some(id.into()),
         track: None,
+        version: None,
+        views: None,
         spotify_note: None,
     }
 }

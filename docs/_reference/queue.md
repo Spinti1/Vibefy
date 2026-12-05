@@ -30,6 +30,11 @@ While another collection plays, toggling Shuffle changes that playback's mode
 without switching to the page's collection. The queue then reflects the new
 play order.
 
+Vibefy's local playback keeps a stable upcoming order with Shuffle on.
+Drag a song under **Next up**, or use **Move up** and **Move down** in its
+queue menu. Turning Shuffle off restores the unshuffled order from the
+current song. Reordering **Next up** affects the current playback queue.
+
 Since 0.8.0, starting a playlist in its original order explicitly
 names its first available song from the loaded prefix. If that prefix is not
 loaded, it requests playlist position zero. A page loaded from the middle
@@ -155,10 +160,10 @@ counts once, and the notification reports only the rows actually added.
     *Playing next* inserts it there, and dragging a row already in
     *Playing next* elsewhere in the same section moves it, only while this
     computer is the active player. Otherwise every drop still just adds to
-    the end, exactly like **Add to queue**. *Next up* is never a drop
-    target: it plays from the current context, not from a list Spotifast
-    can rewrite. While *Playing next* is empty, drop the song on the player
-    bar's Queue button instead.
+    the end, exactly like **Add to queue**. On Vibefy's local player,
+    *Next up* accepts moves within its own section in either shuffle mode
+    while *Playing next* keeps priority. While *Playing next* is empty,
+    drop external songs on the player bar's Queue button instead.
 
 12. **A song you queued can be removed on its own, only on this
     computer.** Right-click a row under *Playing next*, or open its **…**

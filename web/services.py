@@ -46,18 +46,27 @@ async def spotify_page(identity, offset):
     rows = content.get("items")
     if entity.get("uri") != "spotify:playlist:" + identity or not isinstance(rows, list) or len(rows) > 100:
         raise HTTPException(502, "Spotify could not return this public playlist.")
-    tracks = []
-    for row in rows:
-        t = row.get("itemV2", {}).get("data", {})
-        if t.get("__typename") != "Track":
-            continue
-        artists = t.get("artists", {}).get("items", [])
-        tracks.append({"title": str(t.get("name", ""))[:300], "artist": ", ".join(str(a.get("profile", {}).get("name", "")) for a in artists)[:300], "primary_artist": str(artists[0].get("profile", {}).get("name", ""))[:300] if artists else "", "duration": t.get("duration", {}).get("totalMilliseconds", 0) / 1000, "explicit": t.get("contentRating", {}).get("label") == "EXPLICIT"})
+    tracks, skipped = [], []
+    for position, row in enumerate(rows, offset + 1):
+        t = None
+        try:
+            t = row["itemV2"]["data"]
+            title, uri = t.get("name"), t.get("uri")
+            if t.get("__typename") != "Track" or not isinstance(title, str) or not title.strip() or not re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", str(uri)):
+                raise ValueError()
+            artists = [a["profile"]["name"] for a in t["artists"]["items"]]
+            duration = t["duration"]["totalMilliseconds"]
+            if not artists or any(not isinstance(artist, str) or not artist.strip() for artist in artists) or not isinstance(duration, (int, float)):
+                raise ValueError()
+            tracks.append({"id": uri, "title": title[:300], "artist": ", ".join(artists)[:300], "primary_artist": artists[0][:300], "duration": duration / 1000, "explicit": (t.get("contentRating") or {}).get("label") == "EXPLICIT"})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            display = t.get("name") if isinstance(t, dict) else None
+            skipped.append(f"#{position} {display[:200] if isinstance(display, str) and display.strip() else 'Title unavailable'}")
     next_offset = content.get("pagingInfo", {}).get("nextOffset")
     total = content.get("totalCount", 0)
     if not isinstance(total, int) or not 0 <= total <= 20000 or (next_offset is not None and (not isinstance(next_offset, int) or next_offset != offset + len(rows) or next_offset <= offset or next_offset >= total)):
         raise HTTPException(502, "Unsupported playlist pagination.")
-    return {"title": str(entity.get("name", "Spotify playlist"))[:200], "tracks": tracks, "next": next_offset, "total": total}
+    return {"title": str(entity.get("name", "Spotify playlist"))[:200], "tracks": tracks, "skipped": skipped, "next": next_offset, "total": total}
 
 
 def soundcloud_search(query):
@@ -74,18 +83,45 @@ def soundcloud_search(query):
 
 
 def recording_score(source, candidate):
+    import unicodedata
+
+    def key(value):
+        return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
+                       if not unicodedata.combining(c))
+
     def terms(value):
-        return set(re.findall(r"\w+", value.casefold()))
-    a, b = terms(source["title"]), terms(candidate["title"])
+        return set(re.findall(r"[^\W_]+", key(value)))
+
+    credited_artist = re.sub(r"\s+-\s+Topic$|VEVO$|\s+Official$", "", candidate["artist"], flags=re.IGNORECASE)
+    lead = source.get("primary_artist") or source["artist"].split(",")[0]
+    primary = terms(lead) - {"the", "and", "feat", "ft"} or terms(lead)
+
+    def title_terms(value):
+        credit = set()
+        parts = re.split(r"\s+[-–—:]\s+", value, maxsplit=1)
+        if len(parts) == 2 and primary and primary <= terms(parts[0]):
+            credit, value = terms(parts[0]), parts[1]
+        value = re.sub(r"\s*[\[(]\s*(?:feat\.?|ft\.?|featuring)\s+[^)\]]+[)\]]", "", value, flags=re.IGNORECASE)
+        value = re.sub(r"\s+(?:[\[(]|[-–—])?\s*(?:(?:official\s+)?(?:music\s+video|video|audio|lyrics?(?:\s+video)?|visuali[sz]er)|videoclip oficial)(?:\s+(?:HD|4K|HQ))?\s*[\])]?[\s]*$",
+                       "", value, flags=re.IGNORECASE)
+        return terms(value), credit
+
+    a, _ = title_terms(source["title"])
+    b, video_credit = title_terms(candidate["title"])
     title = 2 * len(a & b) / max(1, len(a) + len(b))
-    primary = terms(source.get("primary_artist") or source["artist"].split(",")[0]) - {"the", "and", "feat", "ft"}
-    artist = len(primary & terms(candidate["artist"])) / max(1, len(primary))
+    artist = len(primary & (terms(credited_artist) | video_credit)) / max(1, len(primary))
     duration = abs(source.get("duration", 0) - candidate.get("duration", 0))
     # Preserve explicit/version identity; no silent clean, live or cover replacements.
-    for label in ("clean", "censored", "karaoke", "cover", "live", "remix", "slowed", "sped"):
+    for label in ("clean", "censored", "karaoke", "cover", "live", "remix", "slowed", "sped", "instrumental", "acoustic", "demo"):
         if (label in a) != (label in b):
             return 0
+    if ({"radio", "edit"} <= a) != ({"radio", "edit"} <= b):
+        return 0
     if source.get("explicit") is True and candidate.get("explicit") is False:
+        return 0
+    if {word for word in a if word.isnumeric()} != {word for word in b if word.isnumeric()}:
+        return 0
+    if len(a) == 1 and a != b:
         return 0
     if title < .65 or artist < .65 or (source.get("duration") and candidate.get("duration") and duration > max(15, source["duration"] * .08)):
         return 0

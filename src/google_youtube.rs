@@ -3,7 +3,7 @@ use crate::{
     addons::Collection, api::models::ArtistRef, music_accounts::LibraryPlaylist,
     music_session::Failure, player::LocalTrack, settings::ProxyConfig,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,11 @@ use tokio::{
 pub const SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 const API: &str = "https://www.googleapis.com/youtube/v3/";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
+const VIBEFY_ORIGIN: &str = "https://vibefy-neon.vercel.app";
 
 // Desktop clients are public clients. This application configuration is not a
 // user credential; refresh/access tokens are stored only in the protected store.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Client {
     client_id: String,
     client_secret: String,
@@ -54,6 +55,8 @@ struct Access {
 #[derive(Serialize, Deserialize)]
 pub struct Session {
     client: Client,
+    #[serde(default)]
+    hosted: bool,
     refresh: String,
     channel: String,
     name: String,
@@ -143,7 +146,147 @@ async fn token(client: &reqwest::Client, fields: &[(&str, &str)]) -> Result<Valu
     }
     crate::music_accounts::json(response).await
 }
+
+async fn hosted_token(
+    client: &reqwest::Client,
+    action: &str,
+    key: &str,
+    credential: &str,
+) -> Result<Value> {
+    let response = client
+        .post(format!("{VIBEFY_ORIGIN}/api/google-session/{action}"))
+        .header(reqwest::header::ORIGIN, VIBEFY_ORIGIN)
+        .header("X-Vibefy-Auth", "1")
+        .json(&BTreeMap::from([(key, credential)]))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?;
+    ensure!(
+        response.status().is_success(),
+        "Google could not complete the connection. Confirm YouTube access and try again."
+    );
+    crate::music_accounts::json(response).await
+}
+
+async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String> {
+    tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            let (mut stream, peer) = listener.accept().await?;
+            if !peer.ip().is_loopback() {
+                continue;
+            }
+            let mut line = String::new();
+            let read = tokio::time::timeout(
+                Duration::from_secs(3),
+                BufReader::new(&mut stream).take(8193).read_line(&mut line),
+            ).await;
+            if !matches!(read, Ok(Ok(_))) || !line.ends_with('\n') {
+                continue;
+            }
+            let result = callback_code(&line, state);
+            let matched = !matches!(result, Ok(None));
+            let body = "<!doctype html><title>Vibefy</title><h2>Return to Vibefy</h2><p>You can close this tab.</p>";
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.write_all(response.as_bytes())).await;
+            if matched {
+                return result.map(|code| code.unwrap());
+            }
+        }
+    }).await.map_err(|_| anyhow::anyhow!("Google sign-in timed out. Try Connect YouTube again."))?
+}
+
 impl Session {
+    pub async fn connect_hosted(
+        proxy: &ProxyConfig,
+        expected_account: Option<&str>,
+    ) -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let state = nonce();
+        let port = listener.local_addr()?.port();
+        let url = format!("{VIBEFY_ORIGIN}/mobile-connect.html#desktop={port}&state={state}");
+        crate::opener::open(&url)
+            .map_err(|_| anyhow::anyhow!("Cannot open your default browser for Google sign-in"))?;
+        let code = wait_for_code(listener, &state).await?;
+        let http = crate::http::build_collection_client(proxy).map_err(anyhow::Error::msg)?;
+        let granted = hosted_token(&http, "exchange", "code", &code).await?;
+        ensure!(
+            granted["scope"].as_str().is_some_and(|scopes| {
+                let scopes = scopes.split_whitespace().collect::<Vec<_>>();
+                scopes.contains(&SCOPE) && scopes.contains(&"openid")
+            }),
+            "Allow Google identity and YouTube playlist access to finish connecting."
+        );
+        let refresh = granted["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Google did not grant persistent playlist access."))?
+            .to_owned();
+        let mut session = Self {
+            client: Client::default(),
+            hosted: true,
+            refresh,
+            channel: String::new(),
+            name: String::new(),
+            access: Mutex::new(access_from(&granted)?),
+        };
+        let channels = session
+            .request(
+                proxy,
+                "channels",
+                None,
+                &[("part", "snippet".into()), ("mine", "true".into())],
+            )
+            .await?;
+        let channels = channels["items"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Create or select your YouTube channel, then reconnect.")
+            })?;
+        let selected = if let Some(expected) = expected_account {
+            let channel = expected.strip_prefix("google:").unwrap_or(expected);
+            let handle = channel.split(':').next().unwrap_or(channel);
+            let checked = if handle.starts_with('@') {
+                session
+                    .request(
+                        proxy,
+                        "channels",
+                        None,
+                        &[("part", "id".into()), ("forHandle", handle.into())],
+                    )
+                    .await?
+            } else {
+                json!({"items":[{"id":channel}]})
+            };
+            let expected_id = checked.pointer("/items/0/id").and_then(Value::as_str);
+            channels.iter().find(|row| row["id"].as_str() == expected_id && expected_id.is_some())
+                .ok_or_else(|| anyhow::anyhow!("Choose the same YouTube channel to keep your existing listening stats and playlists."))?
+        } else {
+            &channels[0]
+        };
+        session.channel = selected["id"]
+            .as_str()
+            .filter(|id| id.starts_with("UC") && id.len() == 24)
+            .ok_or_else(|| anyhow::anyhow!("YouTube did not identify the connected channel."))?
+            .into();
+        session.name = selected["snippet"]["title"]
+            .as_str()
+            .unwrap_or("YouTube")
+            .into();
+        Ok(session)
+    }
+
+    pub(crate) fn stats_google_ready(&self) -> bool {
+        self.hosted
+    }
+
+    pub(crate) async fn stats_token(&self, proxy: &ProxyConfig) -> Result<Option<(&str, String)>> {
+        if !self.hosted {
+            return Ok(None);
+        }
+        let client = crate::http::build_collection_client(proxy).map_err(anyhow::Error::msg)?;
+        Ok(Some((&self.channel, self.access(&client).await?)))
+    }
     pub async fn connect(proxy: &ProxyConfig) -> Result<Self> {
         let client = client_config()?;
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -158,22 +301,7 @@ impl Session {
         let url = authorization_url(&client.client_id, &redirect, &state, &verifier)?;
         crate::opener::open(&url)
             .map_err(|_| anyhow::anyhow!("Cannot open your default browser for Google sign-in"))?;
-        let code = tokio::time::timeout(Duration::from_secs(600), async {
-            loop {
-                let (mut stream, peer) = listener.accept().await?;
-                if !peer.ip().is_loopback() { continue; }
-                let mut line = String::new();
-                let read = tokio::time::timeout(Duration::from_secs(3), BufReader::new(&mut stream).take(8193).read_line(&mut line)).await;
-                if !matches!(read, Ok(Ok(_))) || !line.ends_with('\n') { continue; }
-                let result = callback_code(&line, &state);
-                let matched = !matches!(result, Ok(None));
-                let body = if matches!(result, Ok(Some(_))) { "<!doctype html><title>Vibefy</title><h2>Return to Vibefy</h2><p>Finish connecting in the app. You can close this tab.</p>" }
-                    else { "<!doctype html><title>Vibefy</title><p>Return to Vibefy to check your connection.</p>" };
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
-                let _ = tokio::time::timeout(Duration::from_secs(2), stream.write_all(response.as_bytes())).await;
-                if matched { return result.map(|v| v.unwrap()); }
-            }
-        }).await.map_err(|_| anyhow::anyhow!("Google sign-in timed out. Click Connect YouTube to try again."))??;
+        let code = wait_for_code(listener, &state).await?;
         let http = crate::http::build_collection_client(proxy).map_err(anyhow::Error::msg)?;
         let granted = token(
             &http,
@@ -205,6 +333,7 @@ impl Session {
         let access = access_from(&granted)?;
         let mut session = Self {
             client,
+            hosted: false,
             refresh,
             channel: String::new(),
             name: String::new(),
@@ -240,16 +369,20 @@ impl Session {
     async fn access(&self, client: &reqwest::Client) -> Result<String> {
         let mut access = self.access.lock().await;
         if access.expires_at <= crate::playlist_tools::now().saturating_add(90) {
-            let value = token(
-                client,
-                &[
-                    ("client_id", &self.client.client_id),
-                    ("client_secret", &self.client.client_secret),
-                    ("refresh_token", &self.refresh),
-                    ("grant_type", "refresh_token"),
-                ],
-            )
-            .await?;
+            let value = if self.hosted {
+                hosted_token(client, "refresh", "refresh_token", &self.refresh).await?
+            } else {
+                token(
+                    client,
+                    &[
+                        ("client_id", &self.client.client_id),
+                        ("client_secret", &self.client.client_secret),
+                        ("refresh_token", &self.refresh),
+                        ("grant_type", "refresh_token"),
+                    ],
+                )
+                .await?
+            };
             *access = access_from(&value)?;
         }
         Ok(access.token.clone())
@@ -261,6 +394,13 @@ impl Session {
         body: Option<Value>,
         query: &[(&str, String)],
     ) -> Result<Value> {
+        let method = if body.is_some() { reqwest::Method::POST } else { reqwest::Method::GET };
+        self.request_with_method(proxy, method, endpoint, body, query).await
+    }
+    async fn request_with_method(
+        &self, proxy: &ProxyConfig, method: reqwest::Method, endpoint: &str,
+        body: Option<Value>, query: &[(&str, String)],
+    ) -> Result<Value> {
         ensure!(
             matches!(
                 endpoint,
@@ -269,11 +409,7 @@ impl Session {
             "Unsupported YouTube operation"
         );
         let client = crate::http::build_collection_client(proxy).map_err(anyhow::Error::msg)?;
-        let mut request = if body.is_some() {
-            client.post(format!("{API}{endpoint}"))
-        } else {
-            client.get(format!("{API}{endpoint}"))
-        };
+        let mut request = client.request(method.clone(), format!("{API}{endpoint}"));
         let mut authorization = reqwest::header::HeaderValue::from_str(&format!(
             "Bearer {}",
             self.access(&client).await?
@@ -333,10 +469,18 @@ impl Session {
             }
             return Err(Failure::Rejected(403).into());
         }
+        if status.as_u16() == 400 && method == reqwest::Method::PUT && endpoint == "playlistItems" {
+            let value = bounded_json(response).await?;
+            if value["error"]["errors"].as_array().is_some_and(|errors|errors.iter().any(|entry|entry["reason"]=="manualSortRequired")) {
+                bail!("Set this playlist's ordering to Manual in YouTube, then try again.");
+            }
+            return Err(Failure::Rejected(400).into());
+        }
         if status.is_client_error() {
             return Err(Failure::Rejected(status.as_u16()).into());
         }
         ensure!(status.is_success(), Failure::Unconfirmed);
+        if status == reqwest::StatusCode::NO_CONTENT { return Ok(Value::Null); }
         bounded_json(response).await
     }
     pub async fn identity(&self, _proxy: &ProxyConfig) -> Result<(String, String)> {
@@ -416,7 +560,7 @@ impl Session {
         let playlist = value["items"]
             .as_array()
             .and_then(|a| a.first())
-            .ok_or_else(|| anyhow::anyhow!("The linked YouTube playlist is unavailable"))?;
+            .ok_or(crate::music_session::Failure::PlaylistMissing)?;
         Ok((
             playlist["snippet"]["channelId"].as_str() == Some(&self.channel)
                 && matches!(
@@ -458,6 +602,63 @@ impl Session {
             20_000,
         )
         .await
+    }
+    pub async fn playlist_rows(&self, proxy: &ProxyConfig, id: &str) -> Result<Vec<(String, String)>> {
+        Ok(self.items(proxy, id).await?.iter().filter_map(|row| {
+            let video = video_id(row).filter(|video| crate::addons::valid_video_id(video))?;
+            let item = row["id"].as_str()?;
+            Some((video.to_owned(), item.to_owned()))
+        }).collect())
+    }
+
+    pub async fn delete(&self, proxy: &ProxyConfig, id: &str) -> Result<()> {
+        let response = self.request(proxy, "playlists", None,
+            &[("part", "snippet".into()), ("id", id.into())]).await?;
+        let rows = response["items"].as_array().ok_or(Failure::Unconfirmed)?;
+        let Some(row) = rows.iter().find(|row| row["id"].as_str() == Some(id)) else {
+            return Err(Failure::PlaylistMissing.into());
+        };
+        ensure!(row["snippet"]["channelId"].as_str() == Some(&self.channel),
+            "Only the owner can delete this YouTube playlist");
+        self.request_with_method(proxy, reqwest::Method::DELETE, "playlists", None,
+            &[("id", id.into())]).await?;
+        Ok(())
+    }
+
+    pub async fn move_video(&self, proxy: &ProxyConfig, playlist: &str, song: &str, anchor: &str, down: bool) -> Result<()> {
+        let items = self.items(proxy, playlist).await?;
+        let locate = |video: &str| -> Result<(&str, u64)> {
+            let mut rows = items.iter().filter(|row| video_id(row) == Some(video));
+            let row = rows.next().context("This song is missing from the YouTube playlist.")?;
+            ensure!(rows.next().is_none(), "This song appears more than once on YouTube. Move it there to choose the exact copy.");
+            let id = row["id"].as_str().filter(|id| !id.is_empty()).ok_or(Failure::Unconfirmed)?;
+            let pos = row["snippet"]["position"].as_u64().ok_or(Failure::Unconfirmed)?;
+            Ok((id,pos))
+        };
+        let (id, from) = locate(song)?;
+        let (_, target) = locate(anchor)?;
+        if id.is_empty() || song == anchor { return Ok(()); }
+        let position = if down { target + u64::from(from > target) } else { target - u64::from(from < target) };
+        if position == from { return Ok(()); }
+        let result = self.request_with_method(proxy, reqwest::Method::PUT, "playlistItems",
+            Some(json!({"id":id,"snippet":{"playlistId":playlist,"resourceId":{"kind":"youtube#video","videoId":song},"position":position}})),
+            &[("part","snippet".into())]).await?;
+        ensure!(result["id"].as_str() == Some(id) && result["snippet"]["position"].as_u64() == Some(position), Failure::Unconfirmed);
+        Ok(())
+    }
+
+    pub async fn remove_video(&self, proxy: &ProxyConfig, playlist: &str, video: &str) -> Result<()> {
+        for item in self.items(proxy, playlist).await? {
+            if item["contentDetails"]["videoId"].as_str() != Some(video) { continue; }
+            let id = item["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 1024)
+                .ok_or(Failure::Unconfirmed)?;
+            let result = self.request_with_method(proxy, reqwest::Method::DELETE,
+                "playlistItems", None, &[("id", id.to_owned())]).await;
+            if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<Failure>()), Some(Failure::Rejected(404))) {
+                result?;
+            }
+        }
+        Ok(())
     }
     /// One mutation per durable intent. A quota/connection failure never hides
     /// earlier successful inserts inside an apparently rejected batch.

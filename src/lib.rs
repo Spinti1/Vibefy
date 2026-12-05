@@ -4,6 +4,9 @@ pub mod account_cache;
 pub mod addons;
 pub mod api;
 pub mod app;
+mod offline_audio;
+#[cfg(windows)]
+mod discord_presence;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod audio_match;
@@ -22,6 +25,8 @@ pub mod emoji;
 pub mod eq;
 pub mod google_youtube;
 pub mod history;
+mod listening_stats;
+pub mod nearby;
 pub mod http;
 pub mod i18n;
 pub mod images;
@@ -58,7 +63,10 @@ pub mod playlist_backup;
 
 pub mod peek;
 pub mod player;
+mod progressive_audio;
+mod recording_signal;
 pub mod playlist_cover;
+pub mod playlist_share;
 pub mod playlist_outbox;
 mod playlist_recovery;
 pub mod playlist_tools;
@@ -76,13 +84,17 @@ pub mod sink;
 pub mod skin;
 pub mod sonos;
 pub mod spicy_lyrics;
+pub mod spotify_library;
 pub mod spotify_match;
+pub mod spotify_page;
+pub mod spotify_sync;
 pub mod storage;
 pub mod system_fonts;
 pub mod theme;
 pub mod thumbbar;
 mod title_similarity;
 pub mod ui;
+mod unreleased_world;
 pub mod updates;
 pub mod util;
 pub mod vis;
@@ -93,3 +105,5 @@ pub mod youtube_browser;
 pub mod zeroconf;
 
 pub mod visualizers;
+
+pub mod backgrounds;

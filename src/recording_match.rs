@@ -655,5 +655,23 @@ mod release_update_tests {
                 .uri,
             explicit.uri
         );
+        let mut collaboration = source.clone();
+        collaboration.title = "Cântec de seară (feat. Guest)".into();
+        collaboration.artists.push(crate::api::models::ArtistRef {
+            name: "Guest".into(),
+            ..Default::default()
+        });
+        let mut clip = source.clone();
+        clip.uri = "vibefy:youtube:ccccccccccc".into();
+        clip.title = "Artist – Cantec de seara (Official Video)".into();
+        clip.artists[0].name = "Artist - Topic".into();
+        clip.duration_ms += 4000;
+        assert_eq!(
+            crate::playlist_tools::choose_recording(&collaboration, &[clip.clone()])
+                .map(|track| track.uri),
+            Some(clip.uri.clone())
+        );
+        clip.title = "Artist – Cantec de seara (Live)".into();
+        assert!(crate::playlist_tools::choose_recording(&collaboration, &[clip]).is_none());
     }
 }

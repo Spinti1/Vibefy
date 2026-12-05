@@ -10,33 +10,72 @@ fn send(app: &mut App, action: Edit) {
 }
 
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
-    let p = app.palette;
-    egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0,p.outline)).corner_radius(14).inner_margin(18.0).show(ui,|ui| {
-        theme::text(ui,"Your music, your playlists",theme::semibold(20.0),p.text);
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Create a playlist or import one from Spotify. Your YouTube playlists appear below after connecting.").color(p.secondary));
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing=egui::vec2(10.0,10.0);
-            if theme::soft_button(ui,&p,Some(Icon::Plus),"Create playlist",true).clicked(){send(app,Edit::Show(Dialog::New{name:String::new(),backup:app.music_accounts[0].connected}));}
-            if theme::soft_button(ui,&p,Some(Icon::ListPlus),"Import Spotify playlist",false).clicked(){send(app,Edit::Show(Dialog::Import{youtube:false,url:String::new(),backup:false}));}
+    let width = ui.available_width().min(810.0);
+    if width >= 580.0 {
+        let side = (width * 0.40).clamp(220.0, 310.0);
+        ui.allocate_ui_with_layout(egui::vec2(width,0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            home_card(app, ui, width - side - 14.0, playlist_actions);
+            home_card(app, ui, side, account_actions);
         });
+    } else {
+        home_card(app, ui, width, account_actions);
         ui.add_space(12.0);
-        if !app.music_accounts[0].connected {
-            ui.label(egui::RichText::new("Saved on this device. Connect YouTube to back up selected playlists. Clearing app data or losing this device may delete local playlists.").size(12.0).color(p.secondary));
-            if app.music_accounts[0].busy {ui.horizontal(|ui|{ui.spinner();ui.label("Finish connecting in the YouTube window…");});}
-            else if theme::pill_button(ui,&p,"Connect YouTube",false).clicked(){super::music_accounts::send(app,crate::music_accounts::Provider::YouTubeMusic,crate::music_accounts::Action::Connect);}
-        } else {ui.label(egui::RichText::new("YouTube connected · Account backups are optional. Music files are never included in playlist backups.").size(12.0).color(p.secondary));}
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(format!("File backup · {} playlists · {} songs · Metadata only",app.addons.collections.len(),app.addons.collections.iter().map(|c|c.tracks.len()).sum::<usize>())).size(12.0).color(p.secondary));
-        ui.horizontal_wrapped(|ui| {
-            if theme::soft_button(ui,&p,Some(Icon::Copy),"Export backup",false).clicked(){send(app,Edit::Export);}
-            if theme::pill_button(ui,&p,"Import backup",false).clicked(){send(app,Edit::Restore);}
-        });
-        for pending in app.personal.tasks.values() {ui.horizontal(|ui| {ui.spinner();ui.label(&pending.message);});}
-        if let Some(message)=&app.personal.message {ui.add_space(6.0);ui.add(egui::Label::new(egui::RichText::new(message).color(p.secondary)).wrap());}
-    });
+        home_card(app, ui, width, playlist_actions);
+    }
     ui.add_space(20.0);
+}
+
+fn home_card(app: &mut App, ui: &mut egui::Ui, width: f32, contents: fn(&mut App, &mut egui::Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let frame = egui::Frame::new().fill(app.palette.panel)
+            .stroke(egui::Stroke::new(1.0, app.palette.outline)).corner_radius(16).inner_margin(16);
+        frame.show(ui, |ui| {
+            ui.set_width((width - frame.total_margin().sum().x).max(0.0));
+            contents(app, ui);
+        });
+    });
+}
+
+fn account_actions(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette;
+    theme::text(ui, "Accounts & stats", theme::semibold(20.0), p.text);
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.y = 5.0;
+    if account_button(ui, &p, Icon::YouTubeBrand, "YouTube").clicked() { send(app, Edit::Show(Dialog::YouTube)); }
+    if account_button(ui, &p, Icon::SpotifyBrand, "Spotify").clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
+    if account_button(ui, &p, Icon::AudioLines, "Listening stats").clicked() { send(app, Edit::ShowStats); }
+
+}
+
+fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
+    let tint = match icon {
+        Icon::YouTubeBrand => egui::Color32::from_rgb(231, 66, 75),
+        Icon::SpotifyBrand => egui::Color32::from_rgb(29, 171, 90),
+        _ => p.accent,
+    };
+    ui.add_sized([ui.available_width(), 37.0], egui::Button::image_and_text(icon.image(tint,20.0), egui::RichText::new(label).color(p.text)).fill(p.surface).corner_radius(10))
+}
+
+fn playlist_actions(app: &mut App, ui: &mut egui::Ui) {
+    let p = app.palette;
+    theme::text(ui,"Your music, your playlists",theme::semibold(20.0),p.text);
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing=egui::vec2(10.0,10.0);
+        if theme::soft_button(ui,&p,Some(Icon::Plus),"Create playlist",true).clicked(){send(app,Edit::Show(Dialog::New{name:String::new(),backup:app.music_accounts[0].connected}));}
+    });
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(format!("File backup · {} playlists · {} songs · Metadata only",app.addons.collections.len(),app.addons.collections.iter().map(|c|c.tracks.len()).sum::<usize>())).size(12.0).color(p.secondary));
+    ui.horizontal_wrapped(|ui| {
+        if theme::soft_button(ui,&p,Some(Icon::Copy),"Export backup",false).clicked(){send(app,Edit::Export);}
+        if theme::pill_button(ui,&p,"Import backup",false).clicked(){send(app,Edit::Restore);}
+    });
+    ui.add_space(8.0);
+    for pending in app.personal.tasks.values().filter(|p| !p.fingerprint.starts_with("stats-")) {ui.horizontal(|ui| {ui.spinner();ui.label(&pending.message);});}
+    if let Some(message)=&app.personal.message {ui.add_space(6.0);ui.add(egui::Label::new(egui::RichText::new(message).color(p.secondary)).wrap());}
 }
 pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     let p = app.palette;
@@ -44,21 +83,16 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
         return;
     };
     let title = list.title.clone();
+    let cover = list.image.clone().unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        if theme::pill_button(ui, &p, "Find songs", false).clicked() {
-            app.actions.push(Action::Open(Page::Search));
-        }
-        ui.label(
-            egui::RichText::new(app.personal_status(source))
-                .color(p.secondary)
-                .size(12.0),
-        );
-        if library::owned(source) && theme::pill_button(ui, &p, "Rename", false).clicked() {
+        if theme::pill_button(ui, &p, "Share to phone · QR", false).clicked() {send(app,Edit::PhoneShare{source:source.into(),revoke:false});}
+        if theme::pill_button(ui, &p, "Edit details", false).clicked() {
             send(
                 app,
                 Edit::Show(Dialog::Rename {
                     source: source.into(),
                     name: title,
+                    cover,
                 }),
             );
         }
@@ -70,15 +104,45 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
         ui.add_enabled_ui(
             app.music_accounts[0].connected && app.personal.scope.is_some() && !busy,
             |ui| {
-                if theme::pill_button(ui, &p, "Save to YouTube", false).clicked() {
-                    send(app, Edit::Backup(source.into()));
+                if theme::pill_button(ui, &p, if busy { "Saving…" } else { "Save to YouTube" }, false).on_hover_text("Add missing songs to the existing copy, or recreate a removed copy. Existing YouTube songs are kept.").clicked() {
+                    send(app, Edit::SaveBackup(source.into()));
                 }
             },
         );
         if theme::pill_button(ui, &p, "Remove local copy", false).clicked() {
             send(app, Edit::Show(Dialog::Delete(source.into())));
         }
+        let offline_busy = app.personal.tasks.values().any(|p| p.fingerprint.starts_with("offline-"));
+        ui.add_enabled_ui(!offline_busy, |ui| {
+            if theme::pill_button(ui, &p, "Download offline", false).clicked() {
+                send(app, Edit::OfflineEstimate(source.into()));
+            }
+        });
     });
+    if let Some(plan) = app.personal.offline_plan.as_ref().filter(|plan| plan.source == source) {
+        let estimate = format!("{} · {} of {} songs · {}", plan.title, plan.matched, plan.total,
+            crate::storage::size_label(plan.bytes));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(estimate);
+            if theme::pill_button(ui, &p, "Save offline", true).clicked() {
+                send(app, Edit::OfflineSave(source.into()));
+            }
+            if theme::pill_button(ui, &p, "Cancel", false).clicked() {
+                send(app, Edit::OfflineCancel);
+            }
+        });
+    }
+    if let Some(task) = app.personal.tasks.values().find(|task| {
+        task.source.as_deref() == Some(source) && task.fingerprint.starts_with("offline-")
+    }) {
+        ui.horizontal(|ui| { ui.spinner(); ui.label(&task.message); });
+    }
+    if let Some(report) = app.personal.message.as_deref().and_then(|message| message.strip_prefix("Skipped songs: ")) {
+        ui.collapsing("Import report", |ui| { ui.label(report); });
+    }
+    if let Some(pending) = app.personal.tasks.values().find(|task| task.backup && task.source.as_deref() == Some(source)) {
+        ui.horizontal(|ui| { ui.spinner(); ui.small(&pending.message); });
+    }
     if let Some(report) = app.personal.backups.get(source)
         && let Some(error) = &report.message
     {
@@ -87,26 +151,33 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     ui.add_space(10.0);
 }
 pub fn menu(app: &mut App, ui: &mut egui::Ui, source: &str, name: &str) {
+    if super::widgets::menu_item(ui,&app.palette,Some(Icon::Copy),"Share to phone · QR") {app.actions.push(Action::Personal(crate::personal_library::Action::PhoneShare{source:source.into(),revoke:false}));}
+
     let p = app.palette;
     if super::widgets::menu_item(ui, &p, Some(Icon::Play), "Open playlist") {
         app.actions
             .push(Action::Open(Page::LocalCollection(source.into())));
     }
-    if library::owned(source)
-        && super::widgets::menu_item(ui, &p, Some(Icon::Pencil), "Rename playlist")
+    if super::widgets::menu_item(ui, &p, Some(Icon::Minus), "Remove offline download") {
+        send(app, Edit::OfflineRemove(source.into()));
+    }
+    if app.source_collection(source).is_some()
+        && super::widgets::menu_item(ui, &p, Some(Icon::Pencil), "Edit playlist details")
     {
+        let cover = app.source_collection(source).and_then(|list| list.image.clone()).unwrap_or_default();
         send(
             app,
             Edit::Show(Dialog::Rename {
                 source: source.into(),
                 name: name.into(),
+                cover,
             }),
         );
     }
     if app.music_accounts[0].connected
         && super::widgets::menu_item(ui, &p, Some(Icon::ListPlus), "Save to YouTube")
     {
-        send(app, Edit::Backup(source.into()));
+        send(app, Edit::SaveBackup(source.into()));
     }
     super::widgets::playlist_visibility_menu(ui, app, source);
     if super::widgets::menu_item(ui, &p, Some(Icon::Trash), "Remove local copy") {
@@ -136,7 +207,9 @@ pub fn song_menu(
         .addons
         .collections
         .iter()
-        .filter(|c| library::owned(&c.source))
+        .filter(|c| {
+            library::owned(&c.source) || library::spotify_id(&c.source).is_some() || crate::addons::playlist_url(&c.source).is_ok()
+        })
         .map(|c| (c.source.clone(), c.title.clone()))
         .collect();
     let palette = app.palette;
@@ -164,30 +237,45 @@ pub fn song_menu(
             }
         },
     );
-    if let Some(crate::model::RowContext::Context { uri, .. }) = context
+    if let Some(crate::model::RowContext::Context { uri, .. } | crate::model::RowContext::View { context_uri:uri, .. }) = context
         && let Some(Page::LocalCollection(source)) = Page::decode(uri)
-        && library::owned(&source)
+        && app.source_collection(&source).is_some()
+        && tracks.len() == 1
     {
-        if super::widgets::menu_item(
-            ui,
-            &app.palette,
-            Some(Icon::Minus),
-            "Remove from this playlist",
-        ) {
-            for track in tracks {
-                send(
-                    app,
-                    Edit::Remove {
-                        source: source.clone(),
-                        uri: track.uri,
-                    },
-                );
+        let remote = crate::addons::playlist_url(&source).is_ok()
+            || app.personal.backups.get(&source).is_some_and(|report|!report.remote.is_empty());
+        let song=&tracks[0].uri;
+        if let Some(list)=app.source_collection(&source)
+            && let Some(index)=list.tracks.iter().position(|t| &t.uri==song)
+        {
+            let len=list.tracks.len();
+            for (down, label) in [(false,"Move up in playlist"),(true,"Move down in playlist")] {
+                if ((down && index+1<len)||(!down && index>0)) && super::widgets::menu_item(ui,&palette,None,label) {
+                    send(app,Edit::MoveSong{source:source.clone(),uri:song.clone(),down});
+                    ui.close();
+                }
             }
+        }
+        let label=if remote {"Remove from playlist and source"} else {"Remove from this playlist"};
+        if super::widgets::menu_item(ui,&app.palette,Some(Icon::Minus),label) {
+            send(app,Edit::Remove{source:source.clone(),uri:tracks[0].uri.clone(),local_only:false});
+            ui.close();
+        }
+        // Public imports can be edited locally. For synced copies a local-only
+        // removal would be undone by the next synchronization.
+        if remote && !app.settings.spotify_playlists.contains_key(&source)
+            && !app.settings.playlist_backups.contains_key(&source)
+            && super::widgets::menu_item(ui,&app.palette,Some(Icon::Minus),"Remove from Vibefy copy") {
+            send(app,Edit::Remove{source,uri:tracks[0].uri.clone(),local_only:true});
             ui.close();
         }
     }
 }
 pub fn dialog(app: &mut App, ctx: &egui::Context) {
+    if app.personal.stats_open {
+        listening_stats_dialog(app, ctx);
+        return;
+    }
     let Some(mut dialog) = app.personal.dialog.clone() else {
         return;
     };
@@ -203,10 +291,13 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         ui.set_width(width); ui.set_max_height((ctx.content_rect().height()-120.0).max(180.0)); ui.spacing_mut().item_spacing.y=10.0;
         let (primary,enabled)=egui::ScrollArea::vertical().id_salt("playlist-dialog-scroll").max_height((ctx.content_rect().height()-220.0).max(100.0)).show(ui,|ui| {
             let (title,kicker,icon)=match &dialog {
+                Dialog::SpotifyAdd{..}=>("Add to Spotify","CHOOSE A RECORDING AND PLAYLIST",Icon::ListPlus),
+                Dialog::Spotify{..}=>("Spotify","MUSIC LIBRARY",Icon::SpotifyBrand),
+                Dialog::YouTube=>("YouTube","MUSIC LIBRARY",Icon::YouTubeBrand),
                 Dialog::New{..}=>("Create playlist","YOUR LIBRARY",Icon::Music),
                 Dialog::Import{youtube:true,..}=>("Import YouTube playlist","ADD TO YOUR LIBRARY",Icon::ListPlus),
                 Dialog::Import{..}=>("Import Spotify playlist","ADD TO YOUR LIBRARY",Icon::ListPlus),
-                Dialog::Rename{..}=>("Rename playlist","PLAYLIST DETAILS",Icon::Pencil),
+                Dialog::Rename{..}=>("Edit playlist","PLAYLIST DETAILS",Icon::Pencil),
                 Dialog::Delete(..)=>("Remove local playlist?","YOUR LIBRARY",Icon::Trash),
             };
             ui.horizontal(|ui| {
@@ -220,6 +311,67 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
             });
             ui.add_space(6.0);
             let (primary,enabled)=match &mut dialog {
+                Dialog::YouTube => {
+                    let yt = crate::music_accounts::Provider::YouTubeMusic;
+                    let connected = app.music_accounts[0].connected;
+                    if connected {
+                        ui.small("CONNECTED ACCOUNT");
+                        super::music_accounts::manage_youtube(app, ui);
+                    } else if app.music_accounts[0].busy {
+                        ui.horizontal(|ui| { ui.spinner(); ui.label("Connecting to YouTube…"); });
+                        if ui.button("Cancel connection").clicked() { super::music_accounts::cancel(app, yt); }
+                    } else if account_button(ui,&p,Icon::YouTubeBrand,"Connect YouTube").clicked(){
+                        super::music_accounts::send(app,yt,crate::music_accounts::Action::Connect);
+                    }
+                    if let Some(message) = &app.music_accounts[0].message { ui.small(message); }
+                    if account_button(ui,&p,Icon::ListPlus,"Import playlist by link").clicked(){
+                        action=Some(Edit::Show(Dialog::Import{youtube:true,url:String::new(),backup:false}));
+                    }
+                    if connected {
+                        ui.separator(); ui.strong("Your YouTube playlists");
+                        let selection_id = egui::Id::new("youtube-import-selection");
+                        let mut selected = ui.ctx().data_mut(|data| data.get_temp::<std::collections::BTreeSet<String>>(selection_id)).unwrap_or_default();
+                        egui::ScrollArea::vertical().id_salt("youtube-playlist-picker").max_height(240.0).show(ui, |ui| {
+                            for list in &app.music_accounts[0].playlists {
+                                if crate::music_accounts::excluded_youtube_playlist(&list.id) { continue; }
+                                let id=list.id.strip_prefix("VL").unwrap_or(&list.id);
+                                let saved=app.source_collection(&format!("https://www.youtube.com/playlist?list={id}")).is_some();
+                                let mut checked=selected.contains(&list.id);
+                                let label=if saved {format!("{} · Imported",list.title)} else {list.title.clone()};
+                                if checked_option(ui,&p,&mut checked,&label).changed() {
+                                    if checked {selected.insert(list.id.clone());} else {selected.remove(&list.id);}
+                                }
+                            }
+                        });
+                        if ui.add_enabled(!selected.is_empty() && !app.music_accounts[0].busy,
+                            egui::Button::new(format!("Import selected ({})",selected.len()))).clicked() {
+                            let lists=app.music_accounts[0].playlists.iter().filter(|p|selected.contains(&p.id)).cloned().collect();
+                            super::music_accounts::send(app,yt,crate::music_accounts::Action::ImportMany(lists));
+                            selected.clear();
+                        }
+                        ui.ctx().data_mut(|data| data.insert_temp(selection_id, selected));
+                        if let Some(scope)=app.personal.scope.as_ref() {
+                            ui.separator();
+                            ui.collapsing("Sync Vibefy playlists to YouTube", |ui| {
+                                ui.small("Keep an unlisted YouTube copy updated with new songs.");
+                                for collection in app.addons.collections.iter().filter(|c|library::owned(&c.source)) {
+                                    let mut enabled=app.settings.playlist_backups.get(&collection.source)==Some(scope);
+                                    if ui.checkbox(&mut enabled,&collection.title).changed() {
+                                        action=Some(if enabled { Edit::SaveBackup(collection.source.clone()) } else { Edit::StopBackup(collection.source.clone()) });
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    ("Done",true)
+                }
+                Dialog::Spotify { .. } | Dialog::SpotifyAdd { .. } => {
+                    ui.label("Use a public Spotify playlist link to import songs.");
+                    if account_button(ui,&p,Icon::ListPlus,"Import public playlist by link").clicked(){
+                        action=Some(Edit::Show(Dialog::Import{youtube:false,url:String::new(),backup:false}));
+                    }
+                    ("Done",true)
+                }
                 Dialog::New{name,backup}=>{
                     playlist_preview(ui,app,if name.trim().is_empty(){"Your new playlist"}else{name.trim()},"Vibefy playlist · This device");
                     ui.label(egui::RichText::new("PLAYLIST NAME").size(10.5).strong().color(p.secondary));
@@ -232,7 +384,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     ui.label(egui::RichText::new(if *youtube{"Add the songs from a YouTube playlist to your library."}else{"Bring a public Spotify playlist into Vibefy. No Spotify login needed."}).color(p.secondary));
                     egui::Frame::new().fill(p.accent.gamma_multiply(0.07)).stroke(egui::Stroke::new(1.0,p.accent.gamma_multiply(0.2))).corner_radius(10).inner_margin(12.0).show(ui,|ui| {
                         ui.label(egui::RichText::new(if *youtube{"Public or unlisted playlist link"}else{"Public Spotify playlists only"}).strong().color(p.text));
-                        ui.add(egui::Label::new(egui::RichText::new(if *youtube{"Connect YouTube to import a private playlist."}else{"Set the playlist to public in Spotify, then copy its link. Private playlists and Liked Songs are not supported."}).size(12.0).color(p.secondary)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(if *youtube{"Connect YouTube to import a private playlist."}else{"Set the playlist to public in Spotify, then paste its link."}).size(12.0).color(p.secondary)).wrap());
                     });
                     ui.label(egui::RichText::new("PLAYLIST LINK").size(10.5).strong().color(p.secondary));
                     text_field(ui,&p,url,if *youtube{"https://www.youtube.com/playlist?list=…"}else{"https://open.spotify.com/playlist/…"},1000);
@@ -244,13 +396,16 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     if busy {ui.horizontal(|ui|{ui.add(egui::Spinner::new().size(16.0));ui.label("Importing playlist… You can close this window.");});}
                     ("Import playlist",valid&&!busy)
                 }
-                Dialog::Rename{source,name}=>{
+                Dialog::Rename{source,name,cover}=>{
                     let subtitle=app.source_collection(source).map(|c|format!("{} songs",c.tracks.len())).unwrap_or_default();
                     playlist_preview(ui,app,if name.trim().is_empty(){"Playlist name"}else{name.trim()},&subtitle);
                     ui.label(egui::RichText::new("PLAYLIST NAME").size(10.5).strong().color(p.secondary));
                     text_field(ui,&p,name,"Playlist name",100);
-                    ui.small("A connected YouTube backup is renamed too.");
-                    ("Save name",crate::playlist_tools::valid_title(name))
+                    ui.label(egui::RichText::new("COVER IMAGE URL").size(10.5).strong().color(p.secondary));
+                    text_field(ui,&p,cover,"Optional · YouTube or Spotify artwork URL",600);
+                    let valid_cover=cover.trim().is_empty()||crate::addons::safe_art_url(cover.trim());
+                    if !valid_cover {ui.small("Use a direct HTTPS link from a supported artwork host.");}
+                    ("Save details",crate::playlist_tools::valid_title(name)&&valid_cover)
                 }
                 Dialog::Delete(source)=>{
                     if let Some(c)=app.source_collection(source){playlist_preview(ui,app,&c.title,&format!("{} songs",c.tracks.len()));}
@@ -263,13 +418,15 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         }).inner;
             ui.add_space(6.0); ui.separator(); ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if dialog_button(ui,&p,"Cancel",false,true,86.0).clicked(){action=Some(Edit::Close);}
+                if !matches!(dialog,Dialog::YouTube) && dialog_button(ui,&p,"Cancel",false,true,86.0).clicked(){action=Some(Edit::Close);}
                 let room=ui.available_width();
                 if dialog_button(ui,&p,primary,true,enabled,room).clicked(){
                     action=Some(match &dialog {
+                        Dialog::YouTube=>Edit::Close,
+                        Dialog::Spotify{..}|Dialog::SpotifyAdd{..}=>Edit::Close,
                         Dialog::New{name,backup}=>Edit::Create{name:name.clone(),backup:*backup},
                         Dialog::Import{youtube,url,backup}=>Edit::Import{youtube:*youtube,url:url.clone(),backup:*backup},
-                        Dialog::Rename{source,name}=>Edit::Rename{source:source.clone(),name:name.clone()},
+                        Dialog::Rename{source,name,cover}=>Edit::Rename{source:source.clone(),name:name.clone(),cover:cover.clone()},
                         Dialog::Delete(source)=>Edit::Delete(source.clone()),
                     });
                 }
@@ -281,6 +438,89 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(action) = action {
         send(app, action);
+    }
+}
+
+fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
+    let p = app.palette;
+    let mut close = false;
+    let mut link = false;
+    let response = egui::Modal::new(egui::Id::new("listening-stats"))
+        .frame(egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.outline))
+            .corner_radius(20).inner_margin(24.0))
+        .show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 72.0).clamp(220.0, 420.0));
+            theme::text(ui, "Listening stats", theme::semibold(24.0), p.text);
+            ui.add_space(10.0);
+            let stats = app.personal.stats.as_ref()
+                .filter(|(scope, _)| app.personal.scope.as_ref() == Some(scope))
+                .filter(|_| app.personal.observed == Some(app.music_accounts_serial[0]));
+            if !app.music_accounts[0].connected {
+                ui.label("Connect YouTube to see your private listening stats.");
+            } else if let Some((_, Ok(stats))) = stats {
+                let cloud = app.personal.stats_cloud.as_ref();
+                let minutes = cloud.map_or(stats.milliseconds / 60_000, |totals| totals.seconds / 60);
+                let values = [
+                    ("Time listened", format!("{} hr {} min", minutes / 60, minutes % 60)),
+                    ("Most played playlist", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.playlists), |data| data.playlist.as_deref().unwrap_or("—")).into()),
+                    ("Most played song", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.tracks), |data| data.track.as_deref().unwrap_or("—")).into()),
+                    ("Most played artist", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.artists), |data| data.artist.as_deref().unwrap_or("—")).into()),
+                    ("Plays", cloud.map_or(stats.plays, |data| data.plays).to_string()),
+                    ("Unique songs", cloud.map_or(stats.tracks.len(), |data| data.songs).to_string()),
+                    ("Playlists listened to", cloud.map_or(stats.playlists.len(), |data| data.playlists).to_string()),
+                ];
+                let (time_label,time)=&values[0];
+                egui::Frame::new().fill(p.accent.gamma_multiply(0.13)).inner_margin(12).corner_radius(12).show(ui,|ui|{
+                    ui.set_min_width((ui.available_width()-2.0).max(0.0));
+                    ui.small(*time_label); theme::text(ui,time,theme::bold(26.0),p.text);
+                });
+                for (label,value) in &values[1..4] {
+                    ui.add_space(3.0);ui.small(*label);
+                    ui.label(egui::RichText::new(value).strong().color(p.text));
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    for (label,value) in &values[4..] {
+                        egui::Frame::new().fill(p.surface).corner_radius(8).inner_margin(7).show(ui,|ui|{
+                            ui.vertical(|ui|{ui.strong(value);ui.small(*label);});
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                if let Some(status) = &app.personal.stats_status {
+                    ui.label(status);
+                }
+                if cloud.is_some() {
+                    theme::text(ui, "Synced across devices", theme::regular(12.0), p.secondary);
+                } else if app.personal.stats_google_ready {
+                    if app.personal.stats_status.is_none() {
+                        ui.label("Syncing listening stats…");
+                    }
+                } else if app.stats_request_pending() {
+                    ui.label("Checking sync status…");
+                } else {
+                    ui.label("Sign in with Google to sync across devices.");
+                    link = theme::pill_button(ui, &p, "Sign in with Google", false).clicked();
+                    if let Some(message) = &app.music_accounts[0].message {
+                        ui.label(message);
+                    }
+                }
+            } else if let Some((_, Err(error))) = stats {
+                ui.label(error);
+            } else {
+                ui.label(if app.music_accounts[0].busy { "Finish signing in with Google in your browser." } else { "Waiting for YouTube account verification." });
+                if let Some(error) = app.music_accounts[0].message.as_deref().or(app.personal.message.as_deref()) {
+                    ui.label(error);
+                }
+            }
+            ui.add_space(12.0);
+            close = theme::pill_button(ui, &p, "Close", false).clicked();
+        });
+    if close || response.should_close() {
+        send(app, Edit::CloseStats);
+    }
+    if link {
+        send(app, Edit::UpgradeStatsGoogle);
     }
 }
 fn playlist_preview(ui: &mut egui::Ui, app: &App, title: &str, subtitle: &str) {
@@ -453,4 +693,119 @@ fn backup_option(app: &App, ui: &mut egui::Ui, backup: &mut bool) {
         *backup = false;
     }
     ui.add(egui::Label::new(egui::RichText::new("Export backup on Home saves your playlists as a small file. Music files and account credentials are never included.").size(11.5).color(p.secondary)).wrap());
+}
+
+fn checked_option(
+    ui: &mut egui::Ui,
+    p: &theme::Palette,
+    value: &mut bool,
+    label: &str,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let selected = *value;
+        let style = ui.style_mut();
+        style.spacing.icon_width = 20.0;
+        style.spacing.icon_width_inner = 12.0;
+        for (visuals, border) in [
+            (&mut style.visuals.widgets.inactive, p.secondary),
+            (&mut style.visuals.widgets.hovered, p.accent),
+            (&mut style.visuals.widgets.active, p.accent),
+        ] {
+            visuals.corner_radius = egui::CornerRadius::same(4);
+            visuals.bg_fill = if selected { p.accent } else { p.window };
+            visuals.bg_stroke = egui::Stroke::new(1.5, border);
+            visuals.fg_stroke = egui::Stroke::new(2.0, if selected { p.on_accent } else { p.text });
+        }
+        let response = ui.checkbox(value, label);
+        theme::focus_ring(ui, &response);
+        response
+    })
+    .inner
+}
+
+fn phone_qr(ui: &mut egui::Ui, panel: &crate::playlist_share::Panel) {
+    let id = egui::Id::new("vibefy-phone-qr-texture");
+    let texture = ui.ctx()
+        .data(|data| data.get_temp::<(String, egui::TextureHandle)>(id))
+        .filter(|(url, _)| url == &panel.url)
+        .map(|(_, texture)| texture)
+        .unwrap_or_else(|| {
+            let size = [panel.qr.width() as usize, panel.qr.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, panel.qr.as_raw());
+            let texture = ui.ctx().load_texture("vibefy-phone-qr", pixels, egui::TextureOptions::NEAREST);
+            ui.ctx().data_mut(|data| data.insert_temp(id, (panel.url.clone(), texture.clone())));
+            texture
+        });
+    ui.vertical_centered(|ui| {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(5, 24, 35))
+            .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(32, 210, 185)))
+            .corner_radius(20)
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(244.0)))
+                    .corner_radius(8)
+                    .alt_text("Scan the Vibefy playlist QR code"));
+            });
+    });
+}
+
+pub fn phone_dialog(app: &mut App, ctx: &egui::Context) {
+    if !app.personal.phone_dialog {
+        return;
+    }
+    let palette = app.palette;
+    let panel = app.personal.phone_panel.clone();
+    let busy = app.personal.tasks.values().any(|task| task.fingerprint.starts_with("phone-"));
+    let mut action = None;
+    let response = egui::Modal::new(egui::Id::new("playlist-phone-share"))
+        .frame(egui::Frame::new().fill(palette.panel)
+            .stroke(egui::Stroke::new(1.0, palette.outline))
+            .corner_radius(20).inner_margin(24.0))
+        .show(ctx, |ui| {
+            ui.set_width(350.0);
+            theme::text(ui, "Your playlist, on your phone", theme::semibold(22.0), palette.text);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(&app.personal.phone_status).color(palette.secondary));
+            if busy {
+                ui.spinner();
+            }
+            if let Some(panel) = &panel {
+                ui.add_space(14.0);
+                phone_qr(ui, panel);
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(&panel.title).strong().size(17.0));
+                    ui.small(format!("{:.1} KiB · playlist information only · no audio",
+                        panel.bytes as f32 / 1024.0));
+                });
+                ui.add_space(12.0);
+                if panel.unresolved > 0 {
+                    let pending = if panel.unresolved == 1 { "song still needs" } else { "songs still need" };
+                    ui.small(format!("{} {pending} a recording match on your phone.", panel.unresolved));
+                }
+                ui.label("Anyone with this link can view the playlist. Desktop changes sync to your phone. Inactive links expire after 90 days.");
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::pill_button(ui, &palette, "Copy playlist link", false).clicked() {
+                        ctx.copy_text(panel.url.clone());
+                    }
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if theme::pill_button(ui, &palette, "Disable sharing", false).clicked() {
+                            action = Some(Edit::PhoneShare { source: panel.source.clone(), revoke: true });
+                        }
+                    });
+                });
+            }
+            ui.add_space(8.0);
+            if theme::pill_button(ui, &palette, "Done", true).clicked() {
+                action = Some(Edit::PhoneClose);
+            }
+        });
+    if response.should_close() {
+        action = Some(Edit::PhoneClose);
+    }
+    if let Some(action) = action {
+        send(app, action);
+    }
 }

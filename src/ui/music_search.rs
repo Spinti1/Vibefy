@@ -103,7 +103,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let top = entries
         .iter()
         .find(|e| {
-            e.kind == Kind::Artist && e.title.eq_ignore_ascii_case(app.search.committed.trim())
+            matches!(e.kind, Kind::Artist | Kind::Channel)
+                && e.title.eq_ignore_ascii_case(app.search.committed.trim())
         })
         .or_else(|| entries.first());
     if all && let Some(top) = top {
@@ -130,6 +131,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(20.0);
     }
     for (kind, label) in [
+        (Kind::Channel, "YouTube channels"),
         (Kind::Artist, "Artists"),
         (Kind::Album, "Albums"),
         (Kind::Playlist, "Playlists"),
@@ -213,7 +215,13 @@ fn browse_header(app: &App, ui: &mut egui::Ui) {
         x,
         right,
         rect.top() + 48.0,
-        if artist { "ARTIST" } else { "MUSIC LIBRARY" },
+        if matches!(app.page(),crate::model::Page::MusicBrowse(id) if id.starts_with("YTUC")) {
+            "YOUTUBE CHANNEL"
+        } else if artist {
+            "ARTIST"
+        } else {
+            "MUSIC LIBRARY"
+        },
         theme::semibold(11.0),
         p.secondary,
     );
@@ -325,7 +333,14 @@ fn top_result(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>
         &e.spotify_note.clone().unwrap_or_else(|| {
             e.track
                 .as_ref()
-                .map(|t| format!("Song · {}", t.artist_names()))
+                .map(|t| {
+                    let detail = e.recording_detail();
+                    if detail.is_empty() {
+                        t.artist_names()
+                    } else {
+                        format!("{} · {detail}", t.artist_names())
+                    }
+                })
                 .unwrap_or_else(|| e.kind.label().into())
         }),
         theme::regular(13.0),
@@ -455,7 +470,11 @@ fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) 
         if artist.is_empty() {
             artist = "Artist unavailable".into();
         }
-        if rect.width() >= 520.0
+        let recording = e.recording_detail();
+        if !recording.is_empty() {
+            artist.push_str(" · ");
+            artist.push_str(&recording);
+        } else if rect.width() >= 520.0
             && let Some(note) = &e.spotify_note
         {
             artist.push_str(" · ");

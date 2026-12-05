@@ -465,6 +465,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // context's rows follow under the usual heading. One numbering runs
     // through both, because that is the order things play.
     let queued_len = app.queued_rows_len().min(queue_len);
+    if reorderable && egui::DragAndDrop::has_payload_of_type::<DragTrack>(ui.ctx()) {
+        widgets::scroll_during_drag(ui);
+    }
     if queued_len > 0 {
         // The trash sits with the songs it removes: only this section is
         // the user's to clear, the context below plays itself.
@@ -484,9 +487,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             });
         });
         ui.add_space(4.0);
-        if reorderable && egui::DragAndDrop::has_payload_of_type::<DragTrack>(ui.ctx()) {
-            widgets::scroll_during_drag(ui);
-        }
         let gap = ui.spacing().item_spacing.y;
         // Calculate the nearest drop slot from fixed row height because
         // virtualized rows are not all available during drawing.
@@ -503,7 +503,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         );
         let move_slot = reorderable
             .then(|| {
-                egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
+                let track = egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
+                if track.from.as_ref().is_some_and(|(origin, _)| origin == "queue-context") {
+                    return None;
+                }
                 if !ui.rect_contains_pointer(section_rect) {
                     return None;
                 }
@@ -572,9 +575,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         }
         ui.add_space(SECTION_GAP);
     }
-    // With Playing next empty, the panel holds no drop target at all: every
-    // row on it belongs to Next up, which plays from the context and is never
-    // rewritten. The player bar's Queue button still takes the drop.
     if queue_len > queued_len {
         theme::text(
             ui,
@@ -587,9 +587,39 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             palette.text,
         );
         ui.add_space(4.0);
-        widgets::virtual_rows(ui, queue_len - queued_len, row_height, |ui, index| {
+        let count = queue_len - queued_len;
+        let top = ui.cursor().top();
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(ui.clip_rect().left(), top),
+            egui::pos2(ui.clip_rect().right(), top + count as f32 * row_height),
+        );
+        let drop = egui::DragAndDrop::payload::<DragTrack>(ui.ctx()).and_then(|track| {
+            let (origin, from) = track.from.as_ref()?;
+            let from = *from as usize;
+            if origin != "queue-context" || !ui.rect_contains_pointer(rect) {
+                return None;
+            }
+            let pos = ui.ctx().pointer_latest_pos()?;
+            let slot = (((pos.y - top) / row_height).round() as usize).min(count);
+            let slot = queued_len + slot;
+            let to = if slot > from { slot - 1 } else { slot };
+            (from != to && app.can_move_context_queue_row(from, to)).then_some((
+                from, to, slot, track.items.first()?.uri().to_string(),
+            ))
+        });
+        widgets::virtual_rows(ui, count, row_height, |ui, index| {
             queue_row(app, ui, queued_len + index, compact, 0.0);
         });
+        if let Some((from, to, slot, uri)) = drop {
+            ui.painter().hline(
+                ui.max_rect().x_range().shrink(8.0),
+                top + (slot - queued_len) as f32 * row_height,
+                egui::Stroke::new(2.0, palette.accent),
+            );
+            if queue_drop(ui, rect).is_some() {
+                app.actions.push(Action::MoveContextQueueRow { from, to, uri });
+            }
+        }
     }
 }
 
@@ -728,7 +758,7 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
 
 /// One row of the queue, numbered and indexed by its place in the whole
 /// queue, whichever section it sits in. `shift` parts rows around the slot
-/// a dragged row would land in, in the "Playing next" section only.
+/// a dragged row would land in, in the "Playing next" section.
 fn queue_row(app: &mut App, ui: &mut egui::Ui, index: usize, compact: bool, shift: f32) {
     let Some(item) = app
         .queue

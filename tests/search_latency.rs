@@ -115,6 +115,8 @@ fn music_result(title: &str) -> spotifast::music::Results {
             title: title.into(),
             subtitle: "Artist".into(),
             image: None,
+            version: None,
+            views: None,
             spotify_note: None,
             browse_id: None,
             track: None,

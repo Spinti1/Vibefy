@@ -1016,6 +1016,23 @@ fn item_menu_at(
     ui.set_min_width(220.0);
     ui.set_max_width(300.0);
     let uri = item.uri().to_string();
+    if let (Some(RowContext::Queue), Some(index)) = (context, index) {
+        for (to, icon, label) in [
+            (index.saturating_sub(1), Icon::ChevronUp, "Move up"),
+            (index + 1, Icon::ChevronDown, "Move down"),
+        ] {
+            if index != to
+                && app.can_move_context_queue_row(index, to)
+                && menu_item(ui, &palette, Some(icon), &gettext(locale, label))
+            {
+                app.actions.push(Action::MoveContextQueueRow {
+                    from: index,
+                    to,
+                    uri: uri.clone(),
+                });
+            }
+        }
+    }
     if app.settings.addons.active(crate::addons::Id::TrackPeek)
         && item.is_track()
         && menu_item(ui, &palette, Some(Icon::Headphones), "Preview audio")
@@ -1027,21 +1044,6 @@ fn item_menu_at(
     }
     super::personal_library::song_menu(ui, app, std::slice::from_ref(item), context);
     if uri.starts_with("vibefy:") {
-        if app.is_connected()
-            && let PlayableItem::Track(track) = item
-            && menu_item(
-                ui,
-                &palette,
-                Some(Icon::ListPlus),
-                "Add to Spotify playlist…",
-            )
-        {
-            app.actions.push(Action::FindSpotifyTrack {
-                source: track.clone(),
-                query: format!("{} {}", track.name, track.artist_names()),
-            });
-            ui.close();
-        }
         if let Some(url) = crate::addons::direct_url(&uri) {
             if menu_item(ui, &palette, Some(Icon::ExternalLink), "Open source") {
                 app.actions.push(Action::OpenUrl(url.clone()));
@@ -1620,7 +1622,12 @@ fn track_row_contents(
     if !ui.is_rect_visible(rect) && !response.has_focus() && !response.clicked() {
         return (response, None);
     }
-    // Start a sidebar drag only after egui's drag threshold.
+    let context_queue_row = matches!(row.context, RowContext::Queue)
+        && app.can_move_context_queue_row(row.index, row.index);
+    if context_queue_row {
+        response.clone().on_hover_cursor(egui::CursorIcon::Grab);
+    }
+    // Start a track drag only after egui's drag threshold.
     if ui.is_enabled()
         && row.item.is_track()
         && response.drag_started_by(egui::PointerButton::Primary)
@@ -1633,8 +1640,7 @@ fn track_row_contents(
             } => Some(id.clone()),
             _ => None,
         };
-        // Keep the source index for moves within an editable playlist, or
-        // within the manually queued section while it can be rewritten.
+        // Keep the source index for moves within an editable list or queue.
         let from = (items.len() == 1)
             .then(|| match row.context {
                 RowContext::Context {
@@ -1645,6 +1651,9 @@ fn track_row_contents(
                     if row.index < app.queued_rows_len() && app.queue_locally_reorderable() =>
                 {
                     Some(("queue".to_string(), row.index as u32))
+                }
+                RowContext::Queue if context_queue_row => {
+                    Some(("queue-context".to_string(), row.index as u32))
                 }
                 _ => None,
             })

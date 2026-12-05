@@ -226,7 +226,7 @@ async fn replaying_a_cached_direct_song_does_not_rewrite_recording_metadata() {
         ..Default::default()
     };
     let key = format!("{:x}", Sha1::digest(track.uri.as_bytes()));
-    cache.save_audio(&key, b"cached-audio");
+    cache.save_audio(&key, include_bytes!("fixtures/quiet-intro.flac").as_slice());
     let helper = root.join("must-not-be-started");
     for replay in 0..2 {
         let before = std::fs::metadata(root.join("youtube_cache.json"))
@@ -242,7 +242,7 @@ async fn replaying_a_cached_direct_song_does_not_rewrite_recording_metadata() {
             )
             .await
             .unwrap(),
-            b"cached-audio"
+            include_bytes!("fixtures/quiet-intro.flac").as_slice()
         );
         if replay == 1 {
             assert_eq!(

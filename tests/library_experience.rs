@@ -162,6 +162,8 @@ fn guest_can_open_an_artist_and_go_back_without_spotify_connection() {
         image: None,
         track: None,
         browse_id: Some("MPREexample".into()),
+        version: None,
+        views: None,
         spotify_note: None,
     };
     app.search.music.pages.insert(

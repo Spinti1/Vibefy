@@ -64,6 +64,14 @@ impl App {
         self.search.music.loading_more = false;
         match result {
             Ok(mut results) => {
+                let recent = self
+                    .plays
+                    .plays()
+                    .iter()
+                    .take(100)
+                    .map(|play| play.track.uri.as_str())
+                    .collect();
+                crate::music::rank_with_history(&mut results, &query, &recent);
                 self.enrich_music_cached(&mut results);
                 if more {
                     let existing: HashSet<_> = self

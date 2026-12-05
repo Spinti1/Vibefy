@@ -616,6 +616,68 @@ mod ui {
         let _ = std::fs::remove_dir_all(root);
     }
     #[test]
+    fn appearance_update_saved_styles_replace_and_delete_without_changing_active_style() {
+        use spotifast::spicy_lyrics::{Appearance, Background};
+        let (ctx, mut app, root) = app("saved-styles");
+        let original = app.settings.spicy_lyrics_appearance.clone();
+        let first = Appearance {
+            background: Background::BlurredCover,
+            ..Default::default()
+        };
+        app.actions
+            .push(Action::SaveSpicyStyle(" Evening ".into(), first));
+        frame(&ctx, &mut app, 1280.0);
+        let second = Appearance {
+            background: Background::AnimatedColors,
+            font_size: 52.0,
+            ..Default::default()
+        };
+        app.actions
+            .push(Action::SaveSpicyStyle("Evening".into(), second.clone()));
+        frame(&ctx, &mut app, 1280.0);
+        assert_eq!(app.settings.spicy_lyrics_styles.len(), 1);
+        assert_eq!(app.settings.spicy_lyrics_styles[0].appearance, second);
+        assert_eq!(app.settings.spicy_lyrics_appearance, original);
+        app.actions.push(Action::DeleteSpicyStyle("Evening".into()));
+        frame(&ctx, &mut app, 1280.0);
+        assert!(app.settings.spicy_lyrics_styles.is_empty());
+        assert_eq!(app.settings.spicy_lyrics_appearance, original);
+        app.backend.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn appearance_update_has_no_sources_sync_or_factory_presets() {
+        let (ctx, mut app, root) = app("clean-lyrics-settings");
+        spotifast::demo::apply_flags(&mut app, None, Some("spicy-settings"));
+        for width in [760.0, 1280.0] {
+            for tab in 0..2 {
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("spicy-lyrics-config").with("tab"), tab)
+                });
+                frame(&ctx, &mut app, width);
+                let output = frame(&ctx, &mut app, width);
+                let tree = output.platform_output.accesskit_update.unwrap();
+                for (_, node) in tree.nodes {
+                    if let Some(label) = node.label().or(node.value()) {
+                        assert!(!matches!(
+                            label,
+                            "Sources" | "Sync" | "Presets" | "Balanced" | "Focus" | "Large text"
+                        ));
+                        assert!(
+                            !label.contains("API key")
+                                && !label.contains("Analyze recording")
+                                && !label.contains("Connect Spicy")
+                        );
+                    }
+                }
+            }
+        }
+        app.backend.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn expanded_settings_render_all_tabs_and_background_modes() {
         use spotifast::spicy_lyrics::{Appearance, Background, FontStyle, TextAlign};
         let (ctx, mut app, root) = app("expanded-settings");
@@ -626,9 +688,11 @@ mod ui {
             Background::BlurredCover,
             Background::AnimatedColors,
             Background::CoverArt,
-            Background::CoverColors,
-            Background::Solid,
-            Background::Theme,
+            Background::Aurora,
+            Background::Fluid,
+            Background::Orbit,
+            Background::BeatGlow,
+            Background::BeatWaves,
             Background::CustomImage,
         ] {
             let appearance = Appearance {
@@ -639,7 +703,7 @@ mod ui {
             };
             app.actions.push(Action::SetSpicyAppearance(appearance));
             frame(&ctx, &mut app, 1280.0);
-            for tab in 0..4 {
+            for tab in 0..2 {
                 ctx.data_mut(|data| data.insert_temp(config.with("tab"), tab as usize));
                 let output = frame(&ctx, &mut app, 760.0);
                 assert!(!output.shapes.is_empty());
@@ -767,5 +831,47 @@ mod ui {
         assert!(loaded, "local background was not delivered to the UI");
         app.backend.shutdown();
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn saved_appearance_styles_preserve_both_panels_and_old_settings() {
+    use spotifast::{
+        settings::Settings,
+        spicy_lyrics::{Appearance, Background, FontStyle, SavedStyle},
+    };
+    let mut settings: Settings = serde_json::from_str(
+        r#"{"spicy_lyrics_appearance":{"background":"CoverArt","font_size":44.0}}"#,
+    )
+    .unwrap();
+    assert!(settings.spicy_lyrics_styles.is_empty());
+    assert_eq!(settings.spicy_lyrics_appearance.animation_speed, 1.0);
+    let style = Appearance {
+        background: Background::AnimatedColors,
+        animation_speed: 1.7,
+        font_style: FontStyle::Monospace,
+        font_size: 52.0,
+        ..Default::default()
+    };
+    settings.spicy_lyrics_styles.push(SavedStyle {
+        name: "Evening".into(),
+        appearance: style.clone(),
+    });
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.spicy_lyrics_styles[0].appearance, style);
+    assert_eq!(restored.spicy_lyrics_appearance.font_size, 44.0);
+}
+
+#[test]
+fn saved_appearance_animation_speed_is_bounded() {
+    use spotifast::spicy_lyrics::Appearance;
+    for (input, expected) in [(f32::NAN, 1.0), (-1.0, 0.2), (99.0, 2.0)] {
+        let mut style = Appearance {
+            animation_speed: input,
+            ..Default::default()
+        };
+        style.normalize();
+        assert_eq!(style.animation_speed, expected);
     }
 }

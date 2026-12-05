@@ -311,6 +311,8 @@ pub enum PlayCountRead {
 const PLAY_COUNT_RETRY: Duration = Duration::from_secs(60);
 
 pub struct App {
+    #[cfg(windows)]
+    discord_presence: crate::discord_presence::Presence,
     pub personal: crate::personal_library::State,
     pub addons: crate::addons::Runtime,
     pub music_accounts: [crate::music_accounts::State; 2],
@@ -1093,6 +1095,8 @@ impl App {
             control_now_playing: None,
             control_devices: None,
             control_devices_stale: true,
+            #[cfg(windows)]
+            discord_presence: Default::default(),
             offline: false,
             network_reachable: true,
             palette,
@@ -2057,7 +2061,7 @@ impl App {
                 duration_ms: track.duration_ms,
                 position_ms: match self.pending_local_position {
                     Some((position, at)) if at.elapsed() < OPTIMISTIC_HOLD => {
-                        if self.local.playback == Playback::Playing {
+                        if playing {
                             let elapsed = at.elapsed().as_millis() as u32;
                             let limit = track.duration_ms.max(position);
                             position.saturating_add(elapsed).min(limit)
@@ -2912,6 +2916,12 @@ impl App {
                     }
                 }
                 Event::Personal { request, result } => self.receive_personal(request, result),
+                Event::SpotifyAddition {
+                    account,
+                    playlist,
+                    uris,
+                    result,
+                } => self.receive_spotify_addition(account, playlist, uris, result),
                 Event::PersonalProgress { request, message } => {
                     if let Some(pending) = self.personal.tasks.get_mut(&request) {
                         pending.message = message;
@@ -2945,6 +2955,15 @@ impl App {
                             state.name = update.name;
                             state.playlists = update.playlists;
                             state.message = None;
+                            if auth_pending && provider == crate::music_accounts::Provider::YouTubeMusic && !disconnected {
+                                self.personal.dialog = Some(crate::personal_library::Dialog::YouTube);
+                            }
+                            let imported = update.imported.len();
+                            for collection in update.imported { self.save_source_collection(collection); }
+                            if imported > 0 || !update.failed.is_empty() {
+                                self.toast(format!("{imported} YouTube playlists imported"));
+                                self.music_accounts[index].message = (!update.failed.is_empty()).then(|| update.failed.join("\n"));
+                            }
                             if let Some(collection) = update.collection {
                                 let source = collection.source.clone();
                                 self.save_source_collection(collection);
@@ -2986,7 +3005,6 @@ impl App {
                             if matches!(
                                 id,
                                 crate::addons::Id::Vivy
-                                    | crate::addons::Id::Backmusic
                                     | crate::addons::Id::SoundVisualizer
                             ) {
                                 self.settings.addons.visualizer = Some(id);
@@ -3117,6 +3135,12 @@ impl App {
                     }
                 }
                 Event::Local(state) => self.handle_local(*state),
+                Event::LocalProgress(progress) => {
+                    if let Some(update) = progress.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
+                        update.apply(&mut self.local);
+                    }
+                }
                 Event::Api(response) => self.handle_api(*response),
                 Event::Accent {
                     url,
@@ -3755,7 +3779,21 @@ impl App {
             .sum()
     }
 
-    fn handle_local(&mut self, state: LocalState) {
+    fn handle_local(&mut self, mut state: LocalState) {
+        // A coalesced progress update can be newer than an earlier metadata or
+        // volume snapshot. Keep its clock while still applying the other fields.
+        if state.playback == Playback::Playing
+            && self.local.playback == Playback::Playing
+            && state.track_sequence == self.local.track_sequence
+            && state.seek_sequence == self.local.seek_sequence
+            && state
+                .position_at
+                .zip(self.local.position_at)
+                .is_some_and(|(incoming, current)| incoming < current)
+        {
+            state.position_ms = self.local.position_ms;
+            state.position_at = self.local.position_at;
+        }
         if state.playback == Playback::Loading
             && let Some(track) = state
                 .track
@@ -3787,6 +3825,8 @@ impl App {
         }
         let track_changed =
             state.track != self.local.track || state.track_sequence != self.local.track_sequence;
+        let queue_order_changed = state.shuffle_upcoming != self.local.shuffle_upcoming
+            || state.queue != self.local.queue;
         let reconnected = state.connected && !self.local.connected;
         if state.shuffle != self.local.shuffle
             && self
@@ -3798,6 +3838,7 @@ impl App {
         }
         if state.playback != self.local.playback {
             self.optimistic_playing = None;
+            self.pending_local_position = None;
             if matches!(state.playback, Playback::Playing | Playback::Loading) {
                 self.clear_play_pending();
             }
@@ -3889,6 +3930,14 @@ impl App {
         }
         if track_changed {
             self.on_now_playing_changed();
+        } else if queue_order_changed
+            && matches!(self.target(), Target::Local)
+            && (self.show_queue_panel
+                || matches!(self.page(), Page::Queue)
+                || (self.settings.winamp_window && self.settings.playlist_open))
+        {
+            // Shuffle and reordering can change the queue without changing tracks.
+            self.refresh_queue(true);
         }
         if reconnected {
             self.replay_queued_play();
@@ -4265,9 +4314,9 @@ impl App {
         {
             self.refresh_queue(true);
         }
-        if self.spicy.open {
-            self.request_spicy_lyrics(false);
-        }
+        // Resolve availability once per track off the UI thread, reusing the
+        // provider cache. A confirmed miss can hide the unavailable lyric action.
+        self.request_spicy_lyrics(false);
         if !self.spicy.open && (self.show_lyrics_panel || self.lyrics_fullscreen.is_some()) {
             // Fullscreen shows lyrics without the panel flag when the
             // queue column is open; a track change must refresh them.
@@ -4428,17 +4477,7 @@ impl App {
     }
 
     pub fn spicy_audio_position(&self, now: &NowPlaying) -> u32 {
-        if now.local
-            && self
-                .local
-                .track
-                .as_ref()
-                .is_some_and(|track| track.uri == now.uri)
-        {
-            self.local.position_now()
-        } else {
-            now.position_ms
-        }
+        now.position_ms
     }
 
     pub fn request_spicy_lyrics(&mut self, refresh: bool) {
@@ -4527,6 +4566,12 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        {
+            let mut presence = std::mem::take(&mut self.discord_presence);
+            presence.tick(|| self.now_playing(), ctx);
+            self.discord_presence = presence;
+        }
         self.tick_peek(ctx);
         if !self.cache_busy
             && self
@@ -6534,7 +6579,11 @@ impl App {
         }
 
         // 2. Upcoming tracks from local playback queue
-        if !self.local.queue_tracks.is_empty() {
+        if let Some(order) = &self.local.shuffle_upcoming {
+            for track in order.iter().filter_map(|i| self.local.queue_tracks.get(*i)) {
+                queue_items.push(track.to_playable_item());
+            }
+        } else if !self.local.queue_tracks.is_empty() {
             let start_idx = (self.local.queue_index + 1).min(self.local.queue_tracks.len());
             for track in &self.local.queue_tracks[start_idx..] {
                 queue_items.push(track.to_playable_item());
@@ -6657,6 +6706,19 @@ impl App {
     /// engine actually playing them.
     pub fn queue_locally_reorderable(&self) -> bool {
         self.local.is_active() && matches!(self.target(), Target::Local)
+    }
+
+    pub(crate) fn can_move_context_queue_row(&self, from: usize, to: usize) -> bool {
+        let first = self.queued_rows_len();
+        let len = self.local.shuffle_upcoming.as_ref().map_or_else(
+            || self.local.queue_tracks.len().saturating_sub(
+                self.local.queue_index + 1 + self.local.manual_queue_count,
+            ),
+            Vec::len,
+        );
+        self.queue_locally_reorderable()
+            && (first..first + len).contains(&from)
+            && (first..first + len).contains(&to)
     }
 
     /// Whether the active local queue has rows that can be cleared.
@@ -10334,10 +10396,14 @@ impl App {
     }
 
     fn toggle_play(&mut self) {
-        let playing = self.now_playing().map(|now| now.playing);
+        let now = self.now_playing();
+        let playing = now.as_ref().map(|now| now.playing);
         match self.target() {
             Target::Local => {
                 if self.local.is_active() {
+                    if let Some(now) = &now {
+                        self.pending_local_position = Some((now.position_ms, Instant::now()));
+                    }
                     self.backend.player(PlayerCommand::Toggle);
                 } else if let Some(remote) = self.remote_fresh() {
                     // Nothing is playing locally: resume on this computer.
@@ -10394,6 +10460,21 @@ impl App {
     }
 
     fn seek(&mut self, position_ms: u32) {
+        if let Some(session) = self.addons.jam.as_ref().filter(|session| !session.host) {
+            let uri = self
+                .local
+                .track
+                .as_ref()
+                .map(|t| t.uri.as_str())
+                .unwrap_or_default();
+            let accepted = session.seek(uri, position_ms);
+            self.toast(if accepted {
+                "Seeking the shared track…"
+            } else {
+                "Jam seek is unavailable. Wait for the host to reconnect."
+            });
+            return;
+        }
         // Dragging the bar under the remembered song moves the point a press
         // of play will resume from; there is no stream to seek yet.
         if self.now_playing_live().is_none() && self.resume_track.is_some() {
@@ -12564,6 +12645,29 @@ impl App {
                 self.run_search(query);
                 self.open(Page::Search);
             }
+            Action::PreviewSearch(query) => {
+                self.run_search(query.trim().to_owned());
+                self.open(Page::Search);
+            }
+            Action::MoveContextQueueRow { from, to, uri } => {
+                if from == to || !self.can_move_context_queue_row(from, to) {
+                    return;
+                }
+                let first = self.queued_rows_len();
+                if let Loadable::Loaded(queue) = &mut self.queue
+                    && queue.queue.get(from).is_some_and(|item| item.uri() == uri)
+                    && to < queue.queue.len()
+                {
+                    let item = queue.queue.remove(from);
+                    queue.queue.insert(to, item);
+                    self.backend.player(PlayerCommand::MoveContextQueueRow {
+                        from: from - first,
+                        to: to - first,
+                        uri,
+                    });
+                    self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
+                }
+            }
             Action::MusicFilter(filter) => {
                 if self.search.music.filter != filter {
                     self.search.music.filter = filter;
@@ -12671,6 +12775,22 @@ impl App {
                 });
             }
             Action::SignOut => {
+                self.backend.send(Command::CancelSpotifyImports);
+                self.personal.spotify = None;
+                self.personal.spotify_busy = false;
+                self.personal.spotify_importing = false;
+                self.personal.spotify_queue.clear();
+                self.personal
+                    .tasks
+                    .retain(|_, pending| !pending.fingerprint.starts_with("spotify-"));
+                self.personal.spotify_pending.clear();
+                self.personal.spotify_probe_tried = true;
+                self.personal.spotify_resume_account = None;
+                self.personal.next = self.personal.next.wrapping_add(1);
+                self.backend.send(Command::Personal {
+                    request: self.personal.next,
+                    task: crate::personal_library::Task::SpotifyDisconnect,
+                });
                 self.personal.started = false;
                 self.settings.welcome_completed = false;
                 self.settings_dirty = true;
@@ -12739,8 +12859,38 @@ impl App {
                 ctx.data_mut(|data| {
                     let id = egui::Id::new("spicy-lyrics-config");
                     data.insert_temp(id, true);
-                    data.insert_temp(id.with("tab"), tab.min(3));
+                    data.insert_temp(id.with("tab"), tab.min(1));
                 });
+            }
+            Action::SaveSpicyStyle(name, mut appearance) => {
+                let name: String = name.trim().chars().take(48).collect();
+                if !name.is_empty() {
+                    appearance.normalize();
+                    if let Some(saved) = self
+                        .settings
+                        .spicy_lyrics_styles
+                        .iter_mut()
+                        .find(|saved| saved.name == name)
+                    {
+                        saved.appearance = appearance;
+                    } else {
+                        self.settings
+                            .spicy_lyrics_styles
+                            .push(crate::spicy_lyrics::SavedStyle { name, appearance });
+                    }
+                    self.actions.push(Action::SettingsChanged);
+                }
+            }
+            Action::DeleteSpicyStyle(name) => {
+                self.settings
+                    .spicy_lyrics_styles
+                    .retain(|saved| saved.name != name);
+                self.actions.push(Action::SettingsChanged);
+            }
+            Action::SetVisualizerBackground(mut appearance) => {
+                appearance.normalize();
+                self.settings.visualizer_background = appearance;
+                self.actions.push(Action::SettingsChanged);
             }
             Action::SetSpicyAppearance(mut appearance) => {
                 appearance.normalize();
@@ -12820,6 +12970,15 @@ impl App {
                 self.apply(Action::ToggleSpicyLyrics, ctx);
             }
             Action::ToggleListenTogether => {
+                if self.addons.jam.as_ref().is_some_and(|session| session.host) {
+                    if self.show_listen_together {
+                        self.show_listen_together = false;
+                        self.addons.jam_monitor_open = true;
+                    } else {
+                        self.addons.jam_monitor_open = !self.addons.jam_monitor_open;
+                    }
+                    return;
+                }
                 self.show_listen_together = !self.show_listen_together;
                 if self.show_listen_together {
                     self.show_queue_panel = false;
@@ -13674,6 +13833,7 @@ impl App {
         self.handle_notch_commands();
         self.tick(ctx);
         self.note_listening();
+        self.tick_listening_sync();
         self.apply_actions(ctx);
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);
@@ -13835,7 +13995,10 @@ impl App {
         let polling = self
             .is_connected()
             .then(|| self.connected_repaint_interval());
-        [playing, pending, polling].into_iter().flatten().min()
+        let stats = self.personal.stats_sync_due
+            .filter(|_| self.stats_profile_ready() && !self.stats_request_pending())
+            .map(|due| due.saturating_duration_since(Instant::now()));
+        [playing, pending, polling, stats].into_iter().flatten().min()
     }
 
     /// How long the headless loop may sleep after this tick: until the next
@@ -13860,8 +14023,10 @@ impl App {
     fn note_listening(&mut self) {
         let Some(now) = self.now_playing_live() else {
             self.listening = None;
+            self.personal.stats_sample = None;
             return;
         };
+        self.note_account_listening(&now);
         let listening = match &mut self.listening {
             Some(held) if held.uri == now.uri => held,
             _ => {
@@ -13899,6 +14064,51 @@ impl App {
             .record(crate::history::played_track(&now), jiff::Timestamp::now());
         self.plays.save(&self.files, &self.dirs.history_file());
         self.rebuild_recents();
+    }
+
+    fn note_account_listening(&mut self, now: &NowPlaying) {
+        let account = &self.music_accounts[0];
+        if !now.local || !account.connected
+            || self.personal.observed != Some(self.music_accounts_serial[0])
+            || self.personal.stats.as_ref().is_none_or(|(scope, stats)| {
+                self.personal.scope.as_ref() != Some(scope) || stats.is_err()
+            })
+        {
+            self.personal.stats_sample = None;
+            return;
+        }
+        let sample = crate::listening_stats::Sample::advance(
+            &mut self.personal.stats_sample, now, self.local.track_sequence, self.local.seek_sequence,
+        );
+        if let Some((elapsed, new_play)) = sample {
+            let playlist = self.playing_context_uri()
+                .filter(|uri| uri.starts_with("local-collection:") || uri.starts_with("spotify:playlist:"))
+                .zip(self.playing_from().map(|source| source.name));
+            if let Some((_, Ok(stats))) = self.personal.stats.as_mut() {
+                stats.note(now, playlist.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), elapsed, new_play);
+                self.personal.stats_dirty = true;
+            }
+        }
+        if self.personal.stats_next_save.is_none_or(|due| due <= Instant::now()) || !now.playing {
+            self.save_account_stats();
+        }
+    }
+
+    pub(crate) fn save_account_stats(&mut self) {
+        if !self.personal.stats_dirty {
+            return;
+        }
+        if let Some((scope, Ok(stats))) = &self.personal.stats
+            && let Ok(data) = serde_json::to_vec(stats)
+        {
+            self.files.write(
+                &crate::listening_stats::Stats::path(&self.dirs.state, scope),
+                data,
+                fastframe_file::Access::Private,
+            );
+            self.personal.stats_dirty = false;
+            self.personal.stats_next_save = Some(Instant::now() + Duration::from_secs(30));
+        }
     }
 
     /// Puts Spotifast in the Dock or takes it out, as Settings asks, on a
@@ -13984,6 +14194,9 @@ impl App {
     pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.tick_addons(ui.ctx());
         self.tick_personal_library();
+        if let Some(due) = self.personal.phone_due {
+            ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()).max(Duration::from_millis(100)));
+        }
         // The native close can take another frame. Settings already describe
         // the replacement window, but drawing it here would resize this one
         // before eframe saves its geometry. attach clears the switch intent
@@ -14143,6 +14356,7 @@ impl App {
     pub fn save_state(&mut self) {
         self.save_settings();
         self.save_session();
+        self.save_account_stats();
     }
 
     /// Write the restorable session: page, recents, resume point, sorts.
@@ -14809,11 +15023,13 @@ mod tests {
         app.apply_personal(Edit::Rename {
             source: source.clone(),
             name: "Night drive".into(),
+            cover: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg".into(),
         });
         let bytes = serde_json::to_vec(&app.addons.collections).unwrap();
         let restored = crate::personal_library::decode_backup(&bytes).unwrap();
         assert_eq!(restored[0].source, source);
         assert_eq!(restored[0].title, "Night drive");
+        assert_eq!(restored[0].image.as_deref(), Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"));
         let file = app.dirs.state.join("round-trip.json");
         std::fs::create_dir_all(&app.dirs.state).unwrap();
         std::fs::write(&file, bytes).unwrap();
@@ -14821,6 +15037,7 @@ mod tests {
         app.apply_personal(Edit::Remove {
             source: source.clone(),
             uri: song.uri,
+            local_only: true,
         });
         assert!(app.source_collection(&source).unwrap().tracks.is_empty());
         app.apply_personal(Edit::Delete(source.clone()));
@@ -14944,6 +15161,7 @@ mod tests {
                 for label in [
                     "Create playlist",
                     "Import Spotify playlist",
+                    "Connect Spotify",
                     "Vibefy playlists",
                 ] {
                     assert!(
@@ -14956,6 +15174,430 @@ mod tests {
                 assert!(!rendered.contains("Bring your playlists along"));
             }
         }
+    }
+    #[test]
+    fn playback_regression_control_snapshots_do_not_rewind_coalesced_progress() {
+        let mut app = test_app("progress-snapshot-057");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.local_ready = true;
+        app.local = LocalState {
+            connected: true,
+            playback: Playback::Playing,
+            position_ms: 4000,
+            position_at: Some(Instant::now()),
+            track_sequence: 4,
+            seek_sequence: 2,
+            ..Default::default()
+        };
+        let mut stale = app.local.clone();
+        stale.position_ms = 1000;
+        stale.position_at = Some(Instant::now() - Duration::from_secs(2));
+        stale.volume = 1234;
+        app.handle_local(stale);
+        assert_eq!(app.local.position_ms, 4000);
+        assert_eq!(app.local.volume, 1234);
+        let mut paused = app.local.clone();
+        paused.playback = Playback::Paused;
+        paused.position_ms = 4100;
+        paused.position_at = None;
+        app.handle_local(paused);
+        assert_eq!(app.local.position_now(), 4100);
+    }
+    #[test]
+    fn playback_regression_optimistic_pause_freezes_player_and_lyrics_together() {
+        let mut app = test_app("pause-lyrics-057");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.local_ready = true;
+        app.local = LocalState {
+            connected: true,
+            playback: Playback::Playing,
+            position_ms: 2000,
+            position_at: Some(Instant::now() - Duration::from_secs(1)),
+            track: Some(crate::player::LocalTrack {
+                uri: "vibefy:youtube:abcdefghijk".into(),
+                title: "Example".into(),
+                duration_ms: 60000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        app.toggle_play();
+        let first = app.now_playing().unwrap();
+        assert!(!first.playing);
+        let second = app.now_playing().unwrap();
+        assert_eq!(first.position_ms, second.position_ms);
+        assert_eq!(app.spicy_audio_position(&second), second.position_ms);
+        let mut paused = app.local.clone();
+        paused.playback = Playback::Paused;
+        paused.position_ms = 3100;
+        paused.position_at = Some(Instant::now() - Duration::from_secs(20));
+        app.handle_local(paused);
+        let now = app.now_playing().unwrap();
+        assert!(!now.playing);
+        assert_eq!(now.position_ms, 3100);
+        assert_eq!(app.spicy_audio_position(&now), 3100);
+    }
+    #[test]
+    fn spotify_connection_survives_catalog_and_watch_errors() {
+        use crate::personal_library::{Output, Pending};
+        use crate::spotify_library::{Catalog, Entry};
+        let mut app = test_app("spotify-connection-state");
+        app.backend.set_offline(true);
+        app.offline = true;
+        let entry = Entry {
+            editable: true,
+            id: "liked".into(),
+            title: "Liked Songs".into(),
+            image: None,
+            count: None,
+        };
+        app.personal.spotify = Some(Catalog {
+            account: "account".into(),
+            name: "Example".into(),
+            entries: vec![entry],
+            loaded: true,
+            error: None,
+        });
+        app.personal.spotify_resume_account = Some("account".into());
+        app.personal.tasks.insert(
+            1,
+            Pending {
+                source: None,
+                backup: false,
+                fingerprint: "spotify-account".into(),
+                epoch: 0,
+                message: String::new(),
+            },
+        );
+        app.receive_personal(
+            1,
+            Ok(Output::SpotifyCatalog(Some(Catalog {
+                account: "account".into(),
+                name: "Example".into(),
+                loaded: true,
+                error: Some("List temporarily unavailable".into()),
+                ..Default::default()
+            }))),
+        );
+        assert_eq!(app.personal.spotify.as_ref().unwrap().entries.len(), 1);
+        assert_eq!(
+            app.personal.message.as_deref(),
+            Some("List temporarily unavailable")
+        );
+        assert!(!app.personal.spotify_busy);
+        assert!(app.personal.tasks.is_empty());
+        app.personal.tasks.insert(
+            2,
+            Pending {
+                source: None,
+                backup: false,
+                fingerprint: "spotify-watch".into(),
+                epoch: 0,
+                message: String::new(),
+            },
+        );
+        app.receive_personal(2, Err("Network unavailable".into()));
+        assert!(app.personal.spotify.is_some());
+        app.personal.tasks.insert(
+            3,
+            Pending {
+                source: None,
+                backup: false,
+                fingerprint: "spotify-account".into(),
+                epoch: 0,
+                message: String::new(),
+            },
+        );
+        app.receive_personal(3, Ok(Output::SpotifyDisconnected));
+        assert!(app.personal.spotify.is_none());
+    }
+    #[test]
+    fn spotify_sync_follow_is_opt_in_and_remote_updates_keep_local_additions() {
+        use crate::personal_library::{Action as Edit, Output, Pending};
+        use crate::spotify_library::{Catalog, Entry};
+        let mut app = test_app("spotify-follow");
+        app.backend.set_offline(true);
+        app.offline = true;
+        let entry = Entry {
+            editable: true,
+            id: "1234567890123456789012".into(),
+            title: "Example".into(),
+            image: None,
+            count: None,
+        };
+        let source = entry.source("account");
+        let key = crate::spotify_sync::account_key("account");
+        app.personal.spotify = Some(Catalog {
+            account: "account".into(),
+            name: "Example".into(),
+            entries: vec![entry.clone()],
+            ..Default::default()
+        });
+        let song = |id: &str| crate::player::LocalTrack {
+            uri: format!("spotify:track:{id:0<22}"),
+            ..Default::default()
+        };
+        let list = crate::addons::Collection {
+            source: source.clone(),
+            title: "Example".into(),
+            tracks: vec![song("original"), song("pending")],
+            ..Default::default()
+        };
+        for follow in [false, true] {
+            app.apply_personal(Edit::SpotifyImport {
+                selected: vec![entry.id.clone()],
+                backup: false,
+                follow,
+            });
+            let request = *app.personal.tasks.keys().next().unwrap();
+            app.receive_personal(request, Ok(Output::Imported(list.clone())));
+            assert_eq!(app.settings.spotify_playlists.contains_key(&source), follow);
+        }
+        for (request, account, expected) in [
+            (100, "other", 2),
+            (101, key.as_str(), 3),
+            (102, key.as_str(), 3),
+        ] {
+            app.personal.tasks.insert(
+                request,
+                Pending {
+                    source: Some(source.clone()),
+                    backup: false,
+                    fingerprint: "spotify-watch".into(),
+                    epoch: 0,
+                    message: String::new(),
+                },
+            );
+            app.receive_personal(
+                request,
+                Ok(Output::SpotifyChanged {
+                    source: source.clone(),
+                    account: account.into(),
+                    snapshot: "revision".into(),
+                    collection: Some(crate::addons::Collection {
+                        source: source.clone(),
+                        tracks: vec![song("original"), song("new")],
+                        ..Default::default()
+                    }),
+                }),
+            );
+            let current = app.source_collection(&source).unwrap();
+            assert_eq!(current.tracks.len(), expected);
+            assert!(current.tracks.iter().any(|t| t.uri == song("pending").uri));
+        }
+        assert_eq!(app.settings.spotify_playlists[&source].snapshot, "revision");
+    }
+    #[test]
+    fn spotify_sync_ignores_late_search_and_previous_account_write_events() {
+        use crate::personal_library::{Dialog, Output, Pending};
+        let mut app = test_app("spotify-stale");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.personal.spotify = Some(crate::spotify_library::Catalog {
+            account: "current".into(),
+            name: "Example".into(),
+            entries: vec![],
+            ..Default::default()
+        });
+        app.personal.spotify_search_serial = 2;
+        app.personal.dialog = Some(Dialog::SpotifyAdd {
+            source: Default::default(),
+            query: String::new(),
+            results: Loadable::Loading,
+            selected: None,
+            destination: None,
+            local_source: None,
+            local: true,
+            backup: false,
+        });
+        app.personal.tasks.insert(
+            1,
+            Pending {
+                source: None,
+                backup: false,
+                fingerprint: "spotify-search:1".into(),
+                epoch: 0,
+                message: String::new(),
+            },
+        );
+        app.receive_personal(
+            1,
+            Ok(Output::SpotifyMatches {
+                serial: 1,
+                tracks: vec![],
+            }),
+        );
+        assert!(matches!(
+            app.personal.dialog,
+            Some(Dialog::SpotifyAdd {
+                results: Loadable::Loading,
+                ..
+            })
+        ));
+        app.receive_spotify_addition(
+            "previous".into(),
+            "liked".into(),
+            vec!["spotify:track:1234567890123456789012".into()],
+            None,
+        );
+        assert!(app.personal.spotify_pending.is_empty());
+        assert!(app.personal.message.is_none());
+    }
+    #[test]
+    fn spotify_import_is_sequential_and_failure_preserves_completed_and_existing_copies() {
+        use crate::personal_library::{Action as Edit, Output};
+        use crate::spotify_library::{Catalog, Entry};
+        let mut app = test_app("spotify-import-batch");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.settings.welcome_completed = true;
+        let entries: Vec<_> = ["1234567890123456789012", "2234567890123456789012"]
+            .into_iter()
+            .map(|id| Entry {
+                editable: true,
+                id: id.into(),
+                title: "Example playlist".into(),
+                image: None,
+                count: Some(0),
+            })
+            .collect();
+        let original = crate::addons::Collection {
+            source: entries[1].source("account"),
+            title: "Existing copy".into(),
+            ..Default::default()
+        };
+        app.addons.collections.push(original.clone());
+        app.personal.spotify = Some(Catalog {
+            account: "account".into(),
+            name: "Example".into(),
+            entries: entries.clone(),
+            ..Default::default()
+        });
+        app.apply_personal(Edit::SpotifyImport {
+            selected: entries.iter().map(|e| e.id.clone()).collect(),
+            backup: false,
+            follow: false,
+        });
+        assert_eq!(app.personal.tasks.len(), 1);
+        assert_eq!(app.personal.spotify_queue.len(), 1);
+        let request = *app.personal.tasks.keys().next().unwrap();
+        app.receive_personal(
+            request,
+            Ok(Output::Imported(crate::addons::Collection {
+                source: entries[0].source("account"),
+                title: "Imported copy".into(),
+                ..Default::default()
+            })),
+        );
+        assert_eq!(app.personal.tasks.len(), 1);
+        assert_eq!(app.personal.spotify_queue.len(), 0);
+        assert!(
+            app.source_collection(&entries[0].source("account"))
+                .is_some()
+        );
+        let request = *app.personal.tasks.keys().next().unwrap();
+        app.receive_personal(request, Err("Spotify is limiting library reads".into()));
+        assert!(!app.personal.spotify_importing);
+        assert!(app.personal.tasks.is_empty());
+        assert_eq!(app.source_collection(&original.source), Some(&original));
+        assert_eq!(app.addons.collections.len(), 2);
+    }
+    #[test]
+    fn spotify_import_youtube_copy_is_opt_in_and_account_bound() {
+        use crate::personal_library::{Output, Pending};
+        let mut app = test_app("spotify-import-backup");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.personal.scope = Some("youtube-account".into());
+        app.music_accounts[0].connected = true;
+        app.music_accounts_serial[0] = 3;
+        for (id, kind, epoch, expected) in [
+            (1, "spotify-import", 3, false),
+            (2, "spotify-import-backup", 2, false),
+            (3, "spotify-import-backup", 3, true),
+        ] {
+            let source = crate::personal_library::new_source();
+            app.personal.tasks.insert(
+                id,
+                Pending {
+                    source: Some(source.clone()),
+                    backup: false,
+                    fingerprint: kind.into(),
+                    epoch,
+                    message: String::new(),
+                },
+            );
+            app.receive_personal(
+                id,
+                Ok(Output::Imported(crate::addons::Collection {
+                    source: source.clone(),
+                    title: "Imported".into(),
+                    ..Default::default()
+                })),
+            );
+            assert_eq!(
+                app.settings.playlist_backups.contains_key(&source),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn spotify_import_does_not_send_later_batch_entries_to_a_changed_youtube_account() {
+        use crate::personal_library::{Action as Edit, Output};
+        use crate::spotify_library::{Catalog, Entry};
+        let mut app = test_app("spotify-import-batch-account");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.settings.welcome_completed = true;
+        app.music_accounts[0].connected = true;
+        app.music_accounts_serial[0] = 3;
+        app.personal.scope = Some("youtube-one".into());
+        let entries: Vec<_> = ["1234567890123456789012", "2234567890123456789012"]
+            .into_iter()
+            .map(|id| Entry {
+                editable: true,
+                id: id.into(),
+                title: "Playlist".into(),
+                image: None,
+                count: None,
+            })
+            .collect();
+        app.personal.spotify = Some(Catalog {
+            account: "spotify".into(),
+            name: "Example".into(),
+            entries: entries.clone(),
+            ..Default::default()
+        });
+        app.apply_personal(Edit::SpotifyImport {
+            selected: entries.iter().map(|e| e.id.clone()).collect(),
+            backup: true,
+            follow: false,
+        });
+        let request = *app.personal.tasks.keys().next().unwrap();
+        assert_eq!(
+            app.personal.tasks[&request].fingerprint,
+            "spotify-import-backup"
+        );
+        app.music_accounts_serial[0] = 4;
+        app.personal.scope = Some("youtube-two".into());
+        app.receive_personal(
+            request,
+            Ok(Output::Imported(crate::addons::Collection {
+                source: entries[0].source("spotify"),
+                title: "First copy".into(),
+                ..Default::default()
+            })),
+        );
+        let next = app
+            .personal
+            .tasks
+            .values()
+            .find(|p| p.fingerprint.starts_with("spotify-import"))
+            .unwrap();
+        assert_eq!(next.fingerprint, "spotify-import");
+        assert!(app.settings.playlist_backups.is_empty());
     }
 
     /// #623: the missing-output message the sink reports is the one the
@@ -18852,6 +19494,154 @@ mod tests {
         );
     }
 
+    #[test]
+    fn native_shuffled_queue_moves_rows_and_returns_to_playlist_order() {
+        let mut app = headless_app();
+        let tracks = ["a", "b", "c", "d"].map(|id| crate::player::LocalTrack {
+            uri: format!("spotify:track:{id}"),
+            title: id.into(),
+            ..Default::default()
+        });
+        app.local_ready = true;
+        app.local.connected = true;
+        app.local.playback = Playback::Paused;
+        app.local.track = Some(tracks[0].clone());
+        app.local.queue_tracks = tracks.to_vec();
+        app.show_queue_panel = true;
+        let ctx = egui::Context::default();
+        app.refresh_queue(true);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:c", "spotify:track:d"]);
+        app.set_shuffle(true);
+        let mut state = app.local.clone();
+        state.shuffle_upcoming = Some(vec![3, 1, 2]);
+        app.handle_local(state);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:b", "spotify:track:c"]);
+        app.apply(Action::MoveContextQueueRow { from: 1, to: 0, uri: tracks[1].uri.clone() }, &ctx);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:d", "spotify:track:c"]);
+        app.apply(Action::MoveContextQueueRow { from: 0, to: 2, uri: tracks[1].uri.clone() }, &ctx);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:c", "spotify:track:b"]);
+        app.set_shuffle(false);
+        let mut state = app.local.clone();
+        state.shuffle_upcoming = None;
+        app.handle_local(state);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:c", "spotify:track:d"]);
+        app.apply(Action::MoveContextQueueRow { from: 2, to: 0, uri: tracks[3].uri.clone() }, &ctx);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:b", "spotify:track:c"]);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn listening_stats_require_a_verified_profile_and_ignore_seeks() {
+        let mut app = headless_app();
+        app.local_ready = true;
+        app.local.connected = true;
+        app.local.playback = Playback::Playing;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            title: "Test recording".into(),
+            duration_ms: 60_000,
+            ..Default::default()
+        });
+        let scope = "test-youtube-scope".to_owned();
+        app.personal.scope = Some(scope.clone());
+        app.personal.stats = Some((scope, Ok(crate::listening_stats::Stats::default())));
+        app.personal.observed = Some(app.music_accounts_serial[0]);
+        app.personal.stats_next_save = Some(Instant::now() + Duration::from_secs(30));
+        let mut now = app.now_playing_live().expect("local recording");
+        app.note_account_listening(&now);
+        assert!(app.personal.stats_sample.is_none());
+        app.music_accounts[0].connected = true;
+        app.note_account_listening(&now);
+        for _ in 0..5 {
+            now.position_ms += 200;
+            app.note_account_listening(&now);
+        }
+        app.local.seek_sequence += 1;
+        now.position_ms += 200;
+        app.note_account_listening(&now);
+        app.music_accounts_serial[0] += 1;
+        now.position_ms += 200;
+        app.note_account_listening(&now);
+        let (_, stats) = app.personal.stats.as_ref().unwrap();
+        let stats = stats.as_ref().unwrap();
+        assert_eq!((stats.milliseconds, stats.plays, stats.tracks.len()), (1000, 1, 1));
+        assert!(app.personal.stats_sample.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn queue_page_drag_inserts_shuffled_track_at_the_drop_line() {
+        let mut app = headless_app();
+        let tracks = ["a", "b", "c", "d"].map(|id| crate::player::LocalTrack {
+            uri: format!("spotify:track:{id}"),
+            title: id.into(),
+            artists: vec![crate::api::models::ArtistRef {
+                name: "Test Artist".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        app.local_ready = true;
+        app.local.connected = true;
+        app.local.playback = Playback::Paused;
+        app.local.track = Some(tracks[0].clone());
+        app.local.queue_tracks = tracks.to_vec();
+        app.local.shuffle = true;
+        app.local.shuffle_upcoming = Some(vec![1, 3, 2]);
+        app.refresh_queue(true);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        let mut draw = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 640.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::ui::queue::page(&mut app, ui),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+        };
+        let tree = draw(vec![]);
+        let row = |title: &str| {
+            let prefix = format!("Play {title},");
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .filter(|label| label.starts_with(&prefix))
+                        .and_then(|_| node.bounds())
+                })
+                .expect("queue row bounds")
+        };
+        let first = row("b");
+        let last = row("c");
+        let start = egui::pos2(first.x0 as f32 + 16.0, ((first.y0 + first.y1) / 2.0) as f32);
+        let end = egui::pos2(start.x, last.y1 as f32 - 5.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        draw(vec![egui::Event::PointerMoved(end)]);
+        draw(vec![button(end, false)]);
+        let action = std::mem::take(&mut app.actions)
+            .into_iter()
+            .find(|action| matches!(action, Action::MoveContextQueueRow { .. }))
+            .expect("drag emits queue reorder");
+        app.apply(action, &ctx);
+        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:c", "spotify:track:b"]);
+        app.backend.shutdown();
+    }
+
     fn queued_song(uri: &str) -> crate::api::models::PlayableItem {
         crate::api::models::PlayableItem::Track(crate::api::models::Track {
             uri: uri.into(),
@@ -20782,6 +21572,8 @@ mod tests {
             kind: crate::music::Kind::Song,
             title: query.into(),
             subtitle: "Demo artist".into(),
+            version: None,
+            views: None,
             image: None,
             track: None,
             browse_id: None,
@@ -21327,6 +22119,21 @@ mod tests {
         );
         app.reveal_theme_changes = false;
         app
+    }
+
+    #[test]
+    fn topbar_renders_with_search_unfocused() {
+        let mut app = test_app("search-focus-startup");
+        app.backend.set_offline(true);
+        app.offline = true;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::topbar::show(&mut app, ui);
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+        app.backend.shutdown();
     }
 
     /// Jam and Queue share the sidebar; central lyrics can stay open.

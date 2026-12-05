@@ -3,7 +3,7 @@ use crate::{
     addons::Collection, http::Http, music_accounts, music_session::Session, player::LocalTrack,
     settings::ProxyConfig,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -88,6 +88,22 @@ pub fn append(collection: &mut Collection, tracks: Vec<LocalTrack>) {
 
 #[derive(Clone, Debug)]
 pub enum Dialog {
+    YouTube,
+    Spotify {
+        backup: bool,
+        selected: std::collections::BTreeSet<String>,
+        follow: bool,
+    },
+    SpotifyAdd {
+        source: crate::api::models::Track,
+        query: String,
+        results: crate::model::Loadable<Vec<crate::api::models::Track>>,
+        selected: Option<crate::api::models::Track>,
+        destination: Option<String>,
+        local_source: Option<String>,
+        local: bool,
+        backup: bool,
+    },
     New {
         name: String,
         backup: bool,
@@ -100,11 +116,50 @@ pub enum Dialog {
     Rename {
         source: String,
         name: String,
+        cover: String,
     },
     Delete(String),
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    ShowStats,
+    CloseStats,
+    UpgradeStatsGoogle,
+    OfflineEstimate(String),
+    OfflineSave(String),
+    OfflineRemove(String),
+    OfflineCancel,
+    PhoneShare {
+        source: String,
+        revoke: bool,
+    },
+    PhoneClose,
+    SpotifyOpen,
+    SpotifyLoad {
+        connect: bool,
+    },
+    SpotifyDisconnect,
+    SpotifyImport {
+        selected: Vec<String>,
+        backup: bool,
+        follow: bool,
+    },
+    SpotifyRefresh(String),
+    SpotifyToggleSync {
+        source: String,
+        enabled: bool,
+    },
+    SpotifySong {
+        source: crate::api::models::Track,
+        local_source: Option<String>,
+    },
+    SpotifyFind {
+        source: crate::api::models::Track,
+        query: String,
+    },
+    SpotifyChoose(String),
+    SpotifySend,
+    SpotifyLocalOnly,
     Show(Dialog),
     CreateFrom(Vec<LocalTrack>),
     Close,
@@ -116,15 +171,18 @@ pub enum Action {
     Rename {
         source: String,
         name: String,
+        cover: String,
     },
     Delete(String),
     Add {
         source: String,
         tracks: Vec<LocalTrack>,
     },
+    MoveSong { source: String, uri: String, down: bool },
     Remove {
         source: String,
         uri: String,
+        local_only: bool,
     },
     Import {
         youtube: bool,
@@ -132,11 +190,43 @@ pub enum Action {
         backup: bool,
     },
     Backup(String),
+    SaveBackup(String),
+    StopBackup(String),
     Export,
     Restore,
 }
 #[derive(Default)]
 pub struct State {
+    pub(crate) stats_open: bool,
+    pub(crate) stats: Option<(String, Result<crate::listening_stats::Stats, String>)>,
+    pub(crate) stats_sample: Option<crate::listening_stats::Sample>,
+    pub(crate) stats_dirty: bool,
+    pub(crate) stats_next_save: Option<std::time::Instant>,
+    pub(crate) stats_google_ready: bool,
+    pub(crate) stats_cloud: Option<crate::listening_stats::CloudTotals>,
+    pub(crate) stats_sync_due: Option<std::time::Instant>,
+    pub(crate) stats_uploaded_ms: Option<u64>,
+    pub(crate) stats_status: Option<String>,
+    pub phone_dialog: bool,
+    pub phone_panel: Option<crate::playlist_share::Panel>,
+    pub phone_status: String,
+    pub phone_revision: Option<u64>,
+    pub phone_due: Option<std::time::Instant>,
+    pub spotify: Option<crate::spotify_library::Catalog>,
+    pub spotify_busy: bool,
+    pub spotify_queue: std::collections::VecDeque<crate::spotify_library::Entry>,
+    pub spotify_importing: bool,
+    pub spotify_backup: bool,
+    pub spotify_backup_epoch: u64,
+    pub spotify_follow: bool,
+    pub spotify_search_serial: u64,
+    pub spotify_resume_account: Option<String>,
+    pub spotify_probe_tried: bool,
+    pub spotify_poll_due: Option<std::time::Instant>,
+    pub spotify_checked: BTreeMap<String, std::time::Instant>,
+    pub spotify_pending: std::collections::BTreeSet<(String, String)>,
+    pub spotify_completed: usize,
+    pub spotify_total: usize,
     pub started: bool,
     pub checked_revision: Option<u64>,
     pub current: BTreeMap<String, String>,
@@ -148,6 +238,7 @@ pub struct State {
     pub observed: Option<u64>,
     pub backups: BTreeMap<String, Report>,
     pub message: Option<String>,
+    pub offline_plan: Option<crate::offline_audio::Plan>,
 }
 pub struct Pending {
     pub source: Option<String>,
@@ -166,8 +257,32 @@ pub struct Report {
     pub message: Option<String>,
 }
 pub enum Output {
+    SongRemoved(String),
+    SongMoved { from: usize, to: usize, song: String, anchor: String },
+    OfflineEstimate(crate::offline_audio::Plan),
+    OfflineSaved(usize),
+    OfflineRemoved,
+    PhoneShared(Option<crate::playlist_share::Panel>),
+    PhoneSynced,
+    SpotifyImported {
+        collection: Collection,
+        editable: bool,
+    },
+    SpotifyMatches {
+        serial: u64,
+        tracks: Vec<crate::api::models::Track>,
+    },
+    SpotifyChanged {
+        source: String,
+        account: String,
+        snapshot: String,
+        collection: Option<Collection>,
+    },
+    SpotifyCatalog(Option<crate::spotify_library::Catalog>),
+    SpotifyDisconnected,
     LegacyRecovered(Vec<Collection>),
     Imported(Collection),
+    PublicSpotifyImported(Collection, Vec<String>),
     Recovered {
         collection: Collection,
         scope: String,
@@ -182,10 +297,55 @@ pub enum Output {
     Account {
         scope: String,
         reports: BTreeMap<String, Report>,
+        stats: Result<crate::listening_stats::Stats, String>,
+        google_ready: bool,
+    },
+    StatsCloud {
+        totals: Option<crate::listening_stats::CloudTotals>,
+        uploaded_ms: Option<u64>,
     },
 }
 #[derive(Clone)]
 pub enum Task {
+    MoveSong {
+        source: String, playlist: String, scope: String, managed: bool,
+        from: usize, to: usize, song: String, anchor: String,
+    },
+    RemoveSong { source: String, uri: String, youtube: Option<(String,String,bool)> },
+
+    OfflineEstimate(Collection),
+    OfflineSave {
+        root: PathBuf,
+        plan: crate::offline_audio::Plan,
+    },
+    OfflineRemove {
+        root: PathBuf,
+        source: String,
+    },
+    PhoneShare {
+        collection: Collection,
+        revoke: bool,
+    },
+    PhoneSync(Vec<Collection>),
+    SpotifyProbe,
+    SpotifySearch {
+        serial: u64,
+        source: crate::api::models::Track,
+        query: String,
+        account: String,
+    },
+    SpotifyWatch {
+        source: String,
+        binding: crate::spotify_sync::Binding,
+    },
+    SpotifyLoad {
+        connect: bool,
+    },
+    SpotifyDisconnect,
+    SpotifyImport {
+        entry: crate::spotify_library::Entry,
+        account: String,
+    },
     RecoverLegacy,
     Import {
         youtube: bool,
@@ -194,8 +354,10 @@ pub enum Task {
     Backup {
         collection: Collection,
         scope: String,
+        recreate_missing: bool,
     },
     Account,
+    StatsCloud { scope: String, snapshot: Option<crate::listening_stats::Stats>, linked: bool, google_ready: bool },
 }
 pub struct ContextData {
     pub progress: Box<dyn Fn(String) + Send + Sync>,
@@ -203,10 +365,117 @@ pub struct ContextData {
     pub config: PathBuf,
     pub proxy: ProxyConfig,
     pub http: Http,
+    pub recording_cache: Option<crate::player::MatchCache>,
 }
 
 pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
     match task {
+        Task::MoveSong { source, playlist, scope, managed, from, to, song, anchor } => {
+            let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
+            let session = music_accounts::youtube_session(&context.config,&context.proxy).await?;
+            let (account, _) = session.identity(&context.proxy).await?;
+            ensure!(hash(account.as_bytes()) == scope, "The connected YouTube account changed.");
+            let recording_map = if managed {
+                let path = context.root.join(scope).join(format!("{}.json",hash(source.as_bytes())));
+                let bytes = read(path).await?.context("Save this YouTube copy before moving songs.")?;
+                let journal: Journal = serde_json::from_slice(&bytes)?;
+                ensure!(journal.source==source && journal.remote==playlist,"The YouTube copy changed.");
+                Some(journal.matches)
+            } else { None };
+            let video = |uri: &str| {
+                let matched=recording_map.as_ref().and_then(|map|map.get(uri)).map_or(uri, |track|track.uri.as_str());
+                matched.strip_prefix("vibefy:youtube:").or_else(||matched.strip_prefix("youtube:"))
+                    .filter(|id|crate::addons::valid_video_id(id)).map(str::to_owned)
+                    .context("Both songs must be available in the YouTube playlist to move them together.")
+            };
+            session.move_video(&context.proxy,&playlist,&video(&song)?,&video(&anchor)?,to>from).await?;
+            Ok(Output::SongMoved { from, to, song, anchor })
+        }
+        Task::RemoveSong { source, uri, youtube } => {
+            let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
+            let prepared = if let Some((playlist, scope, managed)) = youtube {
+                let session = music_accounts::youtube_session(&context.config,&context.proxy).await?;
+                let (account, _) = session.identity(&context.proxy).await?;
+                ensure!(hash(account.as_bytes()) == scope, "The connected YouTube account changed.");
+                let video = if managed && !uri.starts_with("vibefy:youtube:") {
+                    let path = context.root.join(scope).join(format!("{}.json",hash(source.as_bytes())));
+                    let bytes = read(path).await?.context("This YouTube copy has no verified recording map.")?;
+                    let journal: Journal = serde_json::from_slice(&bytes)?;
+                    ensure!(journal.source==source && journal.remote==playlist,"The YouTube copy changed.");
+                    journal.matches.get(&uri).map(|track|track.uri.clone())
+                        .context("The exact recording in the YouTube copy could not be verified.")?
+                } else { uri.clone() };
+                let video = video.strip_prefix("vibefy:youtube:").or_else(||video.strip_prefix("youtube:"))
+                    .unwrap_or(&video).to_owned();
+                ensure!(crate::addons::valid_video_id(&video), "The exact YouTube recording could not be verified.");
+                Some((session,playlist,video))
+            } else {None};
+            if let Some((session,playlist,video))=prepared {
+                session.remove_video(&context.proxy,&playlist,&video).await?;
+            }
+            Ok(Output::SongRemoved(uri))
+        }
+        Task::StatsCloud { scope, snapshot, linked, google_ready } => {
+            let uploaded_ms = snapshot.as_ref().map(|stats| stats.milliseconds);
+            let totals = crate::listening_stats::sync(&context.config, &scope, snapshot, linked, google_ready).await?;
+            Ok(Output::StatsCloud { totals, uploaded_ms })
+        }
+        Task::OfflineEstimate(collection) => Ok(Output::OfflineEstimate(
+            crate::offline_audio::estimate(collection).await?,
+        )),
+        Task::OfflineSave { root, plan } => Ok(Output::OfflineSaved(
+            crate::offline_audio::save(root, plan, &*context.progress).await?,
+        )),
+        Task::OfflineRemove { root, source } => {
+            crate::offline_audio::remove(root, source).await?;
+            Ok(Output::OfflineRemoved)
+        }
+        Task::PhoneShare { collection, revoke } => {
+            crate::playlist_share::publish(collection, true, revoke, context).await
+        }
+        Task::PhoneSync(collections) => crate::playlist_share::sync(collections, context).await,
+        Task::SpotifyProbe => Ok(Output::SpotifyCatalog(
+            crate::spotify_sync::probe(&context.config).await?,
+        )),
+        Task::SpotifySearch {
+            serial,
+            source,
+            query,
+            account,
+        } => Ok(Output::SpotifyMatches {
+            serial,
+            tracks: crate::spotify_sync::search(&context.config, &account, &source, &query).await?,
+        }),
+        Task::SpotifyWatch { source, binding } => {
+            let (snapshot, collection) =
+                crate::spotify_sync::watch(&context.config, &binding, &*context.progress).await?;
+            Ok(Output::SpotifyChanged {
+                source,
+                account: binding.account,
+                snapshot,
+                collection,
+            })
+        }
+        Task::SpotifyLoad { connect } => Ok(Output::SpotifyCatalog(
+            crate::spotify_library::load(&context.config, connect, &*context.progress).await?,
+        )),
+        Task::SpotifyDisconnect => {
+            crate::spotify_library::disconnect(&context.config).await?;
+            Ok(Output::SpotifyDisconnected)
+        }
+        Task::SpotifyImport { entry, account } => {
+            let (collection, editable) = crate::spotify_library::import_details(
+                &context.config,
+                &entry,
+                &account,
+                &*context.progress,
+            )
+            .await?;
+            Ok(Output::SpotifyImported {
+                collection,
+                editable,
+            })
+        }
         Task::RecoverLegacy => {
             let root = context.root;
             Ok(Output::LegacyRecovered(
@@ -290,18 +559,26 @@ pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
         } => {
             let id =
                 spotify_id(&url).ok_or_else(|| anyhow::anyhow!("Paste a Spotify playlist link"))?;
-            Ok(Output::Imported(
-                crate::public_spotify::import(&id, &*context.progress).await?,
-            ))
+            let (collection, skipped) = crate::public_spotify::import(&id, &*context.progress).await?;
+            Ok(Output::PublicSpotifyImported(collection, skipped))
         }
         Task::Account => {
             let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
             let (account, _) = session.identity(&context.proxy).await?;
             let scope = hash(account.as_bytes());
             let reports = load_reports(context.root.join(&scope)).await?;
-            Ok(Output::Account { scope, reports })
+            let path = crate::listening_stats::Stats::path(
+                context.root.parent().unwrap_or(&context.root), &scope,
+            );
+            let stats = crate::listening_stats::Stats::load(&path).await;
+            let google_ready = session.stats_google_ready();
+            Ok(Output::Account { scope, reports, stats, google_ready })
         }
-        Task::Backup { collection, scope } => backup(collection, &scope, context).await,
+        Task::Backup {
+            collection,
+            scope,
+            recreate_missing,
+        } => backup(collection, &scope, recreate_missing, context).await,
     }
 }
 
@@ -365,11 +642,16 @@ async fn load_reports(root: PathBuf) -> Result<BTreeMap<String, Report>> {
     })
     .await?
 }
-async fn backup(collection: Collection, scope: &str, context: ContextData) -> Result<Output> {
+static YOUTUBE_BACKUP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+async fn backup(
+    collection: Collection,
+    scope: &str,
+    recreate_missing: bool,
+    context: ContextData,
+) -> Result<Output> {
     ensure!(validate(&collection), "Invalid playlist metadata");
     // Serialize remote reconciliation, even when several lists were edited together.
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let _guard = LOCK.get_or_init(Default::default).lock().await;
+    let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
     let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
     let (account, _) = session.identity(&context.proxy).await?;
     ensure!(
@@ -395,7 +677,15 @@ async fn backup(collection: Collection, scope: &str, context: ContextData) -> Re
         crate::playlist_tools::now() >= journal.retry_at,
         "YouTube is limiting requests. Your local playlist is safe; try again later."
     );
-    let result = sync(&session, &context, &collection, &path, &mut journal).await;
+    let result = sync(
+        &session,
+        &context,
+        &collection,
+        &path,
+        &mut journal,
+        recreate_missing,
+    )
+    .await;
     if let Err(error) = result {
         record_failure(&mut journal, &error, crate::playlist_tools::now());
         write(&path, &journal).await?;
@@ -420,23 +710,82 @@ fn record_failure(journal: &mut Journal, error: &anyhow::Error, now: u64) {
     journal.report.remote = journal.remote.clone();
     journal.report.retry_at = journal.retry_at;
 }
+fn forget_deleted_copy(journal: &mut Journal, manual: bool) -> Result<()> {
+    ensure!(manual, crate::music_session::Failure::PlaylistMissing);
+    journal.remote.clear();
+    journal.title.clear();
+    journal.creating = false;
+    journal.retry_at = 0;
+    journal.report = Report::default();
+    // Retain matches so recreation does not search for every song again.
+    Ok(())
+}
 async fn sync(
     session: &Session,
     context: &ContextData,
     collection: &Collection,
     path: &Path,
     journal: &mut Journal,
+    recreate_missing: bool,
 ) -> Result<()> {
     let marker = format!("Vibefy playlist: {}", hash(collection.source.as_bytes()));
+    let mut existing_details = None;
+    let mut recovery_lists = None;
+    if !journal.remote.is_empty() {
+        match session.details(&context.proxy, &journal.remote).await {
+            Ok(details) => existing_details = Some(details),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<crate::music_session::Failure>(),
+                    Some(
+                        crate::music_session::Failure::PlaylistMissing
+                            | crate::music_session::Failure::Rejected(404)
+                    )
+                ) =>
+            {
+                ensure!(
+                    recreate_missing,
+                    crate::music_session::Failure::PlaylistMissing
+                );
+                (context.progress)(
+                    "Checking whether the previous YouTube copy was removed…".into(),
+                );
+                let mut lists = session.playlists(&context.proxy).await?;
+                for seconds in [1, 2] {
+                    if !lists.iter().any(|list| {
+                        list.id.strip_prefix("VL").unwrap_or(&list.id) == journal.remote
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+                    lists = session.playlists(&context.proxy).await?;
+                }
+                ensure!(
+                    !lists.iter().any(
+                        |list| list.id.strip_prefix("VL").unwrap_or(&list.id) == journal.remote
+                    ),
+                    "YouTube still lists this copy but could not open it. Retry later; no new playlist was created."
+                );
+                forget_deleted_copy(journal, true)?;
+                write(path, journal).await?;
+                recovery_lists = Some(lists);
+                (context.progress)(
+                    "The previous YouTube copy was removed. Recreating your copy…".into(),
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let creating = journal.remote.is_empty();
     if creating && !journal.creating {
         // Recover an existing same-name copy after restoring local metadata on another device.
-        let candidates = session
-            .playlists(&context.proxy)
-            .await?
-            .into_iter()
-            .filter(|p| p.title == collection.title)
-            .collect::<Vec<_>>();
+        let candidates = match recovery_lists.take() {
+            Some(lists) => lists,
+            None => session.playlists(&context.proxy).await?,
+        }
+        .into_iter()
+        .filter(|p| p.title == collection.title)
+        .collect::<Vec<_>>();
         ensure!(
             candidates.len() <= 20,
             "Several playlists share this name. Open the existing YouTube backup instead."
@@ -492,7 +841,10 @@ async fn sync(
         journal.title = collection.title.clone();
         write(path, journal).await?;
     }
-    let (mut private, mut description) = session.details(&context.proxy, &journal.remote).await?;
+    let (mut private, mut description) = match existing_details {
+        Some(details) => details,
+        None => session.details(&context.proxy, &journal.remote).await?,
+    };
     if creating {
         for seconds in [1, 2, 4] {
             if private && description.contains(&marker) {
@@ -513,51 +865,94 @@ async fn sync(
         journal.title = collection.title.clone();
         write(path, journal).await?;
     }
-    let search = crate::music::Client::new(context.http.clone());
     let mut desired = Vec::new();
     let mut missing = 0;
-    for (index, track) in collection.tracks.iter().enumerate() {
+    let mut checked = HashSet::new();
+    for (batch, tracks) in collection.tracks.chunks(3).enumerate() {
         (context.progress)(format!(
-            "Saving {} · song {}/{}",
+            "Matching {} · {}/{} songs checked",
             collection.title,
-            index + 1,
+            batch * 3,
             collection.tracks.len()
         ));
-        if let Some(id) = track.uri.strip_prefix("vibefy:youtube:") {
-            desired.push(id.to_owned());
-            continue;
+        let mut jobs = tokio::task::JoinSet::new();
+        for track in tracks {
+            if track.uri.starts_with("vibefy:youtube:")
+                || journal.matches.contains_key(&track.uri)
+                || !checked.insert(track.uri.clone())
+            {
+                continue;
+            }
+            let track = track.clone();
+            let http = context.http.clone();
+            jobs.spawn(async move {
+                let search = crate::music::Client::new(http);
+                let query = format!("{} {}", track.title, track.artist_names());
+                let primary_query = format!(
+                    "{} {}",
+                    crate::audio_match::clean_title(&track.title),
+                    track.artists.first().map_or("", |artist| artist.name.as_str()),
+                );
+                let mut matched = None;
+                let mut failure = None;
+                let mut succeeded = false;
+                let mut queries = vec![
+                    (&query, crate::music::Filter::Songs),
+                    (&query, crate::music::Filter::All),
+                ];
+                if primary_query != query {
+                    queries.push((&primary_query, crate::music::Filter::Songs));
+                }
+                for (words, filter) in queries {
+                    let results = match search.search(words, filter, None).await {
+                        Ok(results) => results,
+                        Err(error) => {
+                            failure = Some(error);
+                            continue;
+                        }
+                    };
+                    succeeded = true;
+                    let candidates = results
+                        .entries
+                        .into_iter()
+                        .filter_map(|e| e.track)
+                        .collect::<Vec<_>>();
+                    matched = crate::playlist_tools::choose_recording(&track, &candidates);
+                    if matched.is_some() {
+                        break;
+                    }
+                }
+                if !succeeded && let Some(error) = failure {
+                    return Err(error);
+                }
+                Ok::<_, anyhow::Error>((track.uri, matched))
+            });
         }
-        if !journal.matches.contains_key(&track.uri) {
-            let results = search
-                .search(
-                    &format!("{} {}", track.title, track.artist_names()),
-                    crate::music::Filter::Songs,
-                    None,
-                )
-                .await?;
-            let candidates = results
-                .entries
-                .into_iter()
-                .filter_map(|e| e.track)
-                .take(8)
-                .collect::<Vec<_>>();
-            if let Some(chosen) = crate::playlist_tools::choose_recording(track, &candidates) {
-                journal.matches.insert(track.uri.clone(), chosen);
-                write(path, journal).await?;
+        let mut changed = false;
+        while let Some(result) = jobs.join_next().await {
+            let (uri, matched) = result??;
+            if let Some(track) = matched {
+                journal.matches.insert(uri, track);
+                changed = true;
             }
         }
-        if let Some(id) = journal
-            .matches
-            .get(&track.uri)
-            .and_then(|t| t.uri.strip_prefix("vibefy:youtube:"))
-        {
-            desired.push(id.to_owned());
-        } else {
-            missing += 1;
+        if changed {
+            write(path, journal).await?;
+        }
+        for track in tracks {
+            let matched = journal.matches.get(&track.uri).unwrap_or(track);
+            if let Some(id) = matched.uri.strip_prefix("vibefy:youtube:") {
+                desired.push(id.to_owned());
+            } else {
+                missing += 1;
+            }
         }
     }
     let mut unique = HashSet::new();
     desired.retain(|id| unique.insert(id.clone()));
+    journal.report.missing = missing;
+    journal.report.remote = journal.remote.clone();
+    write(path, journal).await?;
     (context.progress)(format!(
         "Updating YouTube copy · {} matched songs",
         desired.len()
@@ -582,6 +977,35 @@ pub fn decode_backup(bytes: &[u8]) -> Result<Vec<Collection>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleted_copy_reset_is_manual_and_retains_cached_recording_matches() {
+        let mut journal = Journal {
+            source: "local-source".into(),
+            remote: "PLold".into(),
+            title: "Example".into(),
+            ..Default::default()
+        };
+        journal.matches.insert(
+            "spotify:example".into(),
+            LocalTrack {
+                uri: "vibefy:youtube:abcdefghijk".into(),
+                ..Default::default()
+            },
+        );
+        journal.report.remote = journal.remote.clone();
+        journal.report.fingerprint = "old-success".into();
+        assert!(forget_deleted_copy(&mut journal, false).is_err());
+        assert_eq!(journal.remote, "PLold");
+        assert!(forget_deleted_copy(&mut journal, true).is_ok());
+        assert!(
+            journal.remote.is_empty()
+                && journal.report.remote.is_empty()
+                && journal.report.fingerprint.is_empty()
+        );
+        assert_eq!(journal.source, "local-source");
+        assert_eq!(journal.matches.len(), 1);
+        assert!(!journal.creating);
+    }
     #[test]
     fn personal_library_creation_recovery_retains_uncertain_intents_and_cooldowns() {
         use crate::music_session::Failure;
@@ -660,4 +1084,9 @@ mod tests {
         list.title = "New name".into();
         assert_ne!(before, fingerprint(&list));
     }
+}
+
+/// This owner marker was written exclusively by the retired automatic recovery.
+pub fn legacy_recovered(collection: &Collection) -> bool {
+    collection.owner.as_deref() == Some("Imported playlist")
 }

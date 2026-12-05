@@ -2,6 +2,8 @@
 
 Use Inno Setup 7 (or a compatible 6.x compiler) with the built distribution directory. The package must contain vibefy.exe, vibefy.ico, the official standalone yt-dlp.exe, and the complete auto-sync runtime/model/notices. Do not include profiles, caches, passwords or cookies.
 
+After artifact cleanup, run `build-setup.ps1 -RuntimeDir <verified-runtime-bundle>` to restage these helpers. Only the named icon/downloader and Auto Sync model, manifest, notices and verified runtime files are copied; the model/runtime digests are checked against the supplied manifest. Keep this bundle outside `.cache/distribution`, which cleanup removes.
+
 ```powershell
 ISCC.exe /DVersion=0.4.17 /DAppDir="C:\path\to\distribution" /DOutputDir="C:\path\to\release" packaging\vibefy\vibefy.iss
 ```

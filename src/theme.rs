@@ -446,6 +446,8 @@ fastframe_icons::icons! {
         directory: "../assets/icons/",
         ArrowLeft => lucide "arrow-left",
         ArrowRight => "arrow-right",
+        SpotifyBrand => "spotify-brand",
+        YouTubeBrand => "youtube-brand",
         AudioLines => "audio-lines",
         BadgeCheck => "badge-check",
         Bookmark => "bookmark",
