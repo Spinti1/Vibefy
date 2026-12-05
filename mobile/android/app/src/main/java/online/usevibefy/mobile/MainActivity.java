@@ -20,7 +20,7 @@ import java.util.concurrent.Executors;
 
 @androidx.media3.common.util.UnstableApi
 public final class MainActivity extends Activity {
- private String getPackageVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(android.content.pm.PackageManager.NameNotFoundException ignored){return "0.2.14";}}
+ private String getPackageVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(android.content.pm.PackageManager.NameNotFoundException ignored){return "0.2.15";}}
  private static final String ORIGIN="https://vibefy-neon.vercel.app",HOME=ORIGIN+"/web";
  private NativeUpdates updates;
  private HybridAudioBridge nativePlayback;
@@ -49,10 +49,10 @@ public final class MainActivity extends Activity {
   try(InputStream in=getAssets().open("app-shell.js")){ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)bytes.write(buffer,0,n);script=bytes.toString("UTF-8");}catch(IOException ignored){}
   WebSettings settings=web.getSettings();settings.setSupportZoom(false);settings.setBuiltInZoomControls(false);settings.setDisplayZoomControls(false);settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setMediaPlaybackRequiresUserGesture(false);settings.setSupportMultipleWindows(true);
   nativePlayback=new HybridAudioBridge(this,packet->{if(!closed&&web!=null&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.vibefyNativePlaybackState?.("+packet.toString()+")",null);});
-  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,offlineAudio:true,qrCamera:true};\n"+script;
+  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,offlineAudio:true,qrCamera:true,factoryReset:true};\n"+script;
   web.setOverScrollMode(View.OVER_SCROLL_NEVER);
   if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))WebViewCompat.addDocumentStartJavaScript(web,script,Collections.singleton(ORIGIN));
-  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
+  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
   web.setWebChromeClient(new WebChromeClient(){
    @Override public void onPermissionRequest(PermissionRequest request){runOnUiThread(()->cameraPermission(request));}
    @Override public void onPermissionRequestCanceled(PermissionRequest request){if(cameraRequest==request)cameraRequest=null;}
@@ -82,6 +82,18 @@ public final class MainActivity extends Activity {
   super.onRequestPermissionsResult(code,permissions,results);if(code!=93)return;
   PermissionRequest request=cameraRequest;cameraRequest=null;if(request==null)return;
   if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED&&cameraAllowed(request))request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});else request.deny();
+ }
+ private void confirmFactoryReset(){
+  if(closed||isFinishing()||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;
+  new android.app.AlertDialog.Builder(this).setIcon(android.R.drawable.ic_dialog_alert)
+   .setTitle("Clear all Vibefy data?")
+   .setMessage("This deletes local playlists, downloads, sign-ins and settings on this device. Vibefy will close. Your YouTube playlists stay online.")
+   .setNegativeButton(android.R.string.cancel,null)
+   .setPositiveButton("Clear all app data",(dialog,which)->{
+    android.app.ActivityManager manager=getSystemService(android.app.ActivityManager.class);
+    if(manager==null||!manager.clearApplicationUserData())
+     Toast.makeText(this,"Android could not clear Vibefy's data.",Toast.LENGTH_LONG).show();
+   }).show();
  }
  private boolean handleSession(JSONObject packet){String action=packet.optString("action"),id=packet.optString("id");if(!java.util.Arrays.asList("readSession","saveSession","clearSession").contains(action))return false;if(!id.matches("session-[a-f0-9]{32}-[0-9]{1,12}"))return true;accounts.execute(()->{Object result=JSONObject.NULL;String error=null;try{SecureAccountSession store=new SecureAccountSession(this);if(action.equals("readSession")){JSONObject record=store.load();result=record==null?JSONObject.NULL:record;}else if(action.equals("saveSession")){store.save(packet.getJSONObject("value"));result=true;}else{store.clear();result=true;}}catch(Exception e){error="storage-unavailable";}Object value=result;String failure=error;runOnUiThread(()->{if(!closed&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.vibefyMobileSessionResult?.("+JSONObject.quote(id)+","+String.valueOf(value)+","+(failure==null?"null":JSONObject.quote(failure))+")",null);});});return true;}
  private final NativeAudioResolver audioResolver=new NativeAudioResolver();

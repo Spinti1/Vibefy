@@ -1527,6 +1527,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.actions.push(Action::MaintainCache(Some(crate::storage::CacheKind::All)));
                     }
                 });
+                if theme::soft_button(ui,&palette,Some(Icon::CircleAlert),"Clear all app data",false).clicked() {
+                    app.actions.push(Action::ShowDialog(crate::model::Dialog::ConfirmResetAppData));
+                }
             });
             if total.is_some_and(|bytes| bytes >= crate::storage::ADVISORY_BYTES) {
                 ui.colored_label(

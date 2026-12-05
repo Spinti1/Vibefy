@@ -11,12 +11,14 @@ test('moving the shuffled queue preserves the playlist order for shuffle off', (
     const c = vm.createContext({
         queue: ['a', 'b', 'c', 'd'], index: 1, shuffle: true,
         Math: {floor: Math.floor, random: () => 0},
-        refreshEmbeddedQueue(){}, renderQueue(){}
+        refreshEmbeddedQueue(){}, renderQueue(){}, scheduleResumeSave(){}
     });
     vm.runInContext(playerSource.slice(playerSource.indexOf('let queueOrder'),
         playerSource.indexOf('function artwork')), c);
     c.resetQueueOrder();
     const before = Array.from(c.playOrder());
+    c.moveUpcoming(3, 0);
+    assert.deepEqual(Array.from(c.playOrder()), before);
     c.moveUpcoming(3, 1);
     assert.deepEqual(Array.from(c.playOrder()), [1, before[3], before[1], before[2]]);
     assert.deepEqual(c.queue, ['a', 'b', 'c', 'd']);

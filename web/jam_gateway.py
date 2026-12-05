@@ -24,9 +24,11 @@ async def jam_health():
 
 @router.post("/api/site-data/clear")
 async def clear_site_data(request: Request):
-    if request.headers.get("origin") not in ORIGINS or request.headers.get("x-vibefy-action") != "clear-site-data":
+    action = request.headers.get("x-vibefy-action")
+    if request.headers.get("origin") not in ORIGINS or action not in {"clear-site-data", "reset-app-data"}:
         raise HTTPException(403, "Use the confirmed data-reset action in Vibefy Settings.")
-    return JSONResponse({"cleared": True}, headers={"Clear-Site-Data": '"cache", "cookies"', "Cache-Control": "no-store"})
+    data = '"cache", "cookies", "storage"' if action == "reset-app-data" else '"cache", "cookies"'
+    return JSONResponse({"cleared": True}, headers={"Clear-Site-Data": data, "Cache-Control": "no-store"})
 
 @router.post("/api/jam/rooms")
 async def create_room(request: Request):

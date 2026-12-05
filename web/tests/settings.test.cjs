@@ -19,3 +19,11 @@ test('a failed clear request preserves local playlists and account sessions',asy
 test('explicit confirmed reset clears only after the server accepts the action',async()=>{
  const p=page();await p.node('confirm-clear-data').onclick();assert.deepEqual(p.actions[0],['/api/site-data/clear','POST','clear-site-data']);assert.equal(p.store.has('vibefy-web-v1'),false);assert.deepEqual(JSON.parse(p.store.get('vibefy-qr-reset-v1')).collections.map(c=>c.id),['shared:a']);assert.ok(p.actions.includes('clear-session'));assert.ok(p.actions.includes('forget-account'));assert.equal(p.actions.at(-1),'/web');
 });
+
+test('full reset removes scanned playlists as well as other site data',async()=>{
+ const p=page();p.store.set('vibefy-qr-reset-v1','saved QR metadata');
+ await p.node('confirm-factory-reset').onclick();
+ assert.deepEqual(p.actions[0],['/api/site-data/clear','POST','reset-app-data']);
+ assert.equal(p.store.size,0);
+ assert.equal(p.actions.at(-1),'/web');
+});

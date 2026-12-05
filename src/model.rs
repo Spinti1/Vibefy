@@ -1116,6 +1116,7 @@ pub struct DragEntry {
 
 #[derive(Clone, Debug)]
 pub enum Dialog {
+    ConfirmResetAppData,
     SpotifyTrackMatch {
         source: Track,
         query: String,
@@ -1509,6 +1510,7 @@ pub enum Action {
     HideWindow,
     ClearArtCache,
     MaintainCache(Option<crate::storage::CacheKind>),
+    ResetAppData,
     CacheArtworkCleared,
     /// Clear local play history.
     ClearPlayHistory,

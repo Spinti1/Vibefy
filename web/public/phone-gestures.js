@@ -161,6 +161,7 @@ window.vibefyPhoneGestures = function installPhoneGestures(enabled) {
     }
   }
   function down(e) {
+    if(e.target.closest?.(".queue-handle,.phone-preview-lines"))return;
     if (!e.isPrimary) { cancel(); previousTap = null; return; }
     cancel(); blockedClick = null;
     if (e.pointerType === 'mouse' && !guide.open || e.button !== 0) return;

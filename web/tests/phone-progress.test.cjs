@@ -27,7 +27,7 @@ test('position updates never pull a dragged thumb back to the playing position',
 });
 
 test('hidden queue rendering is deferred until explicitly opened',()=>{
- const calls=[],nodes={};const c={window:{},playOrder:()=>[0,1],$:id=>nodes[id]||(nodes[id]={getClientRects:()=>[],querySelectorAll:()=>[]}),queue:[{id:'a'},{id:'b'}],index:0,renderTracks:(...args)=>calls.push(args)};
+ const calls=[],nodes={};const c={window:{},syncTransport(){},playOrder:()=>[0,1],$:id=>nodes[id]||(nodes[id]={getClientRects:()=>[],querySelectorAll:()=>[]}),queue:[{id:'a'},{id:'b'}],index:0,renderTracks:(...args)=>calls.push(args)};
  vm.createContext(c);vm.runInContext(source.slice(source.indexOf('function renderQueue('),source.indexOf("for(const id of ['mini-play'",source.indexOf('function renderQueue('))),c);c.renderQueue();assert.equal(calls.length,0);c.renderQueue(true);assert.equal(calls.length,1);assert.equal(calls[0][1][0].id,'b');
 });
 

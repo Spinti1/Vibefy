@@ -111,7 +111,12 @@ button.unreleased-row{width:100%;background:transparent;border:0;text-align:left
  .phone-lyrics-preview h3{font-size:13px;letter-spacing:.3px;margin:0 0 20px;color:#bde6dd}
  .phone-preview-lines p{font-size:clamp(20px,5.8vw,28px);line-height:1.4;font-weight:700;letter-spacing:-.4px;color:#a0c2bb;margin:0 0 12px}
  .phone-preview-lines p.current{color:#fff}
- .phone-lyrics-preview .phone-action{margin-top:10px;background:#e4fff5;color:#133a34;border:0}
+ .phone-preview-lines{max-height:min(52dvh,28rem);overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;padding:0 6px 2px 0}
+ .phone-preview-lines .lyrics-state{font-size:14px;font-weight:500;line-height:1.55}
+ .phone-lyrics-note{margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+ .player-app [data-dialog="lyrics"]{display:none!important}
+ #now-dialog .now-tools{justify-content:flex-end}
+
  .phone-now-extras>button{align-self:flex-start}.phone-remove{display:inline-flex;margin-top:14px}#now-dialog:has(#now-panel:not([hidden])) .phone-now-extras{display:none}
  .lyrics-sheet .lyrics-content{padding:22px 5px}
  .lyrics-sheet .lyric-line,.lyrics-sheet .lyric-plain{font-size:clamp(22px,6vw,30px);font-weight:700;line-height:1.5;margin-bottom:18px}

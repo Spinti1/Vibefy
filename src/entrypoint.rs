@@ -442,6 +442,7 @@ pub(crate) fn run() -> eframe::Result<()> {
     };
     let dirs = folders.dirs.clone();
     let dirs_ready = dirs.ensure();
+    dirs.apply_factory_reset().map_err(|error| eframe::Error::AppCreation(error.into()))?;
     // Launched from a desktop, stderr goes nowhere; keep the run's log where
     // a bug report can find it, and a line per panic in the panic log (with
     // any link in its message removed: a URL can carry a token).

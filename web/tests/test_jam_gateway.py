@@ -25,6 +25,9 @@ class GatewayTests(unittest.TestCase):
         response = self.client.post("/api/site-data/clear", headers={"Origin": "https://vibefy-neon.vercel.app", "X-Vibefy-Action": "clear-site-data"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["clear-site-data"], '"cache", "cookies"')
+        full = self.client.post("/api/site-data/clear", headers={"Origin": "https://vibefy-neon.vercel.app", "X-Vibefy-Action": "reset-app-data"})
+        self.assertEqual(full.status_code, 200)
+        self.assertIn('"storage"', full.headers["clear-site-data"])
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_invalid_socket_origin_or_code_never_opens_upstream(self):

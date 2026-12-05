@@ -38,6 +38,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(420.0);
             match dialog {
+                Dialog::ConfirmResetAppData => {
+                    ui.horizontal(|ui| {
+                        ui.add(theme::Icon::CircleAlert.image(palette.warning, 23.0));
+                        theme::text(ui, "Clear all app data?", theme::bold(21.0), palette.text);
+                    });
+                    ui.label("Vibefy will restart with an empty library. This removes saved accounts, local playlists, downloads, history and settings on this device. Playlists on YouTube stay in your account.");
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if theme::pill_button(ui, &palette, "Cancel", false).clicked() {
+                            app.dialog = None;
+                        }
+                        if theme::soft_button(ui, &palette, Some(theme::Icon::CircleAlert), "Clear all app data", false).clicked() {
+                            app.dialog = None;
+                            app.actions.push(Action::ResetAppData);
+                        }
+                    });
+                }
+
                 // Drawn by cover_art above.
                 Dialog::CoverArt { .. } => {}
                 Dialog::SpotifyTrackMatch { source, mut query, serial, results, selected } => {

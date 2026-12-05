@@ -13335,6 +13335,15 @@ impl App {
                 self.backend.art().forget_textures();
                 self.media_art = None;
             }
+            Action::ResetAppData => {
+                match self.dirs.request_factory_reset() {
+                    Ok(()) => {
+                        self.addons.reload_requested.store(true,std::sync::atomic::Ordering::Release);
+                        self.apply(Action::Quit, ctx);
+                    }
+                    Err(error) => self.toast(format!("Could not schedule the reset: {error}")),
+                }
+            }
             Action::MaintainCache(clear) => {
                 if !self.cache_busy {
                     self.cache_busy = true;

@@ -1,6 +1,6 @@
 # Vibefy releases
 
-Current source version: **0.4.103**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.104**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
 
 For each future user-requested functional update, increment the Vibefy patch version once, update Cargo.toml and the root package in Cargo.lock, and record the changes here. Do not auto-update this fork from the Spotifast release feed.
 
@@ -198,3 +198,5 @@ On handheld screens the search keyboard temporarily hides the player controls. I
 0.4.102: Remove playlist songs from supported editable sources and show compact browser action menus.
 
 0.4.103: Verify playback signal and retry silent recordings. Select YouTube playlist imports, fix backup and delete actions, share up to 4,000 tracks by QR, simplify Spotify to public link import, preserve Android playback artwork, and reorder songs locally and on editable YouTube playlists.
+
+0.4.104: Consistent playlist and listening stats dialogs with platform icons, phone transport controls, and a confirmed local profile reset.

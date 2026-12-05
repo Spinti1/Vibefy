@@ -49,12 +49,31 @@ fn account_actions(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
-    let tint = match icon {
+    let tint = menu_icon_color(p, icon);
+    ui.add_sized([ui.available_width(), 40.0], egui::Button::image_and_text(icon.image(tint,20.0), egui::RichText::new(label).color(p.text)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
+}
+
+const MENU_RADIUS: u8 = 20;
+const MENU_CONTROL_RADIUS: u8 = 12;
+
+fn menu_icon_color(p: &theme::Palette, icon: Icon) -> egui::Color32 {
+    match icon {
         Icon::YouTubeBrand => egui::Color32::from_rgb(231, 66, 75),
         Icon::SpotifyBrand => egui::Color32::from_rgb(29, 171, 90),
         _ => p.accent,
-    };
-    ui.add_sized([ui.available_width(), 37.0], egui::Button::image_and_text(icon.image(tint,20.0), egui::RichText::new(label).color(p.text)).fill(p.surface).corner_radius(10))
+    }
+}
+
+fn menu_header(ui: &mut egui::Ui, p: &theme::Palette, title: &str, icon: Icon) {
+    let tint = menu_icon_color(p, icon);
+    let font = theme::bold(if ui.available_width() < 350.0 { 21.0 } else { 25.0 });
+    ui.horizontal_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(46.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, tint.gamma_multiply(0.13));
+        theme::paint_icon(ui, icon, rect, 23.0, tint);
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(egui::RichText::new(title).font(font).color(p.text)).wrap());
+    });
 }
 
 fn playlist_actions(app: &mut App, ui: &mut egui::Ui) {
@@ -285,30 +304,22 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     let frame = egui::Frame::new()
         .fill(p.panel)
         .stroke(egui::Stroke::new(1.0, p.outline))
-        .corner_radius(20)
+        .corner_radius(MENU_RADIUS)
         .inner_margin(24.0);
     let response=egui::Modal::new(egui::Id::new("personal-playlist-dialog")).frame(frame).show(ctx,|ui| {
         ui.set_width(width); ui.set_max_height((ctx.content_rect().height()-120.0).max(180.0)); ui.spacing_mut().item_spacing.y=10.0;
         let (primary,enabled)=egui::ScrollArea::vertical().id_salt("playlist-dialog-scroll").max_height((ctx.content_rect().height()-220.0).max(100.0)).show(ui,|ui| {
-            let (title,kicker,icon)=match &dialog {
-                Dialog::SpotifyAdd{..}=>("Add to Spotify","CHOOSE A RECORDING AND PLAYLIST",Icon::ListPlus),
-                Dialog::Spotify{..}=>("Spotify","MUSIC LIBRARY",Icon::SpotifyBrand),
-                Dialog::YouTube=>("YouTube","MUSIC LIBRARY",Icon::YouTubeBrand),
-                Dialog::New{..}=>("Create playlist","YOUR LIBRARY",Icon::Music),
-                Dialog::Import{youtube:true,..}=>("Import YouTube playlist","ADD TO YOUR LIBRARY",Icon::ListPlus),
-                Dialog::Import{..}=>("Import Spotify playlist","ADD TO YOUR LIBRARY",Icon::ListPlus),
-                Dialog::Rename{..}=>("Edit playlist","PLAYLIST DETAILS",Icon::Pencil),
-                Dialog::Delete(..)=>("Remove local playlist?","YOUR LIBRARY",Icon::Trash),
+            let (title,icon)=match &dialog {
+                Dialog::SpotifyAdd{..}=>("Add to Spotify",Icon::SpotifyBrand),
+                Dialog::Spotify{..}=>("Spotify",Icon::SpotifyBrand),
+                Dialog::YouTube=>("YouTube",Icon::YouTubeBrand),
+                Dialog::New{..}=>("Create playlist",Icon::Music),
+                Dialog::Import{youtube:true,..}=>("Import YouTube playlist",Icon::YouTubeBrand),
+                Dialog::Import{..}=>("Import Spotify playlist",Icon::SpotifyBrand),
+                Dialog::Rename{..}=>("Edit playlist",Icon::Pencil),
+                Dialog::Delete(..)=>("Remove local playlist?",Icon::Trash),
             };
-            ui.horizontal(|ui| {
-                let (rect,_)=ui.allocate_exact_size(egui::Vec2::splat(46.0),egui::Sense::hover());
-                ui.painter().rect_filled(rect,13.0,p.accent.gamma_multiply(0.12));
-                theme::paint_icon(ui,icon,rect,23.0,p.accent);
-                ui.add_space(5.0);ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(kicker).size(10.0).color(p.secondary).strong());
-                    theme::text(ui,title,theme::bold(if width<350.0{21.0}else{25.0}),p.text);
-                });
-            });
+            menu_header(ui, &p, title, icon);
             ui.add_space(6.0);
             let (primary,enabled)=match &mut dialog {
                 Dialog::YouTube => {
@@ -382,7 +393,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 Dialog::Import{youtube,url,backup}=>{
                     ui.label(egui::RichText::new(if *youtube{"Add the songs from a YouTube playlist to your library."}else{"Bring a public Spotify playlist into Vibefy. No Spotify login needed."}).color(p.secondary));
-                    egui::Frame::new().fill(p.accent.gamma_multiply(0.07)).stroke(egui::Stroke::new(1.0,p.accent.gamma_multiply(0.2))).corner_radius(10).inner_margin(12.0).show(ui,|ui| {
+                    egui::Frame::new().fill(p.accent.gamma_multiply(0.07)).stroke(egui::Stroke::new(1.0,p.accent.gamma_multiply(0.2))).corner_radius(MENU_CONTROL_RADIUS).inner_margin(12.0).show(ui,|ui| {
                         ui.label(egui::RichText::new(if *youtube{"Public or unlisted playlist link"}else{"Public Spotify playlists only"}).strong().color(p.text));
                         ui.add(egui::Label::new(egui::RichText::new(if *youtube{"Connect YouTube to import a private playlist."}else{"Set the playlist to public in Spotify, then paste its link."}).size(12.0).color(p.secondary)).wrap());
                     });
@@ -447,10 +458,10 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
     let mut link = false;
     let response = egui::Modal::new(egui::Id::new("listening-stats"))
         .frame(egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.outline))
-            .corner_radius(20).inner_margin(24.0))
+            .corner_radius(MENU_RADIUS).inner_margin(24.0))
         .show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 72.0).clamp(220.0, 420.0));
-            theme::text(ui, "Listening stats", theme::semibold(24.0), p.text);
+            menu_header(ui, &p, "Listening stats", Icon::AudioLines);
             ui.add_space(10.0);
             let stats = app.personal.stats.as_ref()
                 .filter(|(scope, _)| app.personal.scope.as_ref() == Some(scope))
@@ -470,7 +481,7 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
                     ("Playlists listened to", cloud.map_or(stats.playlists.len(), |data| data.playlists).to_string()),
                 ];
                 let (time_label,time)=&values[0];
-                egui::Frame::new().fill(p.accent.gamma_multiply(0.13)).inner_margin(12).corner_radius(12).show(ui,|ui|{
+                egui::Frame::new().fill(p.accent.gamma_multiply(0.13)).inner_margin(12).corner_radius(MENU_CONTROL_RADIUS).show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
                     ui.small(*time_label); theme::text(ui,time,theme::bold(26.0),p.text);
                 });
@@ -527,7 +538,7 @@ fn playlist_preview(ui: &mut egui::Ui, app: &App, title: &str, subtitle: &str) {
     let p = app.palette;
     egui::Frame::new()
         .fill(p.surface)
-        .corner_radius(12)
+        .corner_radius(MENU_CONTROL_RADIUS)
         .inner_margin(12.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -555,7 +566,7 @@ fn text_field(ui: &mut egui::Ui, p: &theme::Palette, value: &mut String, hint: &
     egui::Frame::new()
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0, p.outline))
-        .corner_radius(10)
+        .corner_radius(MENU_CONTROL_RADIUS)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.add(
@@ -587,41 +598,17 @@ fn dialog_button(
         } else {
             p.text
         };
-        if primary && enabled {
-            if p.dark {
-                theme::paint_pill_gradient(
-                    ui.painter(),
-                    rect,
-                    egui::Color32::from_rgb(65, 248, 170),
-                    egui::Color32::from_rgb(0, 210, 245),
-                );
-            } else {
-                ui.painter().rect_filled(
-                    rect,
-                    21.0,
-                    if r.hovered() {
-                        p.accent_hover
-                    } else {
-                        p.accent
-                    },
-                );
-            }
+        let fill = if primary && enabled {
+            if r.hovered() { p.accent_hover } else { p.accent }
+        } else if r.hovered() {
+            p.surface_hover
         } else {
-            ui.painter().rect_filled(
-                rect,
-                21.0,
-                if r.hovered() {
-                    p.surface_hover
-                } else {
-                    p.surface
-                },
-            );
-            ui.painter().rect_stroke(
-                rect,
-                21.0,
-                egui::Stroke::new(1.0, p.outline),
-                egui::StrokeKind::Inside,
-            );
+            p.surface
+        };
+        ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, fill);
+        if !primary || !enabled {
+            ui.painter().rect_stroke(rect, MENU_CONTROL_RADIUS,
+                egui::Stroke::new(1.0, p.outline), egui::StrokeKind::Inside);
         }
         ui.painter().text(
             rect.center(),
@@ -653,7 +640,7 @@ fn backup_option(app: &App, ui: &mut egui::Ui, backup: &mut bool) {
                     p.outline
                 },
             ))
-            .corner_radius(10)
+            .corner_radius(MENU_CONTROL_RADIUS)
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.scope(|ui| {
@@ -740,7 +727,7 @@ fn phone_qr(ui: &mut egui::Ui, panel: &crate::playlist_share::Panel) {
         egui::Frame::new()
             .fill(egui::Color32::from_rgb(5, 24, 35))
             .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(32, 210, 185)))
-            .corner_radius(20)
+            .corner_radius(MENU_RADIUS)
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(244.0)))
@@ -761,7 +748,7 @@ pub fn phone_dialog(app: &mut App, ctx: &egui::Context) {
     let response = egui::Modal::new(egui::Id::new("playlist-phone-share"))
         .frame(egui::Frame::new().fill(palette.panel)
             .stroke(egui::Stroke::new(1.0, palette.outline))
-            .corner_radius(20).inner_margin(24.0))
+            .corner_radius(MENU_RADIUS).inner_margin(24.0))
         .show(ctx, |ui| {
             ui.set_width(350.0);
             theme::text(ui, "Your playlist, on your phone", theme::semibold(22.0), palette.text);

@@ -572,6 +572,15 @@ fn recorded_profile(state: &Path, file: &str) -> Option<String> {
 }
 
 /// The profile of a state folder that recorded none: a digest of its path.
+pub(crate) fn delete_profile_grants(state: &Path) -> Result<(), Error> {
+    let profile = recorded_profile(state, PROFILE_FILE).unwrap_or_else(|| profile_of(state));
+    let mut store = NativeStore::default();
+    for slot in Slot::ALL {
+        store.delete(&format!("{profile}:{}", slot.name()))?;
+    }
+    Ok(())
+}
+
 fn profile_of(state: &Path) -> String {
     format!("{:x}", Sha256::digest(state.to_string_lossy().as_bytes()))
 }

@@ -27,13 +27,13 @@ async function awaitableLyrics(){
  assert.equal($('lyrics-title').textContent,'New');
  assert.deepEqual($('lyrics-content').children.map(item=>item.textContent),['New lyrics']);
 }
-test('Show lyrics reuses the Now Playing panel on phones with direct audio',()=>{
+test('a legacy lyrics shortcut opens the player on phones without opening another lyric dialog',()=>{
  const calls=[],context={
-  $:()=>({showModal(){calls.push('new dialog');}}),
+  $:id=>({showModal(){calls.push(id);}}),window:{},
   embedded:{active:false},soundcloud:{active:false},phoneLayout:()=>true,current:()=>({id:'abcdefghijk'}),
   loadLyrics:()=>calls.push('lyrics'),showNowPanel:name=>calls.push(name+' panel'),activeOverlay:null
  };
  vm.runInNewContext(source.match(/function openDialog\([^\n]+/)[0],context);
  context.openDialog('lyrics');
- assert.deepEqual(calls,['lyrics','lyrics panel']);
+ assert.deepEqual(calls,['now-dialog']);
 });

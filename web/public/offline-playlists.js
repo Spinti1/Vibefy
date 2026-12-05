@@ -30,6 +30,11 @@
  try{saved=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch{}
  window.vibefyOfflineUrl=track=>navigator.serviceWorker.controller&&/^[a-f0-9]{64}$/.test(track.audioId||'')&&
   Object.values(saved).some(ids=>Array.isArray(ids)&&ids.includes(track.audioId))?route(track.audioId):'';
+ if(native)window.vibefyOffline={async clearAll(){
+  const hashes=new Set(Object.values(saved).flat().filter(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)));
+  for(const hash of hashes)await transfer('remove',hash);
+  saved={};
+ }};
  button.hidden=false;
  function refresh(){
   const playlist=window.vibefyWebLibrary.selected();
