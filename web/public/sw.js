@@ -1,4 +1,4 @@
-const CACHE='vibefy-shell-129';
+const CACHE='vibefy-shell-130';
 async function offlineAudio(request){
  const cache=await caches.open('vibefy-offline-audio-v1');
  const file=await cache.match(request.url);

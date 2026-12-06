@@ -12,6 +12,10 @@ use std::{
 };
 
 pub const MAX_LISTS: usize = 200;
+pub fn liked_source(scope: &str) -> String {
+    let digest = hash(format!("vibefy-liked:{scope}").as_bytes());
+    format!("vibefy:playlist:{}", &digest[..32])
+}
 pub const MAX_TRACKS: usize = 20_000;
 pub fn owned(source: &str) -> bool {
     source
@@ -296,6 +300,7 @@ pub enum Output {
     },
     Account {
         scope: String,
+        liked: Option<Collection>,
         reports: BTreeMap<String, Report>,
         stats: Result<crate::listening_stats::Stats, String>,
         google_ready: bool,
@@ -572,7 +577,16 @@ pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
             );
             let stats = crate::listening_stats::Stats::load(&path).await;
             let google_ready = session.stats_google_ready();
-            Ok(Output::Account { scope, reports, stats, google_ready })
+            let liked = async {
+                let lists = session.playlists(&context.proxy).await?;
+                if let Some(list) = lists.iter().find(|list| list.title == "Vibefy liked songs") {
+                    let mut collection = session.import(&context.proxy, list).await?;
+                    collection.source = liked_source(&scope);
+                    return Ok::<_, anyhow::Error>(Some(collection));
+                }
+                Ok(None)
+            }.await.ok().flatten();
+            Ok(Output::Account { scope, reports, stats, google_ready, liked })
         }
         Task::Backup {
             collection,
@@ -731,6 +745,16 @@ async fn sync(
     let marker = format!("Vibefy playlist: {}", hash(collection.source.as_bytes()));
     let mut existing_details = None;
     let mut recovery_lists = None;
+    if journal.remote.is_empty() && collection.title == "Vibefy liked songs" && collection.source == liked_source(&hash(session.identity(&context.proxy).await?.0.as_bytes())) {
+        let lists = session.playlists(&context.proxy).await?;
+        let mut matches = lists.iter().filter(|list| list.title == "Vibefy liked songs");
+        if let Some(list) = matches.next() {
+            ensure!(matches.next().is_none(), "Several Vibefy liked songs playlists exist. Choose the copy to keep on YouTube before retrying.");
+            journal.remote = list.id.strip_prefix("VL").unwrap_or(&list.id).to_owned();
+            journal.title = list.title.clone();
+            write(path, journal).await?;
+        }
+    }
     if !journal.remote.is_empty() {
         match session.details(&context.proxy, &journal.remote).await {
             Ok(details) => existing_details = Some(details),

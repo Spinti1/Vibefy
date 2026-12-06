@@ -1,6 +1,6 @@
 # Vibefy releases
 
-Current source version: **0.4.107**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.108**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
 
 0.4.105: Reserve the full desktop volume track beside playback controls, including with Track Peek enabled. Skip idle visualizer work and reduce repeated playlist and lyric processing during playback.
 
@@ -206,3 +206,5 @@ On handheld screens the search keyboard temporarily hides the player controls. I
 0.4.106: Compact account actions and content-sized menu headers, a mobile queue popup with swipe removal, and a return-to-current-line control for lyrics.
 
 0.4.107: Show both desktop Home card titles in full, wrapping when space is limited.
+
+0.4.108: Personal Liked Songs with automatic YouTube playlist backup and account recovery.

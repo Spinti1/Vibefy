@@ -306,6 +306,27 @@
   if(version!==generation)throw Error('The connected account changed.');
   if(!r.ok)throw Error(data.detail||'Could not link Vibefy Desktop.');
  },
+  async likedPlaylist(){
+   if(!connected())return null;
+   const ticket=generation;
+   const channel=await api('channels',{part:'id',mine:true});
+   const owner=channel.items?.[0]?.id;
+   if(!owner)throw Error('Could not identify your YouTube account.');
+   let page='',remote;
+   const pages=new Set();
+   do{
+    const data=await api('playlists',{part:'snippet',mine:true,maxResults:50,...(page?{pageToken:page}:{})});
+    if(ticket!==generation)throw Error('YouTube account changed. Try again.');
+    if(!Array.isArray(data.items))throw Error('Could not load your YouTube playlists.');
+    remote=data.items.find(p=>p.snippet?.title==='Vibefy liked songs')?.id||remote;
+    page=data.nextPageToken||'';
+    if(page&&pages.has(page))throw Error('Could not load the complete YouTube library.');
+    pages.add(page);
+   }while(page&&!remote);
+   const tracks=remote?await playlistTracks(remote):[];
+   if(ticket!==generation)throw Error('YouTube account changed. Try again.');
+   return {id:'local:liked:'+owner,remote,tracks};
+  },
   save(collection){const key=collection.id;if(saves.has(key))return saves.get(key);const task=saveCopy(collection).finally(()=>saves.delete(key));saves.set(key,task);return task;},
   async add(id,track){if(!/^[A-Za-z0-9_-]{11}$/.test(track.id))return;if(!writable||!connected())await authorize(true);await api('playlistItems',{part:'snippet'},'POST',{snippet:{playlistId:id,resourceId:{kind:'youtube#video',videoId:track.id}}});},
   async rename(id,title){if(!writable||!connected())await authorize(true);const data=await api('playlists',{part:'snippet',id});const p=data.items?.[0];if(!p)throw Error('This playlist is unavailable.');await api('playlists',{part:'snippet'},'PUT',{id,snippet:{title,description:p.snippet.description||'',...(p.snippet.defaultLanguage?{defaultLanguage:p.snippet.defaultLanguage}:{})}});}

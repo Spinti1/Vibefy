@@ -6,6 +6,35 @@ use crate::{
 };
 
 impl App {
+    pub(crate) fn liked_playlist_source(&self) -> String {
+        let scope = self.personal.scope.as_deref().unwrap_or("guest");
+        library::liked_source(scope)
+    }
+
+    pub(crate) fn set_personal_like(&mut self, uri: &str, saved: bool) -> bool {
+        let Some(track) = self.find_track_metadata(uri).filter(library::valid_track) else {
+            return false;
+        };
+        let source = self.liked_playlist_source();
+        if !saved {
+            self.apply_personal(Edit::Remove { source, uri: uri.into(), local_only: false });
+            return true;
+        }
+        let mut collection = self.source_collection(&source).cloned().unwrap_or_else(|| crate::addons::Collection {
+            source: source.clone(), title: "Vibefy liked songs".into(), tracks: Vec::new(), image: None, owner: None,
+        });
+        library::append(&mut collection, vec![track]);
+        if self.save_source_collection(collection) {
+            if let Some(scope) = self.personal.scope.clone() {
+                self.settings.playlist_backups.insert(source, scope);
+                self.personal.checked_revision = None;
+                self.settings_dirty = true;
+            }
+            self.toast("Saved to Liked Songs");
+        }
+        true
+    }
+
     pub(crate) fn stats_profile_ready(&self) -> bool {
         self.music_accounts[0].connected
             && self.personal.observed == Some(self.music_accounts_serial[0])
@@ -918,12 +947,35 @@ impl App {
                 }
             }
             Ok(Output::Exported)=>self.personal.message=Some("Playlist backup exported. It contains metadata only, without music or account credentials.".into()),
-            Ok(Output::Account{scope,reports,stats,google_ready})=>{
+            Ok(Output::Account{scope,reports,stats,google_ready,liked})=>{
+                if let Some(mut collection) = liked {
+                    if let Some(local) = self.source_collection(&collection.source) {
+                        library::append(&mut collection, local.tracks.clone());
+                    }
+                    self.save_source_collection(collection);
+                }
                 if self.personal.stats.as_ref().is_none_or(|(owner, previous)| owner != &scope || previous.is_err()) {
                     self.personal.stats = Some((scope.clone(), stats));
                 }
                 self.personal.scope=Some(scope);
                 self.personal.backups=reports;
+                let source = self.liked_playlist_source();
+                let guest_source = library::liked_source("guest");
+                if let Some(guest) = self.source_collection(&guest_source).cloned().filter(|c| !c.tracks.is_empty()) {
+                    let mut collection = self.source_collection(&source).cloned().unwrap_or(crate::addons::Collection {
+                        source: source.clone(), title: "Vibefy liked songs".into(), tracks: Vec::new(), image: None, owner: None,
+                    });
+                    library::append(&mut collection, guest.tracks);
+                    if self.save_source_collection(collection) {
+                        self.addons.collections.retain(|c| c.source != guest_source);
+                        self.personal_changed();
+                    }
+                }
+                if self.source_collection(&source).is_some() {
+                    self.settings.playlist_backups.insert(source, self.personal.scope.clone().unwrap());
+                    self.settings_dirty = true;
+                    self.personal.checked_revision = None;
+                }
                 self.personal.stats_google_ready = google_ready;
                 self.personal.stats_sync_due = Some(std::time::Instant::now());
             }

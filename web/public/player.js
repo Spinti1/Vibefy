@@ -673,3 +673,57 @@ if(window.vibefyNativePlayback){
  });
  audio.resync();
 }
+// Liked songs use the same local metadata store and YouTube copy writer as playlists.
+let likedOwner=null,likeBusy=false;
+const likeButton=document.createElement('button');
+likeButton.type='button';likeButton.className='icon-button';likeButton.id='like-current';
+$('now-play').parentElement.append(likeButton);
+function renderLikeButton(){
+ const track=current(),list=state.collections.find(c=>c.id===(likedOwner?.id||'local:liked:guest'));
+ const saved=!!track&&!!list?.tracks.some(t=>t.id===track.id);
+ window.vibefyUI.setIcon(likeButton,saved?'heart-filled':'heart');
+ likeButton.setAttribute('aria-label',saved?'Remove from Liked Songs':'Save to Liked Songs');
+ likeButton.setAttribute('aria-pressed',String(saved));likeButton.disabled=!track||likeBusy;
+ likeButton.style.color=saved?'var(--accent)':'';
+}
+async function togglePersonalLike(track){
+ if(!track||likeBusy)return;
+ likeBusy=true;renderLikeButton();
+ try{
+  const account=window.vibefyYouTube;
+  if(account?.connected&&!likedOwner)likedOwner=await account.likedPlaylist();
+  const id=likedOwner?.id||'local:liked:guest';
+  let list=state.collections.find(c=>c.id===id)||{id,title:'Vibefy liked songs',tracks:likedOwner?.tracks||[],created:Date.now(),youtubeId:likedOwner?.remote};
+  const removing=list.tracks.some(t=>t.id===track.id);
+  if(removing&&list.youtubeId){
+   const video=list.youtubeRecordings?.[track.id]||track.id;
+   if(/^[A-Za-z0-9_-]{11}$/.test(video))await account.removeVideo(list.youtubeId,video);
+  }
+  list={...list,tracks:removing?list.tracks.filter(t=>t.id!==track.id):[...list.tracks,track]};
+  window.vibefyWebLibrary.save(list);
+  toast(removing?'Removed from Liked Songs':'Saved to Liked Songs');
+  if(account?.connected)await account.save(list);
+  else toast('Saved on this device. Connect YouTube to keep a YouTube copy.');
+ }catch(error){toast(error.message);}
+ finally{likeBusy=false;renderLikeButton();}
+}
+likeButton.onclick=()=>togglePersonalLike(current());
+document.addEventListener('vibefy-playback',renderLikeButton);
+let likedRestore=null,likedAccountEpoch=0;
+window.addEventListener('vibefy-account',()=>{
+ if(!window.vibefyYouTube?.connected){likedAccountEpoch++;likedOwner=null;renderLikeButton();return;}
+ if(likedOwner||likedRestore)return;
+ const epoch=likedAccountEpoch;
+ likedRestore=window.vibefyYouTube.likedPlaylist().then(owner=>{
+  if(epoch!==likedAccountEpoch||!owner)return;
+  likedOwner=owner;
+  if(owner.remote){
+   const previous=state.collections.find(c=>c.id===owner.id);
+   const tracks=[...owner.tracks,...(previous?.tracks||[]).filter(t=>!owner.tracks.some(remote=>remote.id===t.id))];
+   window.vibefyWebLibrary.save({...previous,id:owner.id,title:'Vibefy liked songs',youtubeId:owner.remote,tracks});
+  }
+  renderLikeButton();
+ }).catch(()=>{}).finally(()=>{likedRestore=null;});
+});
+renderLikeButton();
+window.vibefyLikes={toggle:togglePersonalLike,has:track=>!!state.collections.find(c=>c.id===(likedOwner?.id||'local:liked:guest'))?.tracks.some(t=>t.id===track.id)};

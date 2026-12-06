@@ -10,6 +10,7 @@
   const c=bridge.selected();
   if(!c||c.id==='likes')return;
   const items=[
+   [window.vibefyLikes?.has(track)?'Remove from Liked Songs':'Save to Liked Songs','heart',()=>window.vibefyLikes?.toggle(track)],
    ['Edit name and cover','pencil',showPlaylistDetails],
    [c.hidden?'Show playlist':'Hide playlist','eye',()=>$('hide-playlist').click()],
    [c.youtubeId?'Update YouTube copy':'Save a YouTube copy','youtube',()=>$('copy-to-youtube').click()],

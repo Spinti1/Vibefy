@@ -1617,6 +1617,9 @@ impl App {
     }
 
     pub fn is_saved(&self, uri: &str) -> Option<bool> {
+        if self.source_collection(&self.liked_playlist_source()).is_some_and(|c| c.tracks.iter().any(|t| t.uri == uri)) {
+            return Some(true);
+        }
         let exact = self.saved.get(uri).copied();
         if exact == Some(true)
             || self
@@ -11723,6 +11726,9 @@ impl App {
     }
 
     fn set_saved(&mut self, uri: String, saved: bool) {
+        if self.set_personal_like(&uri, saved) {
+            return;
+        }
         if uri.starts_with("spotify:playlist:") {
             self.saved.insert(uri.clone(), saved);
             if !saved {
@@ -12237,6 +12243,7 @@ impl App {
             Action::SetSavedMany { uris, saved } => {
                 let mut changed_tracks = false;
                 for uri in &uris {
+                    if self.set_personal_like(uri, saved) { continue; }
                     self.set_saved_state(uri.clone(), saved);
                     self.saved_writes.insert(uri.clone(), saved);
                     changed_tracks |= self.change_liked_song(uri, saved);
