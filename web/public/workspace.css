@@ -19,12 +19,12 @@
 .player-app{--menu-radius:20px;--menu-control-radius:12px}
 .player-app dialog:not(#now-dialog,#gesture-guide,#lyrics-dialog){border-radius:var(--menu-radius)}
 .menu-heading{display:flex;align-items:center;gap:12px;min-width:0}
-.menu-heading h2{margin:0;line-height:1.16;font-size:clamp(20px,4.7vw,26px);overflow-wrap:anywhere}
-.menu-badge{--badge-ink:var(--mint);display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:var(--menu-control-radius);background:color-mix(in srgb,var(--badge-ink) 13%,var(--panel));color:var(--badge-ink)}
+.menu-heading h2{margin:0;line-height:1.16;font-size:clamp(18px,4.7vw,22px);overflow-wrap:anywhere}
+.menu-badge{--badge-ink:var(--mint);display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:var(--menu-control-radius);background:color-mix(in srgb,var(--badge-ink) 13%,var(--panel));color:var(--badge-ink)}
 .menu-badge[data-tint=youtube],.account-action.youtube-action>.ui-icon{--badge-ink:#f26c73}
 .menu-badge[data-tint=spotify],.account-action.spotify-action>.ui-icon{--badge-ink:#36d97d}
 .menu-badge[data-tint=danger]{--badge-ink:#f98b8e}
-.menu-badge .ui-icon{width:24px;height:24px}
+.menu-badge .ui-icon{width:18px;height:18px}
 .account-action>.ui-icon{inline-size:22px;block-size:22px;flex-shrink:0;color:var(--badge-ink,var(--mint))}
 .player-app :is(.account-action,.platform-playlist,.dialog-header .icon-button,.playlist-import-dialog input,.playlist-import-dialog .button,.settings-group .button,#factory-reset-dialog .button,.youtube-playlist-picker label){border-radius:var(--menu-control-radius)}
 .player-app dialog .dialog-header{align-items:center}
@@ -38,4 +38,18 @@
 @media(max-width:365px){
  .player-app #mini-player .mini-transport{gap:0}
  .player-app #mini-player .mini-transport :is(#mini-previous,#mini-next){width:34px;min-width:34px}
+}
+
+.lyric-follow[hidden]{display:none}
+.phone-lyrics-preview .lyric-follow{justify-self:start;margin-block:0 6px}
+@media(max-width:900px){
+ .player-app #queue-dialog[open]{
+  position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(420px,calc(100% - 28px));height:fit-content;
+  max-height:min(78dvh,620px);display:flex;flex-direction:column;gap:10px;padding:16px;
+  border-radius:var(--menu-radius);overflow:hidden
+ }
+ #queue-dialog::backdrop{background:rgb(0 0 0 / 62%)}
+ .player-app #queue-dialog #queue-tracks{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+ .player-app #queue-dialog .track-play{touch-action:pan-y}
+ .player-app #queue-dialog #clear-queue{align-self:flex-start}
 }

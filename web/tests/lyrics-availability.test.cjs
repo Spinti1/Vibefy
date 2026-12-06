@@ -12,7 +12,7 @@ async function awaitableLyrics(){
  const context={URLSearchParams,AbortSignal,$,current:()=>selected,artwork:()=>'',text:(_tag,textContent)=>({textContent}),
   document:{querySelectorAll:()=>[]},lyricSequence:0,lyricLines:[],activeLyric:-1,lyricScrollUntil:0,lyricsTrack:null,renderedLyrics:null,
   fetch:()=>new Promise(resolve=>pending.push(text=>resolve({ok:true,json:async()=>({plain:text})})))};
- const start=source.indexOf('const lyricRequests='),end=source.indexOf("$('lyrics-content').addEventListener('wheel'",start);
+ const start=source.indexOf('const lyricRequests='),end=source.indexOf('function pauseLyricFollow(',start);
  vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  context.selectLyricsTrack(old);
  const stale=context.loadLyrics();

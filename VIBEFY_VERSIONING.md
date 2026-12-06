@@ -1,6 +1,6 @@
 # Vibefy releases
 
-Current source version: **0.4.105**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.106**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
 
 0.4.105: Reserve the full desktop volume track beside playback controls, including with Track Peek enabled. Skip idle visualizer work and reduce repeated playlist and lyric processing during playback.
 
@@ -202,3 +202,5 @@ On handheld screens the search keyboard temporarily hides the player controls. I
 0.4.103: Verify playback signal and retry silent recordings. Select YouTube playlist imports, fix backup and delete actions, share up to 4,000 tracks by QR, simplify Spotify to public link import, preserve Android playback artwork, and reorder songs locally and on editable YouTube playlists.
 
 0.4.104: Consistent playlist and listening stats dialogs with platform icons, phone transport controls, and a confirmed local profile reset.
+
+0.4.106: Compact account actions and content-sized menu headers, a mobile queue popup with swipe removal, and a return-to-current-line control for lyrics.

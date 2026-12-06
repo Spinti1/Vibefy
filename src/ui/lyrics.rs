@@ -3,7 +3,7 @@
 use egui::{Align, Color32, Frame, Layout, Margin, Rect, Sense, UiBuilder, pos2, vec2};
 
 use crate::app::App;
-use crate::i18n::{gettext, pgettext};
+use crate::i18n::gettext;
 use crate::model::{Action, Loadable};
 use crate::theme::{self, Icon};
 
@@ -99,7 +99,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                     && theme::pill_button(
                         ui,
                         &palette,
-                        &pgettext(app.locale, "lyrics", "Follow"),
+                        &gettext(app.locale, "Back to current line"),
                         false,
                     )
                     .clicked()
@@ -304,7 +304,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     // Scrolling by hand means the reader wants to look elsewhere; the
     // Follow button in the header picks the song back up.
     if ui.rect_contains_pointer(scroll.inner_rect)
-        && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
+        && ui.input(|input| input.smooth_scroll_delta.y != 0.0 || (input.pointer.primary_down() && input.pointer.delta().y != 0.0))
     {
         app.lyrics_following = false;
     }
@@ -620,7 +620,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                 && theme::pill_button(
                     ui,
                     &palette,
-                    &pgettext(app.locale, "lyrics", "Follow"),
+                    &gettext(app.locale, "Back to current line"),
                     false,
                 )
                 .clicked()

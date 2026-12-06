@@ -155,24 +155,24 @@
 }
 
 .home-panels {
-  display:grid;grid-template-columns:minmax(0,2fr) minmax(225px,1fr);
+  display:grid;grid-template-columns:minmax(0,1fr) 194px;
   grid-template-areas:"library accounts";align-items:start;gap:14px;
-  max-width:1100px;margin:12px 0 24px;
+  max-width:810px;margin:12px 0 24px;
 }
 .home-panels > .welcome-card {grid-area:library;margin:0;max-width:none;min-width:0}
 .home-panels > .home-accounts {
-  grid-area:accounts;display:grid;gap:5px;padding:16px;
+  grid-area:accounts;display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:14px;
   border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);
 }
-.home-accounts h2 {margin:0 0 5px;color:var(--ink);font:650 19px/1.2 system-ui;letter-spacing:-.4px}
+.home-accounts h2 {flex-basis:100%;margin:0 0 5px;color:var(--ink);font:650 19px/1.2 system-ui;letter-spacing:-.4px}
 .home-accounts .account-action {
-  display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:10px;width:100%;min-height:42px;
-  border:1px solid transparent;border-radius:11px;padding:7px 12px;text-align:left;
-  color:var(--ink);background:var(--surface,var(--panel));font:600 14px/1.3 system-ui;
+  display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:30px;
+  border:1px solid transparent;border-radius:11px;padding:4px 9px;text-align:left;
+  color:var(--ink);background:var(--surface,var(--panel));font:600 13px/1.3 system-ui;
 }
-.home-accounts .account-action::after {content:"";width:6px;height:6px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+
 .home-accounts .account-action:hover,.home-accounts .account-action:focus-visible {border-color:var(--line)}
-.home-accounts .account-action svg {display:block;width:21px;height:21px}
+.home-accounts .account-action svg {display:block;width:17px;height:17px}
 .home-accounts .spotify-action svg {color:#168b4b}
 .home-accounts .youtube-action svg {color:#e84448}
 .home-accounts .stats-action svg {color:var(--mint)}
@@ -183,7 +183,7 @@
   .home-panels .library-toolbar [data-dialog="import-youtube"] {grid-column:1/-1;width:100%}
 }
 
-.home-panels {max-width:810px;grid-template-columns:minmax(0, 1.5fr) minmax(210px,1fr)}
+
 .home-panels .welcome-card {padding:16px}
 .home-panels .welcome-card p:empty {display:none}
 .platform-actions,.platform-collection {margin:14px 0}

@@ -196,6 +196,7 @@ window.vibefyPhoneGestures = function installPhoneGestures(enabled) {
       else return;
     }
     if (s.kind==='cover' && s.axis==='y' && s.zone!=='center') level(s,dy);
+    if(s.kind==='row'&&s.axis==='x'&&!guide.open&&s.node.closest('#queue-tracks')&&!window.vibefyJam?.following){if(dx<0)s.node.dataset.swipe='Remove';else s.node.removeAttribute('data-swipe');}
     if (s.kind==='row' && s.axis==='x' && !guide.open && s.node.closest('#collection-tracks') && !window.vibefyJam?.active)
       s.node.dataset.swipe = dx>0?'Queue':'Remove';
   }
@@ -208,6 +209,7 @@ window.vibefyPhoneGestures = function installPhoneGestures(enabled) {
     if (s.axis==='x' && Math.abs(dx)>=38) {
       if (s.kind==='cover' || s.kind==='mini') perform(dx<0?'next':'previous',s);
       if (s.kind==='seek') perform('seek',s);
+      if(s.kind==='row' && dx<=-60 && !guide.open && s.node.closest('#queue-tracks') && !window.vibefyJam?.following)perform('remove',s);
       if (s.kind==='row' && (guide.open || s.node.closest('#collection-tracks') && !window.vibefyJam?.active)) perform(dx>0?'queue':'remove',s);
     } else if (s.axis==='y') {
       if (s.kind==='cover' && s.zone!=='center') { if (Math.abs(dy)>=18) perform(s.zone,s); }

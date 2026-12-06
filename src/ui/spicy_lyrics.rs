@@ -131,7 +131,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::RetrySpicyLyrics);
             }
-            if !app.spicy.following && theme::pill_button(ui, &palette, "Follow", false).clicked() {
+            if !app.spicy.following && theme::pill_button(ui, &palette, "Back to current line", false).clicked() {
                 app.actions.push(Action::SetSpicyFollow(true));
             }
         });

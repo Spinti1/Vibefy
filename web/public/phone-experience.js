@@ -25,7 +25,8 @@
  const lines=node('div',null,'phone-preview-lines');
  lines.tabIndex=0;
  lines.setAttribute('aria-label','Song lyrics');
- preview.append(lines,node('p','Lyrics timing may vary with the playback engine.','phone-lyrics-note'));
+ const follow=node('button','Back to current line','button small lyric-follow');follow.type='button';follow.hidden=true;
+ preview.append(follow,lines,node('p','Lyrics timing may vary with the playback engine.','phone-lyrics-note'));
  const artist=action('View artist','user',()=>{const t=window.vibefyPlayerBridge.snapshot().track;if(t?.artistId||/^[A-Za-z0-9_-]{11}$/.test(t?.id||''))document.dispatchEvent(new CustomEvent('vibefy-open-artist',{detail:{id:t.artistId,name:t.artist,videoId:t.id}}));});artist.hidden=true;
  extras.append(preview,artist);$('now-dialog').append(extras);
  const artistName=$('now-artist');artistName.setAttribute('role','button');artistName.tabIndex=0;artistName.onclick=()=>{if(!artist.hidden)artist.onclick();};artistName.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();artistName.onclick();}});
@@ -38,15 +39,17 @@
   }).sort((a,b)=>a.at-b.at);
   return timed.length?timed:String(data.plain||'').split('\n').filter(line=>line.trim()).map(text=>({at:null,text}));
  }
- function holdScroll(){manualUntil=Date.now()+8000;}
- for(const event of ['pointerdown','touchstart','wheel','keydown'])lines.addEventListener(event,holdScroll,{passive:true});
- function paint(position){
+ function holdScroll(){if(words.length&&words[0].at!==null){manualUntil=Infinity;follow.hidden=false;}}
+ follow.onclick=()=>{manualUntil=0;follow.hidden=true;paint(window.vibefyPlayerBridge.snapshot().position,true);};
+ for(const event of ['touchmove','wheel'])lines.addEventListener(event,holdScroll,{passive:true});
+ lines.addEventListener('keydown',e=>{if(['PageDown','PageUp','ArrowDown','ArrowUp','Home','End'].includes(e.key))holdScroll();});
+ function paint(position,returnToLine=false){
   if(!words.length||words[0].at===null)return;
   const next=bridge.lyricIndex(words,position,active);
-  if(active===next)return;
+  if(active===next&&!returnToLine)return;
   if(active>=0){lines.children[active].classList.remove('current');lines.children[active].removeAttribute('aria-current');}
   active=next;
-  if(active<0)return;
+  if(active<0){if(returnToLine)lines.scrollTop=0;return;}
   const row=lines.children[active];
   row.classList.add('current');row.setAttribute('aria-current','true');
   if(Date.now()>manualUntil&&dialog.open&&lines.scrollTo){
@@ -62,7 +65,7 @@
   if(next===lyricTrack){paint(snapshot.position);return;}
   lyricTrack=next;
   const seq=++request;
-  words=[];active=-1;manualUntil=0;lines.scrollTop=0;preview.hidden=!next;lines.replaceChildren();
+  words=[];active=-1;manualUntil=0;follow.hidden=true;lines.scrollTop=0;preview.hidden=!next;lines.replaceChildren();
   if(!next)return;
   lines.append(node('p','Finding lyrics…','lyrics-state'));
   bridge.lyrics(t).then(data=>{

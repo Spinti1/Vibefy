@@ -12,7 +12,7 @@ fn send(app: &mut App, action: Edit) {
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
     let width = ui.available_width().min(810.0);
     if width >= 580.0 {
-        let side = (width * 0.40).clamp(220.0, 310.0);
+        let side = 194.0;
         ui.allocate_ui_with_layout(egui::vec2(width,0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             home_card(app, ui, width - side - 14.0, playlist_actions);
@@ -50,7 +50,7 @@ fn account_actions(app: &mut App, ui: &mut egui::Ui) {
 
 fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
     let tint = menu_icon_color(p, icon);
-    ui.add_sized([ui.available_width(), 40.0], egui::Button::image_and_text(icon.image(tint,20.0), egui::RichText::new(label).color(p.text)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
+    ui.add(egui::Button::image_and_text(icon.image(tint,16.0), egui::RichText::new(label).size(13.0).color(p.text)).min_size(egui::vec2(0.0, 30.0)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
 }
 
 const MENU_RADIUS: u8 = 20;
@@ -66,11 +66,11 @@ fn menu_icon_color(p: &theme::Palette, icon: Icon) -> egui::Color32 {
 
 fn menu_header(ui: &mut egui::Ui, p: &theme::Palette, title: &str, icon: Icon) {
     let tint = menu_icon_color(p, icon);
-    let font = theme::bold(if ui.available_width() < 350.0 { 21.0 } else { 25.0 });
-    ui.horizontal_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(46.0), egui::Sense::hover());
+    let font = theme::bold(if ui.available_width() < 350.0 { 19.0 } else { 21.0 });
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, tint.gamma_multiply(0.13));
-        theme::paint_icon(ui, icon, rect, 23.0, tint);
+        theme::paint_icon(ui, icon, rect, 18.0, tint);
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(title).font(font).color(p.text)).wrap());
     });
@@ -300,12 +300,12 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     };
     let p = app.palette;
     let mut action = None;
-    let width = (ctx.content_rect().width() - 72.0).clamp(220.0, 490.0);
+    let width = (ctx.content_rect().width() - 72.0).clamp(200.0, 420.0);
     let frame = egui::Frame::new()
         .fill(p.panel)
         .stroke(egui::Stroke::new(1.0, p.outline))
         .corner_radius(MENU_RADIUS)
-        .inner_margin(24.0);
+        .inner_margin(16.0);
     let response=egui::Modal::new(egui::Id::new("personal-playlist-dialog")).frame(frame).show(ctx,|ui| {
         ui.set_width(width); ui.set_max_height((ctx.content_rect().height()-120.0).max(180.0)); ui.spacing_mut().item_spacing.y=10.0;
         let (primary,enabled)=egui::ScrollArea::vertical().id_salt("playlist-dialog-scroll").max_height((ctx.content_rect().height()-220.0).max(100.0)).show(ui,|ui| {
@@ -458,9 +458,9 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
     let mut link = false;
     let response = egui::Modal::new(egui::Id::new("listening-stats"))
         .frame(egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.outline))
-            .corner_radius(MENU_RADIUS).inner_margin(24.0))
+            .corner_radius(MENU_RADIUS).inner_margin(16.0))
         .show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 72.0).clamp(220.0, 420.0));
+            ui.set_width((ctx.content_rect().width() - 72.0).clamp(200.0, 380.0));
             menu_header(ui, &p, "Listening stats", Icon::AudioLines);
             ui.add_space(10.0);
             let stats = app.personal.stats.as_ref()
@@ -748,7 +748,7 @@ pub fn phone_dialog(app: &mut App, ctx: &egui::Context) {
     let response = egui::Modal::new(egui::Id::new("playlist-phone-share"))
         .frame(egui::Frame::new().fill(palette.panel)
             .stroke(egui::Stroke::new(1.0, palette.outline))
-            .corner_radius(MENU_RADIUS).inner_margin(24.0))
+            .corner_radius(MENU_RADIUS).inner_margin(16.0))
         .show(ctx, |ui| {
             ui.set_width(350.0);
             theme::text(ui, "Your playlist, on your phone", theme::semibold(22.0), palette.text);
