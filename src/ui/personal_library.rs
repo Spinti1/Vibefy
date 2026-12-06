@@ -12,7 +12,7 @@ fn send(app: &mut App, action: Edit) {
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
     let width = ui.available_width().min(810.0);
     if width >= 580.0 {
-        let side = 194.0;
+        let side = 220.0;
         ui.allocate_ui_with_layout(egui::vec2(width,0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             home_card(app, ui, width - side - 14.0, playlist_actions);
@@ -39,13 +39,18 @@ fn home_card(app: &mut App, ui: &mut egui::Ui, width: f32, contents: fn(&mut App
 
 fn account_actions(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette;
-    theme::text(ui, "Accounts & stats", theme::semibold(20.0), p.text);
+    home_heading(ui, &p, "Accounts & stats");
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 5.0;
     if account_button(ui, &p, Icon::YouTubeBrand, "YouTube").clicked() { send(app, Edit::Show(Dialog::YouTube)); }
     if account_button(ui, &p, Icon::SpotifyBrand, "Spotify").clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
     if account_button(ui, &p, Icon::AudioLines, "Listening stats").clicked() { send(app, Edit::ShowStats); }
 
+}
+
+fn home_heading(ui: &mut egui::Ui, p: &theme::Palette, title: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(title).font(theme::semibold(20.0)).color(p.text))
+        .wrap().selectable(false));
 }
 
 fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
@@ -78,7 +83,7 @@ fn menu_header(ui: &mut egui::Ui, p: &theme::Palette, title: &str, icon: Icon) {
 
 fn playlist_actions(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette;
-    theme::text(ui,"Your music, your playlists",theme::semibold(20.0),p.text);
+    home_heading(ui, &p, "Your music, your playlists");
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing=egui::vec2(10.0,10.0);
