@@ -16,6 +16,8 @@ import androidx.media3.session.MediaSessionService;
 @androidx.media3.common.util.UnstableApi
 public final class HybridPlaybackService extends MediaSessionService {
  private MediaSession session;
+ private final java.util.concurrent.ExecutorService preloader = java.util.concurrent.Executors.newSingleThreadExecutor();
+ private java.util.concurrent.Future<?> pendingPreload;
  @Override public void onCreate(){
   super.onCreate();NativeAudioResolver resolver=new NativeAudioResolver();
   OfflineAudio offline=new OfflineAudio(this);
@@ -35,12 +37,45 @@ public final class HybridPlaybackService extends MediaSessionService {
    .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
    .build();
   player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
+  player.addListener(new androidx.media3.common.Player.Listener() {
+   @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
+    int next = player.getCurrentMediaItemIndex() + 1;
+    if (!player.getPlayWhenReady() || player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) return;
+    player.seekToDefaultPosition(next);
+    player.prepare();
+   }
+   @Override public void onEvents(androidx.media3.common.Player p, androidx.media3.common.Player.Events events) {
+    if (!events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)
+        && !events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED)) return;
+    if (pendingPreload != null) pendingPreload.cancel(true);
+    java.util.List<String> upcoming = new java.util.ArrayList<>(2);
+    int current = p.getCurrentMediaItemIndex();
+    for (int i = current + 1; i < Math.min(current + 3, p.getMediaItemCount()); i++) {
+     var source = p.getMediaItemAt(i).localConfiguration;
+     if (source != null && "vibefy".equals(source.uri.getScheme()) && "audio".equals(source.uri.getHost())) {
+      upcoming.add(source.uri.getLastPathSegment());
+     }
+    }
+    pendingPreload = preloader.submit(() -> {
+     for (String id : upcoming) {
+      if (Thread.currentThread().isInterrupted()) return;
+      try { resolver.resolve(id); } catch (Exception ignored) { /* Playback can retry when selected. */ }
+     }
+    });
+   }
+  });
   player.addListener(new androidx.media3.common.Player.Listener(){@Override public void onEvents(androidx.media3.common.Player p,androidx.media3.common.Player.Events events){boolean pause=!getSharedPreferences("native-audio-preferences",0).getBoolean("auto-next",true);if(player.getPauseAtEndOfMediaItems()!=pause)player.setPauseAtEndOfMediaItems(pause);}});
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  session=new MediaSession.Builder(this,player).setSessionActivity(open).build();
+  var sessionPlayer = new androidx.media3.common.ForwardingPlayer(player) {
+   @Override public void play() {
+    if (getPlaybackState() == androidx.media3.common.Player.STATE_IDLE && getCurrentMediaItem() != null) prepare();
+    super.play();
+   }
+  };
+  session=new MediaSession.Builder(this,sessionPlayer).setSessionActivity(open).build();
  }
  @Override public MediaSession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}
- @Override public void onDestroy(){if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
+ @Override public void onDestroy(){preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
 }

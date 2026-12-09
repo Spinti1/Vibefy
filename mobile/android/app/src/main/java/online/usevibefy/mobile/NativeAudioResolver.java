@@ -15,9 +15,9 @@ final class NativeAudioResolver {
  private final LinkedHashMap<String,Entry> cache=new LinkedHashMap<>();
  private static final class Entry {final String url;final long until;Entry(String u){url=u;until=System.currentTimeMillis()+240000;}}
  NativeAudioResolver(){NewPipe.init(new DirectDownloader());}
- synchronized String resolve(String video) throws Exception {
+ String resolve(String video) throws Exception {
   if(!video.matches("[A-Za-z0-9_-]{11}"))throw new IOException("Invalid recording");
-  Entry held=cache.get(video);if(held!=null&&held.until>System.currentTimeMillis())return held.url;
+  synchronized(cache){Entry held=cache.get(video);if(held!=null&&held.until>System.currentTimeMillis())return held.url;}
   StreamInfo info=StreamInfo.getInfo(ServiceList.YouTube,"https://www.youtube.com/watch?v="+video);
   AudioStream best=null;
   for(AudioStream stream:info.getAudioStreams()){
@@ -25,7 +25,9 @@ final class NativeAudioResolver {
    if(best==null||stream.getAverageBitrate()>best.getAverageBitrate())best=stream;
   }
   if(best==null)throw new IOException("No compatible audio-only stream");
-  String url=best.getContent();cache.put(video,new Entry(url));while(cache.size()>8)cache.remove(cache.keySet().iterator().next());return url;
+  String url=best.getContent();
+  synchronized(cache){cache.put(video,new Entry(url));while(cache.size()>8)cache.remove(cache.keySet().iterator().next());}
+  return url;
  }
  static boolean safeMedia(String raw){try{URI u=URI.create(raw);String h=u.getHost();return "https".equals(u.getScheme())&&h!=null&&h.endsWith(".googlevideo.com")&&u.getUserInfo()==null&&(u.getPort()==-1||u.getPort()==443);}catch(Exception e){return false;}}
  private static boolean safeMetadata(URL u){String h=u.getHost();return "https".equals(u.getProtocol())&&u.getUserInfo()==null&&(u.getPort()==-1||u.getPort()==443)&&(h.equals("youtube.com")||h.endsWith(".youtube.com")||h.equals("youtubei.googleapis.com")||h.equals("www.youtube-nocookie.com")||h.endsWith(".googlevideo.com")||h.equals("i.ytimg.com"));}

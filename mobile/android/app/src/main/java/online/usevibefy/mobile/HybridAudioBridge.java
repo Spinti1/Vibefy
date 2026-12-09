@@ -40,12 +40,21 @@ final class HybridAudioBridge {
      metadata.setArtworkUri(PlaybackService.artwork(row.optString("image")));
      items.add(new MediaItem.Builder().setMediaId(id).setUri(catalog?"vibefy://catalog/"+audioId:NativeMediaPolicy.uri(id)).setMediaMetadata(metadata.build()).build());
     }
-    int index=packet.optInt("index");if(index<0||index>=items.size())throw new IllegalArgumentException();generation=packet.optLong("generation");
+    int index=packet.optInt("index");if(index<0||index>=items.size())throw new IllegalArgumentException();
+    long position=Math.max(0,Math.min(86400000,packet.optLong("position")));
+    boolean paused=packet.optBoolean("paused");
+    if(packet.optBoolean("preservePlayback")){
+     MediaItem current=player.getCurrentMediaItem();
+     if(current==null||!current.mediaId.equals(items.get(index).mediaId)){emit();return;}
+     position=player.getCurrentPosition();
+     paused=!player.getPlayWhenReady();
+    }
+    generation=packet.optLong("generation");
     app.getSharedPreferences("native-audio-preferences",0).edit().putBoolean("auto-next",packet.optBoolean("autoNext",true)).apply();
     player.setShuffleModeEnabled(packet.optBoolean("shuffle"));player.setRepeatMode(packet.optBoolean("repeat")?Player.REPEAT_MODE_ALL:Player.REPEAT_MODE_OFF);
-    player.setMediaItems(items,index,Math.max(0,Math.min(86400000,packet.optLong("position"))));player.prepare();player.setPlayWhenReady(!packet.optBoolean("paused"));break;
+    player.setMediaItems(items,index,position);player.prepare();player.setPlayWhenReady(!paused);break;
    }
-   case "play":player.play();break;
+   case "play":if(player.getPlaybackState()==Player.STATE_IDLE&&player.getCurrentMediaItem()!=null)player.prepare();player.play();break;
    case "pause":player.pause();break;
    case "seek":player.seekTo(Math.max(0,Math.min(86400000,packet.optLong("position"))));break;
    case "volume":player.setVolume((float)Math.max(0,Math.min(1,packet.optDouble("value",.8))));break;
