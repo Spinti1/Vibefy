@@ -128,6 +128,16 @@ export function applyCommand(state, message, sender, devices, now) {
       if (!current) next.index = 0;
       break;
     }
+    case 'move-upcoming': {
+      const order = state.order?.slice() ?? state.queue.map((_, index) => index);
+      const currentPosition = order.indexOf(state.index);
+      const from = order.indexOf(message.from);
+      const to = order.indexOf(message.to);
+      if (from <= currentPosition || to <= currentPosition || from < 0 || to < 0 || from === to) return null;
+      order.splice(to, 0, order.splice(from, 1)[0]);
+      next.order = order;
+      break;
+    }
     case 'remove':
     case 'remove-many':
     case 'clear-upcoming': {

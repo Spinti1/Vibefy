@@ -6,7 +6,7 @@
   const id = crypto.randomUUID();
   const origin = 'https://vibefy-jam.pex-am.workers.dev';
   let socket, wanted = false, retry, state, generation = 0, clockBase = 0;
-  let ignoreNativeUntil = 0, lastNativeUpdate = 0, leaving = false;
+  let ignoreNativeUntil = 0, lastNativeUpdate = 0, leaving = false, nativeUpdateTimer;
 
   function position() {
     if (!state) return 0;
@@ -27,6 +27,7 @@
     leaving=false;
     generation++;
     clearTimeout(retry);
+    clearTimeout(nativeUpdateTimer);
     if(state?.output===id)window.vibefyPlayerBridge?.suspendDeviceOutput();
     socket?.close();
     socket = null;
@@ -89,6 +90,7 @@
       ws.onclose = () => {
         if (!wanted || ws !== socket) return;
         leaving=false;
+        clearTimeout(nativeUpdateTimer);
         if(state?.output===id)window.vibefyPlayerBridge?.suspendDeviceOutput();
         status.textContent = 'Reconnecting…';
         retry = setTimeout(() => open(ticket), 2500);
@@ -125,13 +127,20 @@
     toggle: () => state && command(state.playing ? 'pause' : 'play') };
   document.addEventListener('vibefy-native-state', event => {
     const native = event.detail;
+    if (state?.output !== id || native.error || native.ended ||
+        state.queue[native.index]?.id !== native.id || !Number.isFinite(native.position)) return;
+    clearTimeout(nativeUpdateTimer);
+    const changedTransport = native.index !== state.index || state.playing === native.paused;
+    if (!changedTransport && Math.abs(native.position - position()) < 2) return;
+    const revision = state.revision;
+    const report = () => {
+      if (state?.revision !== revision || state.output !== id) return;
+      lastNativeUpdate = performance.now();
+      command('output-state', { id: native.id, index: native.index, position: native.position, playing: !native.paused });
+    };
     const now = performance.now();
-    if (state?.output !== id || now < ignoreNativeUntil || now - lastNativeUpdate < 400 ||
-        native.error || native.ended || state.queue[native.index]?.id !== native.id ||
-        !Number.isFinite(native.position)) return;
-    if (native.index === state.index && state.playing === !native.paused &&
-        Math.abs(native.position - position()) < 2) return;
-    lastNativeUpdate = now;
-    command('output-state', { id: native.id, index: native.index, position: native.position, playing: !native.paused });
+    const wait = Math.max(ignoreNativeUntil - now, lastNativeUpdate + 400 - now);
+    if (wait > 0) nativeUpdateTimer = setTimeout(report, wait);
+    else report();
   });
 })();

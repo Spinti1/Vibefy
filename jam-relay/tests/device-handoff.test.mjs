@@ -56,3 +56,25 @@ test('network loss never grants a second output before the original device confi
   assert.equal(room.session.playing, true);
   assert.equal(room.session.position, 51);
 });
+
+test('either device can reorder upcoming tracks without changing the current track or source order', () => {
+  const desktop = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const devices = new Map([[desktop, {}], [phone, {}]]);
+  const queue = ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc', 'ddddddddddd'].map(id => ({ id }));
+  const command = (state, sender, action, fields) => protocol.applyCommand(
+    state, { revision: state.revision, action, ...fields }, sender, devices, 1000
+  );
+  let state = command(protocol.newSession(1000), desktop, 'start', { queue, index: 0, position: 25 });
+  state = command(state, phone, 'move-upcoming', { from: 3, to: 1 });
+  assert.deepEqual(state.order, [0, 3, 1, 2]);
+  assert.deepEqual(state.queue.map(track => track.id), queue.map(track => track.id));
+  assert.equal(state.index, 0);
+  assert.equal(state.position, 25);
+  assert.equal(command(state, phone, 'move-upcoming', { from: 3, to: 0 }), null);
+  state = command(state, desktop, 'modes', { shuffle: true, repeat: false, order: [0, 2, 1, 3] });
+  state = command(state, phone, 'move-upcoming', { from: 3, to: 2 });
+  assert.deepEqual(state.order, [0, 3, 2, 1]);
+  state = command(state, desktop, 'modes', { shuffle: false, repeat: false, order: [0, 1, 2, 3] });
+  assert.equal(state.order, null);
+});

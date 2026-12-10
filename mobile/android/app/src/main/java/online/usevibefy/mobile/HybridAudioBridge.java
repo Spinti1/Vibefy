@@ -18,7 +18,7 @@ final class HybridAudioBridge {
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ListenableFuture<MediaController> future;
  private final ArrayDeque<JSONObject> pending=new ArrayDeque<>();
- private MediaController player;private boolean foreground,closed;private long generation;
+ private MediaController player;private boolean foreground,closed,updatingQueue;private long generation;
  private final Runnable clock=()->{if(foreground&&!closed){emit();scheduleClock();}};
  private void scheduleClock(){
   handler.removeCallbacks(clock);
@@ -26,7 +26,7 @@ final class HybridAudioBridge {
  }
  HybridAudioBridge(Activity app,Consumer<JSONObject> publish){this.app=app;this.publish=publish;
   future=new MediaController.Builder(app,new SessionToken(app,new ComponentName(app,HybridPlaybackService.class))).buildAsync();
-  future.addListener(()->{try{if(closed)return;player=future.get();player.addListener(new Player.Listener(){@Override public void onEvents(Player p,Player.Events events){if(foreground)emit();scheduleClock();}});while(!pending.isEmpty())command(pending.removeFirst());emit();scheduleClock();}catch(Exception error){failure();}},app::runOnUiThread);
+  future.addListener(()->{try{if(closed)return;player=future.get();player.addListener(new Player.Listener(){@Override public void onEvents(Player p,Player.Events events){if(!updatingQueue){emit();scheduleClock();}}});while(!pending.isEmpty())command(pending.removeFirst());emit();scheduleClock();}catch(Exception error){failure();}},app::runOnUiThread);
  }
  boolean handle(JSONObject packet){if(!"nativeMedia".equals(packet.optString("action")))return false;app.runOnUiThread(()->command(packet));return true;}
  private void command(JSONObject packet){
@@ -43,31 +43,55 @@ final class HybridAudioBridge {
     int index=packet.optInt("index");if(index<0||index>=items.size())throw new IllegalArgumentException();
     long position=Math.max(0,Math.min(86400000,packet.optLong("position")));
     boolean paused=packet.optBoolean("paused");
-    if(packet.optBoolean("preservePlayback")){
-     MediaItem current=player.getCurrentMediaItem();
-     if(current==null||!current.mediaId.equals(items.get(index).mediaId)){emit();return;}
-     position=player.getCurrentPosition();
-     paused=!player.getPlayWhenReady();
+    boolean preserve=packet.optBoolean("preservePlayback");
+    MediaItem current=player.getCurrentMediaItem();
+    int currentIndex=player.getCurrentMediaItemIndex();
+    if(preserve&&(current==null||!current.mediaId.equals(items.get(index).mediaId)
+        ||packet.optInt("expectedNativeIndex",currentIndex)!=currentIndex)){
+     emit(packet.optLong("generation"));return;
     }
     generation=packet.optLong("generation");
     app.getSharedPreferences("native-audio-preferences",0).edit().putBoolean("auto-next",packet.optBoolean("autoNext",true)).apply();
-    player.setShuffleModeEnabled(packet.optBoolean("shuffle"));player.setRepeatMode(packet.optBoolean("repeat")?Player.REPEAT_MODE_ALL:Player.REPEAT_MODE_OFF);
-    player.setMediaItems(items,index,position);player.prepare();player.setPlayWhenReady(!paused);break;
+    updatingQueue=true;
+    try {
+     player.setShuffleModeEnabled(packet.optBoolean("shuffle"));
+     player.setRepeatMode(packet.optBoolean("repeat")?Player.REPEAT_MODE_ALL:Player.REPEAT_MODE_OFF);
+     if(preserve){
+      // Keep Media3's current item in the timeline while editing either side of it.
+      replaceQueueRange(currentIndex+1,player.getMediaItemCount(),items.subList(index+1,items.size()));
+      replaceQueueRange(0,currentIndex,items.subList(0,index));
+     } else {
+      player.setMediaItems(items,index,position);
+      player.prepare();
+      player.setPlayWhenReady(!paused);
+     }
+    } finally {updatingQueue=false;}
+    scheduleClock();
+    break;
    }
-   case "play":if(player.getPlaybackState()==Player.STATE_IDLE&&player.getCurrentMediaItem()!=null)player.prepare();player.play();break;
+   case "play":player.play();break;
    case "pause":player.pause();break;
    case "seek":player.seekTo(Math.max(0,Math.min(86400000,packet.optLong("position"))));break;
    case "volume":player.setVolume((float)Math.max(0,Math.min(1,packet.optDouble("value",.8))));break;
    case "modes":player.setShuffleModeEnabled(packet.optBoolean("shuffle"));player.setRepeatMode(packet.optBoolean("repeat")?Player.REPEAT_MODE_ALL:Player.REPEAT_MODE_OFF);break;
    case "next":player.seekToNextMediaItem();break;
    case "previous":player.seekToPrevious();break;
-   case "clear":player.stop();player.clearMediaItems();break;
+   case "clear":player.clearMediaItems();player.stop();break;
    case "state":break;
    default:return;
   }emit();}catch(Exception error){failure();}
  }
+ private void replaceQueueRange(int from,int to,List<MediaItem> replacement){
+  if(to-from==replacement.size()){
+   int i=0;
+   while(i<replacement.size()&&player.getMediaItemAt(from+i).equals(replacement.get(i)))i++;
+   if(i==replacement.size())return;
+  }
+  player.replaceMediaItems(from,to,replacement);
+ }
  private void failure(){try{publish.accept(new JSONObject().put("generation",generation).put("error","The native audio player could not load this recording."));}catch(JSONException ignored){}}
- private void emit(){if(closed||player==null)return;try{MediaItem item=player.getCurrentMediaItem();JSONObject s=new JSONObject().put("generation",generation).put("id",item==null?"":item.mediaId).put("index",player.getCurrentMediaItemIndex()).put("position",Math.max(0,player.getCurrentPosition())/1000.0).put("duration",Math.max(0,player.getDuration())/1000.0).put("paused",!player.getPlayWhenReady()).put("playing",player.isPlaying()).put("ready",player.getPlaybackState()==Player.STATE_READY).put("ended",player.getPlaybackState()==Player.STATE_ENDED).put("error",player.getPlayerError()==null?JSONObject.NULL:"This recording could not be played.");if(item!=null)s.put("title",String.valueOf(item.mediaMetadata.title)).put("artist",String.valueOf(item.mediaMetadata.artist)).put("image",item.mediaMetadata.artworkUri==null?"":item.mediaMetadata.artworkUri.toString());publish.accept(s);}catch(JSONException ignored){}}
+ private void emit(){emit(0);}
+ private void emit(long rejected){if(closed||player==null)return;try{MediaItem item=player.getCurrentMediaItem();JSONObject s=new JSONObject().put("generation",generation).put("id",item==null?"":item.mediaId).put("index",player.getCurrentMediaItemIndex()).put("position",Math.max(0,player.getCurrentPosition())/1000.0).put("duration",Math.max(0,player.getDuration())/1000.0).put("paused",!player.getPlayWhenReady()).put("playing",player.isPlaying()).put("ready",player.getPlaybackState()==Player.STATE_READY).put("ended",player.getPlaybackState()==Player.STATE_ENDED).put("error",player.getPlayerError()==null?JSONObject.NULL:"This recording could not be played.");if(rejected>0)s.put("queueRejected",rejected);if(item!=null)s.put("title",String.valueOf(item.mediaMetadata.title)).put("artist",String.valueOf(item.mediaMetadata.artist)).put("image",item.mediaMetadata.artworkUri==null?"":item.mediaMetadata.artworkUri.toString());publish.accept(s);}catch(JSONException ignored){}}
  void foreground(boolean value){foreground=value;if(value)emit();scheduleClock();}
  void close(){closed=true;handler.removeCallbacks(clock);pending.clear();MediaController.releaseFuture(future);}
 }

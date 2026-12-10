@@ -40,6 +40,7 @@ function moveUpcoming(from,to){
  const order=playOrder();
  const first=order.indexOf(index)+1;
  if(!Number.isInteger(from)||!Number.isInteger(to)||from<first||from>=order.length||to<first||to>=order.length||from===to||globalThis.window?.vibefyJam?.active)return;
+ if(globalThis.window?.vibefyDeviceSync?.command('move-upcoming',{from:order[from],to:order[to]}))return;
  order.splice(to,0,order.splice(from,1)[0]);
  queueOrder=order;
  refreshEmbeddedQueue();
@@ -550,7 +551,7 @@ function registerMediaSessionActions(){
   const handlers = {
     play: () => { if (media.paused) playPause(); },
     pause: () => {
-      if (!current()) return;
+      if (window.vibefyDeviceSync?.command('pause') || !current()) return;
       if (window.vibefyJam?.following) {
         if (!media.paused) playPause();
       } else {
@@ -558,6 +559,7 @@ function registerMediaSessionActions(){
         updatePlay();
       }
     },
+    stop: () => handlers.pause(),
     previoustrack: () => advance(-1, true),
     nexttrack: () => advance(1, true),
     seekbackward: (details = {}) => seekRelative(-1, details),

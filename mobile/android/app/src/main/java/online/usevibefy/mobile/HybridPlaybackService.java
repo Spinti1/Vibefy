@@ -67,13 +67,22 @@ public final class HybridPlaybackService extends MediaSessionService {
   player.addListener(new androidx.media3.common.Player.Listener(){@Override public void onEvents(androidx.media3.common.Player p,androidx.media3.common.Player.Events events){boolean pause=!getSharedPreferences("native-audio-preferences",0).getBoolean("auto-next",true);if(player.getPauseAtEndOfMediaItems()!=pause)player.setPauseAtEndOfMediaItems(pause);}});
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  var sessionPlayer = new androidx.media3.common.ForwardingPlayer(player) {
+  session=new MediaSession.Builder(this,new SessionPlayer(player)).setSessionActivity(open).build();
+ }
+ static final class SessionPlayer extends androidx.media3.common.ForwardingPlayer {
+   SessionPlayer(androidx.media3.common.Player player) { super(player); }
+   @Override public void stop() {
+    // A lock-screen Stop should leave the current item and position resumable.
+    if (getCurrentMediaItem() == null) super.stop(); else super.pause();
+   }
    @Override public void play() {
-    if (getPlaybackState() == androidx.media3.common.Player.STATE_IDLE && getCurrentMediaItem() != null) prepare();
+    if (getCurrentMediaItem() == null) return;
+    if (getPlaybackState() == androidx.media3.common.Player.STATE_IDLE) prepare();
+    if (getPlaybackState() == androidx.media3.common.Player.STATE_ENDED) {
+     seekToDefaultPosition(getCurrentMediaItemIndex());
+    }
     super.play();
    }
-  };
-  session=new MediaSession.Builder(this,sessionPlayer).setSessionActivity(open).build();
  }
  @Override public MediaSession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}

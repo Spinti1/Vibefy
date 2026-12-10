@@ -6714,6 +6714,9 @@ impl App {
     /// How many leading rows of Next up are songs the user queued here,
     /// so the view can give them their own section.
     pub fn queued_rows_len(&self) -> usize {
+        if self.device_sync.as_ref().and_then(|session| session.snapshot()).is_some() {
+            return 0;
+        }
         // Before resume, use the saved manual queue to split restored rows.
         let manual = if self.manual_queue.is_empty() && self.resume_only() {
             &self.resume_queue
@@ -6732,10 +6735,15 @@ impl App {
     /// and re-add its songs in the new order, which only reaches the
     /// engine actually playing them.
     pub fn queue_locally_reorderable(&self) -> bool {
-        self.local.is_active() && matches!(self.target(), Target::Local)
+        self.device_sync.as_ref().and_then(|session| session.snapshot()).is_some()
+            || self.local.is_active() && matches!(self.target(), Target::Local)
     }
 
     pub(crate) fn can_move_context_queue_row(&self, from: usize, to: usize) -> bool {
+        if let Some(snapshot) = self.device_sync.as_ref().and_then(|session| session.snapshot()) {
+            return snapshot.state.upcoming_index(from).is_some()
+                && snapshot.state.upcoming_index(to).is_some();
+        }
         let first = self.queued_rows_len();
         let len = self.local.shuffle_upcoming.as_ref().map_or_else(
             || self.local.queue_tracks.len().saturating_sub(
@@ -19647,7 +19655,7 @@ mod tests {
         app.attach(&ctx);
         ctx.enable_accesskit();
         let mut draw = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -19657,8 +19665,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| crate::ui::queue::page(&mut app, ui),
-            )
-            .platform_output
+            );
+            output.textures_delta.clear();
+            output.platform_output
             .accesskit_update
             .unwrap()
         };

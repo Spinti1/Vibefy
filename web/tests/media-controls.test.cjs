@@ -187,3 +187,24 @@ test('Android browser delegates a bounded queue window including both neighbors 
  assert.equal(order.ids.length,33);
  assert.equal(order.previousOutside,true);assert.equal(order.nextOutside,true);
 });
+
+
+test('lock-screen Stop pauses the current recording so Play resumes it', () => {
+    const handlers = new Map();
+    const media = {paused: false, currentTime: 45, pause(){this.paused=true;}};
+    const track = {id: 'current'};
+    const context = {
+        navigator: {mediaSession: {setActionHandler: (name, fn) => handlers.set(name, fn)}},
+        media, window: {}, current: () => track,
+        playPause(){media.paused=false;}, updatePlay(){}
+    };
+    const start = playerSource.indexOf('function registerMediaSessionActions()');
+    const end = playerSource.indexOf('const lyricRequests', start);
+    vm.runInNewContext(playerSource.slice(start, end), context);
+    handlers.get('stop')();
+    assert.equal(media.paused, true);
+    assert.equal(media.currentTime, 45);
+    handlers.get('play')();
+    assert.equal(media.paused, false);
+    assert.equal(media.currentTime, 45);
+});

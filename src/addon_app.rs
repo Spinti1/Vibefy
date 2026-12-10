@@ -109,6 +109,14 @@ impl App {
                 if tracks.is_empty() { self.toast("No supported tracks can be added to this queue."); return true; }
                 json!({"action":"add-many","tracks":tracks})
             }
+            Action::MoveContextQueueRow { from, to, uri } => {
+                let Some(from_index) = state.upcoming_index(*from) else { return true; };
+                let Some(to_index) = state.upcoming_index(*to) else { return true; };
+                if !state.queue.get(from_index).and_then(|track| track.playback()).is_some_and(|track| track.uri == *uri) {
+                    return true;
+                }
+                json!({"action":"move-upcoming","from":from_index,"to":to_index})
+            }
             Action::ClearQueue => json!({"action":"clear-upcoming"}),
             Action::RemoveFromQueue { rows } => json!({"action":"remove-many","indices":rows.iter().filter_map(|(index, uri)| {
                 let id = crate::device_sync::track(&self.find_track_metadata(uri).unwrap_or_else(||self.placeholder_track(uri)))?;
