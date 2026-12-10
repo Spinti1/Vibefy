@@ -4881,6 +4881,7 @@ mod tests {
             .unwrap()
             .rect();
         assert!(screen.contains_rect(popup), "the popup must fit: {popup:?}");
+        let expanded_height = popup.height();
         let cursor = popup.center();
         draw(
             &mut app,
@@ -4919,7 +4920,7 @@ mod tests {
             .unwrap()
             .rect();
         assert!(
-            popup.height() < 160.0,
+            screen.contains_rect(popup) && popup.height() < expanded_height,
             "a list with only this computer should shrink to fit: {popup:?}"
         );
         app.backend.shutdown();

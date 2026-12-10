@@ -423,63 +423,62 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                     });
                 });
                 ui.add_space(4.0);
-                let local_id = app.local_device_id.clone();
-                let mut devices: Vec<Device> = app.devices.clone();
-                let active_id = match app.target() {
-                    crate::app::Target::Local => local_id.clone(),
-                    crate::app::Target::Remote(id) => id,
-                };
-                // Spotify leaves a Sonos out of its list; it is offered from
-                // the network instead and driven over Connect.
-                for receiver in &app.receivers {
-                    let listed = devices
-                        .iter()
-                        .any(|device| device.id.is_some() && device.id == receiver.device_id);
-                    if !listed
-                        && let Some(row) =
-                            crate::sonos::device_row(receiver, receiver.device_id == active_id)
-                    {
-                        devices.push(row);
-                    }
-                }
-                name_devices(&mut devices, &app.receivers);
-                let mut seen = std::collections::HashSet::new();
-                devices
-                    .retain(|device| device.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+                let max_height = (position.y - ctx.content_rect().top() - 54.0).clamp(52.0, 525.0);
+                crate::autoscroll::show(
+                    ui,
+                    egui::ScrollArea::vertical()
+                        .id_salt("connect-device-list")
+                        .min_scrolled_height(max_height)
+                        .max_height(max_height),
+                    egui::Vec2b::new(false, true),
+                    |ui| {
+                        let local_id = app.local_device_id.clone();
+                        let mut devices: Vec<Device> = app.devices.clone();
+                        let active_id = match app.target() {
+                            crate::app::Target::Local => local_id.clone(),
+                            crate::app::Target::Remote(id) => id,
+                        };
+                        // Spotify leaves a Sonos out of its list; it is offered from
+                        // the network instead and driven over Connect.
+                        for receiver in &app.receivers {
+                            let listed = devices
+                                .iter()
+                                .any(|device| device.id.is_some() && device.id == receiver.device_id);
+                            if !listed
+                                && let Some(row) =
+                                    crate::sonos::device_row(receiver, receiver.device_id == active_id)
+                            {
+                                devices.push(row);
+                            }
+                        }
+                        name_devices(&mut devices, &app.receivers);
+                        let mut seen = std::collections::HashSet::new();
+                        devices
+                            .retain(|device| device.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
 
-                // Receivers on the network that Spotify has not listed yet.
-                // They are real speakers the user can see in the official
-                // client, so offering them here is the whole point.
-                let waiting: Vec<crate::zeroconf::Receiver> = app
-                    .receivers
-                    .iter()
-                    .filter(|receiver| !receiver_is_listed(receiver, &devices))
-                    .cloned()
-                    .collect();
+                        // Receivers on the network that Spotify has not listed yet.
+                        // They are real speakers the user can see in the official
+                        // client, so offering them here is the whole point.
+                        let waiting: Vec<crate::zeroconf::Receiver> = app
+                            .receivers
+                            .iter()
+                            .filter(|receiver| !receiver_is_listed(receiver, &devices))
+                            .cloned()
+                            .collect();
 
-                let mut rows: Vec<_> = devices
-                    .into_iter()
-                    .map(OutputRow::Device)
-                    .chain(waiting.into_iter().map(OutputRow::Receiver))
-                    .collect();
-                rank_outputs(
-                    &mut rows,
-                    &app.device_history,
-                    app.user_id(),
-                    active_id.as_deref(),
-                );
+                        let mut rows: Vec<_> = devices
+                            .into_iter()
+                            .map(OutputRow::Device)
+                            .chain(waiting.into_iter().map(OutputRow::Receiver))
+                            .collect();
+                        rank_outputs(
+                            &mut rows,
+                            &app.device_history,
+                            app.user_id(),
+                            active_id.as_deref(),
+                        );
 
-                if !rows.is_empty() {
-                    let max_height =
-                        (position.y - ctx.content_rect().top() - 62.0).clamp(52.0, 416.0);
-                    crate::autoscroll::show(
-                        ui,
-                        egui::ScrollArea::vertical()
-                            .id_salt("connect-device-list")
-                            .min_scrolled_height(max_height)
-                            .max_height(max_height),
-                        egui::Vec2b::new(false, true),
-                        |ui| {
+                        if !rows.is_empty() {
                             if !app.local_ready {
                                 enable_playback_row(app, ui);
                             }
@@ -561,83 +560,83 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                     }
                                 });
                             }
-                        },
-                    );
-                }
-                if app.local_ready {
-                    output_picker(app, ui, !rows.is_empty());
-                }
-                ui.separator();
-                ui.strong("My devices");
-                if ui.button(if app.device_sync.is_some() { "Disconnect device sync" } else { "Connect my devices" }).clicked() {
-                    app.toggle_device_sync();
-                }
-                if let Some(session) = &app.device_sync {
-                    ui.small(session.status());
-                    if let Some(snapshot) = session.snapshot() {
-                        for device in snapshot.devices {
-                            let selected = snapshot.state.output.as_deref() == Some(&device.id);
-                            let label = if device.id == session.id { "This device" } else { &device.name };
-                            if ui.add_enabled(!selected, egui::Button::new(label)).clicked() {
-                                session.send(serde_json::json!({"action":"transfer","device":device.id}));
+                        }
+                        if app.local_ready {
+                            output_picker(app, ui, !rows.is_empty());
+                        }
+                        ui.separator();
+                        ui.strong("My devices");
+                        if ui.button(if app.device_sync.is_some() { "Disconnect device sync" } else { "Connect my devices" }).clicked() {
+                            app.toggle_device_sync();
+                        }
+                        if let Some(session) = &app.device_sync {
+                            ui.small(session.status());
+                            if let Some(snapshot) = session.snapshot() {
+                                for device in snapshot.devices {
+                                    let selected = snapshot.state.output.as_deref() == Some(&device.id);
+                                    let label = if device.id == session.id { "This device" } else { &device.name };
+                                    if ui.add_enabled(!selected, egui::Button::new(label)).clicked() {
+                                        session.send(serde_json::json!({"action":"transfer","device":device.id}));
+                                    }
+                                }
+                                if ui.button("Share current queue").clicked() {
+                                    app.share_current_device_queue();
+                                }
                             }
                         }
-                        if ui.button("Share current queue").clicked() {
-                            app.share_current_device_queue();
+                        ui.separator();
+                        ui.strong("Nearby on Wi-Fi");
+                        crate::nearby::discover();
+                        let nearby = crate::nearby::snapshot();
+                        if nearby.searching || nearby.pairing {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                         }
-                    }
-                }
-                ui.separator();
-                ui.strong("Nearby on Wi-Fi");
-                crate::nearby::discover();
-                let nearby = crate::nearby::snapshot();
-                if nearby.searching || nearby.pairing {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                }
-                if nearby.searching { ui.small("Looking for phones…"); }
-                if nearby.devices.is_empty() && !nearby.searching {
-                    ui.small("Open Vibefy 0.2.9 or newer on your phone, on the same Wi-Fi. Allow local network access if asked.");
-                }
-                for device in &nearby.devices {
-                    if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Invite to Jam · {}",device.name))).clicked() {
-                        app.actions.push(Action::Addon(crate::addons::Command::PairNearby(device.clone())));
-                    }
-                }
-                if !nearby.message.is_empty(){ui.small(&nearby.message);}
-                ui.separator();
-                ui.strong("Connected Vibefy devices");
-                if let Some(session) = &app.addons.jam {
-                    let state = session.shared.lock().unwrap();
-                    if state.connected {
-                        for name in &state.participants {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(palette.accent, "●");
-                                ui.label(name);
-                            });
+                        if nearby.searching { ui.small("Looking for phones…"); }
+                        if nearby.devices.is_empty() && !nearby.searching {
+                            ui.small("Open Vibefy 0.2.9 or newer on your phone, on the same Wi-Fi. Allow local network access if asked.");
                         }
-                        if state.participants.is_empty() {
-                            ui.small("Waiting for your phone to join.");
+                        for device in &nearby.devices {
+                            if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Invite to Jam · {}",device.name))).clicked() {
+                                app.actions.push(Action::Addon(crate::addons::Command::PairNearby(device.clone())));
+                            }
+                        }
+                        if !nearby.message.is_empty(){ui.small(&nearby.message);}
+                        ui.separator();
+                        ui.strong("Connected Vibefy devices");
+                        if let Some(session) = &app.addons.jam {
+                            let state = session.shared.lock().unwrap();
+                            if state.connected {
+                                for name in &state.participants {
+                                    ui.horizontal(|ui| {
+                                        ui.colored_label(palette.accent, "●");
+                                        ui.label(name);
+                                    });
+                                }
+                                if state.participants.is_empty() {
+                                    ui.small("Waiting for your phone to join.");
+                                } else {
+                                    ui.small("Shared playback, queue and seeking through Jam.");
+                                }
+                            } else {
+                                ui.small(&state.status);
+                            }
                         } else {
-                            ui.small("Shared playback, queue and seeking through Jam.");
+                            ui.small("Connect your phone using a private Jam invitation.");
                         }
-                    } else {
-                        ui.small(&state.status);
-                    }
-                } else {
-                    ui.small("Connect your phone using a private Jam invitation.");
-                }
-                if theme::soft_button(
-                    ui,
-                    &palette,
-                    None,
-                    "Connect a phone / manage devices",
-                    false,
-                )
-                .clicked()
-                {
-                    app.show_devices = false;
-                    app.show_listen_together = true;
-                }
+                        if theme::soft_button(
+                            ui,
+                            &palette,
+                            None,
+                            "Connect a phone / manage devices",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            app.show_devices = false;
+                            app.show_listen_together = true;
+                        }
+                    },
+                );
             });
         });
     let popup_rect = area.response.rect;

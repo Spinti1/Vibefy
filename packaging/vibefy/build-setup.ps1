@@ -5,6 +5,19 @@ if(!$Version){$Version=([regex]::Match((Get-Content "$source/Cargo.toml" -Raw),'
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
 $distribution=Join-Path $source '.cache/distribution'
 $binary=Join-Path $source 'target/release/spotifast.exe'
+# Rust panic locations can embed machine-specific Cargo and checkout paths.
+$binaryBytes=[IO.File]::ReadAllBytes($binary)
+$binaryText=[Text.Encoding]::GetEncoding(28591).GetString($binaryBytes)
+$localPrefixes=@($source,$env:USERPROFILE,[Environment]::GetFolderPath('UserProfile')) | Where-Object { $_ } | Select-Object -Unique
+foreach($prefix in $localPrefixes){
+    foreach($path in @($prefix,$prefix.Replace('\','/'))){
+        $widePath=[Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes($path))
+        if($binaryText.IndexOf($path,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+           $binaryText.IndexOf($widePath,[StringComparison]::OrdinalIgnoreCase) -ge 0){
+            throw 'The Windows executable contains local build paths. Rebuild it with Rust path remapping before packaging.'
+        }
+    }
+}
 $versionInfo=[Diagnostics.ProcessStartInfo]::new($binary, '--version')
 $versionInfo.UseShellExecute=$false
 $versionInfo.CreateNoWindow=$true
