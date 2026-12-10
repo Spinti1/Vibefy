@@ -35,16 +35,13 @@ fn metadata_arrival_restarts_only_the_current_waiting_track_and_keeps_queue_orde
         position_ms: 1234,
         ..Default::default()
     };
-    let mut queue = QueueState {
-        tracks: vec![
-            placeholder(uri),
-            placeholder("spotify:track:next"),
-            placeholder(uri),
-        ],
-        current_index: 0,
-        manual_queue_count: 1,
-        ..Default::default()
-    };
+    let mut queue = QueueState::default();
+    queue.tracks = vec![
+        placeholder(uri),
+        placeholder("spotify:track:next"),
+        placeholder(uri),
+    ];
+    queue.manual_queue_count = 1;
     state.queue_tracks = queue.tracks.clone();
     let metadata = known(uri);
     assert_eq!(

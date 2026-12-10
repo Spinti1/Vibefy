@@ -86,6 +86,13 @@ fn home_provider_shelves_are_ordered_without_linked_section() {
                 image: None,
             },
         ];
+        app.addons.collections.push(spotifast::addons::Collection {
+            title: "YouTube example".into(),
+            source: "https://www.youtube.com/playlist?list=PLnative123456".into(),
+            tracks: vec![],
+            image: None,
+            owner: Some("YouTube Music".into()),
+        });
         app.music_accounts[1].playlists = vec![spotifast::music_accounts::LibraryPlaylist {
             id: "33333333-3333-3333-3333-333333333333".into(),
             title: "Juice example".into(),
@@ -122,7 +129,7 @@ fn home_provider_shelves_are_ordered_without_linked_section() {
                 .count(),
             1
         );
-        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Linked")));
+        assert!(!tree.nodes.iter().any(|(_, n)| matches!(n.label(), Some("Linked" | "YouTube copy"))));
         for label in ["Spotify example", "YouTube example", "Juice example"] {
             button(&tree, label);
         }

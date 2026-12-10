@@ -7921,7 +7921,7 @@ mod authorization_tests {
             })
             .unwrap();
         commands
-            .send(Command::ConfigurePersonalWebApp(None))
+            .send(Command::NetworkStatus(false))
             .unwrap();
         commands.send(Command::Shutdown).unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
@@ -7933,7 +7933,7 @@ mod authorization_tests {
                 break false;
             }
             match events.recv_timeout(remaining) {
-                Ok(Event::WebApp { client_id: None }) => break true,
+                Ok(Event::NetworkStatus(false)) => break true,
                 Ok(_) => continue,
                 Err(_) => break false,
             }
@@ -8113,7 +8113,7 @@ mod authorization_tests {
                 .unwrap();
         }
         commands
-            .send(Command::ConfigurePersonalWebApp(None))
+            .send(Command::NetworkStatus(false))
             .unwrap();
         commands.send(Command::Shutdown).unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
@@ -8127,7 +8127,7 @@ mod authorization_tests {
             }
             match events.recv_timeout(remaining) {
                 Ok(Event::PlaylistCacheStored { success: false, .. }) => rejected += 1,
-                Ok(Event::WebApp { client_id: None }) => break true,
+                Ok(Event::NetworkStatus(false)) => break true,
                 Ok(_) => {}
                 Err(_) => break false,
             }

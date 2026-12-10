@@ -34,8 +34,13 @@ test('network loss never grants a second output before the original device confi
       JSON.stringify({ action, revision: room.session.revision, ...fields })) };
   }
   const desktop = await connect('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
-  const phone = await connect('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
   await desktop.command('start', { queue: [{ id: 'abcdefghijk', duration: 180 }], index: 0 });
+  const phone = await connect('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+  assert.equal(phone.inbox.at(-1).state.output, desktop.id);
+  assert.equal(phone.inbox.at(-1).state.queue[0].id, 'abcdefghijk');
+  await phone.command('start', { queue: [{ id: 'bcdefghijkl', duration: 180 }], index: 0 });
+  assert.equal(desktop.inbox.at(-1).state.queue[0].id, 'bcdefghijkl');
+  assert.equal(room.session.output, desktop.id);
   await phone.command('transfer', { device: phone.id });
   assert.equal(room.session.output, desktop.id);
   await desktop.command('release-output', { position: 45 });

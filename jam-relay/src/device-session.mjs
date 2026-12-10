@@ -40,12 +40,19 @@ export function applyCommand(state, message, sender, devices, now) {
       const position = Number.isFinite(message.position) && message.position >= 0
         ? Math.min(queue[message.index].duration || MAX_POSITION, message.position) : 0;
       const playing = message.playing !== false;
-      if (queue[message.index].id.startsWith('local:') && !devices.get(sender).localTracks?.has(queue[message.index].id)) return null;
-      if (state.output && state.output !== sender) {
-        next.handoff = { device: sender, playing, queue, index: message.index, position };
-        break;
+      const output = state.output ?? sender;
+      const selected = queue[message.index];
+      if (selected.id.startsWith('local:') && !devices.get(output).localTracks?.has(selected.id)) return null;
+      const shuffle = typeof message.shuffle === 'boolean' ? message.shuffle : state.shuffle;
+      const order = shuffle ? queue.map((_, index) => index).filter(index => index !== message.index) : null;
+      if (order) {
+        for (let i = order.length - 1; i > 0; i--) {
+          const swap = Math.floor(Math.random() * (i + 1));
+          [order[i], order[swap]] = [order[swap], order[i]];
+        }
+        order.unshift(message.index);
       }
-      Object.assign(next, { queue, index: message.index, position, playing, output: sender, order: null, shuffle: false });
+      Object.assign(next, { queue, index: message.index, position, playing, output, order, shuffle });
       break;
     }
     case 'transfer':

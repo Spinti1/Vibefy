@@ -1090,16 +1090,10 @@ mod tests {
             1
         );
         let tiles = super::quick_access_tiles(&app);
-        assert_eq!(
-            tiles.iter().filter(|t| super::tile_group(t) == 1).count(),
-            2
-        );
-        assert!(
-            tiles
-                .iter()
-                .filter(|t| super::tile_group(t) == 1)
-                .all(|t| matches!(t.page, Page::LocalCollection(_)))
-        );
+        let spotify_tiles: Vec<_> = tiles.iter().filter(|t| super::tile_group(t) == 1).collect();
+        assert_eq!(spotify_tiles.len(), 1);
+        assert!(matches!(spotify_tiles[0].page, Page::LocalCollection(_)));
+        assert!(tiles.iter().all(|tile| tile.name != "Liked Songs"));
     }
     use super::*;
     use crate::api::models::ResumePoint;

@@ -96,9 +96,11 @@ fn missing_cache_is_empty_and_does_not_create_folders() {
 }
 #[test]
 fn vibefy_version_does_not_enable_the_spotifast_update_feed() {
-    assert!(!spotifast::updates::source_allowed(
-        &spotifast::updates::Source::github()
-    ));
+    use spotifast::updates::{CONFIG, Source, source_allowed};
+    assert_eq!(CONFIG.repository, "Spinti1/Vibefy");
+    assert_eq!(CONFIG.slug, "vibefy");
+    assert!(source_allowed(&Source::github()));
+    assert!(!source_allowed(&Source::local("http://127.0.0.1:9999").unwrap()));
 }
 #[test]
 fn only_catalogue_evidence_with_matching_duration_uses_fast_playback() {

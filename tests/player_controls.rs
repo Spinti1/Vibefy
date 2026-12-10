@@ -108,11 +108,10 @@ fn track_peek_uses_reserved_shuffle_and_manual_queue_priority() {
     let uri = reserved.uri.clone();
     assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, uri);
     assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, uri);
-    app.manual_queue.push(app.local.queue_tracks[2].uri.clone());
-    assert_eq!(
-        track_peek::neighbour(&app, true).unwrap().title,
-        "Catherine"
-    );
+    let inserted = song("ddddddddddd", "Manual request");
+    app.local.queue_tracks.insert(app.local.queue_index + 1, inserted.clone());
+    app.local.manual_queue_count = 1;
+    assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, inserted.uri);
 }
 #[test]
 fn old_proxy_settings_are_discarded_without_losing_other_preferences() {
@@ -170,7 +169,7 @@ fn volume_track_has_full_width_with_or_without_track_peek() {
             if light {
                 ctx.set_visuals(egui::Visuals::light());
             }
-            let _ = ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -180,6 +179,7 @@ fn volume_track_has_full_width_with_or_without_track_peek() {
                 },
                 |ui| spotifast::ui::player_bar::show(&mut app, ui),
             );
+            frame.textures_delta.clear();
             let slider = ctx
                 .read_response(egui::Id::new("volume-slider"))
                 .unwrap()
@@ -201,7 +201,7 @@ fn distinct_lyrics_and_visualizer_controls_are_present() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     theme::install(&ctx);
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -211,6 +211,7 @@ fn distinct_lyrics_and_visualizer_controls_are_present() {
         },
         |ui| spotifast::ui::player_bar::show(&mut app, ui),
     );
+    output.textures_delta.clear();
     let tree = output.platform_output.accesskit_update.unwrap();
     for name in ["Lyrics", "Visualizers", "Fullscreen"] {
         assert!(
@@ -233,7 +234,7 @@ fn mod_settings_open_separately_and_juicevault_has_no_browser_login() {
         app.addons.settings_open = expanded.then_some(addons::Id::JuiceVault);
         let mut labels = Vec::new();
         for _ in 0..3 {
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -243,6 +244,7 @@ fn mod_settings_open_separately_and_juicevault_has_no_browser_login() {
                 },
                 |ui| app.frame_ui(ui),
             );
+            out.textures_delta.clear();
             labels = out
                 .platform_output
                 .accesskit_update
@@ -266,7 +268,7 @@ fn reload_later_keeps_playback_and_reload_now_requests_a_normal_quit() {
     app.actions
         .push(model::Action::Addon(addons::Command::ReloadLater));
     let frame = |app: &mut App| {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+        ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui)).textures_delta.clear();
     };
     frame(&mut app);
     assert!(app.addons.reload_notice.is_none());

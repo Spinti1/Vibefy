@@ -718,11 +718,12 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
     // Clear empties the field and hands it focus in the same frame.
     // Neither should leave the page: only typing a query does.
     let cleared = app.search.query.is_empty() && !before.is_empty();
-    if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
-        app.actions.push(Action::Open(Page::Search));
-    }
     if cleared {
-        app.actions.push(Action::Search(String::new()));
+        app.actions.push(Action::PreviewSearch(String::new()));
+    } else if before != app.search.query && !app.search.query.trim().is_empty()
+        && !matches!(app.page(), Page::Search)
+    {
+        app.actions.push(Action::Open(Page::Search));
     }
     // The magnifying glass is a submit control, separate from the text edit.
     let submit_rect = egui::Rect::from_min_size(
@@ -751,7 +752,7 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
             data.get_temp::<f64>(timer)
         }
     });
-    if submitted {
+    if submitted && !app.search.query.trim().is_empty() {
         app.actions.push(Action::Search(app.search.query.clone()));
     } else if let Some(due) = due {
         if due <= now {

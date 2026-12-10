@@ -225,6 +225,7 @@ pub struct Settings {
     /// One-time local snapshot recovery after retiring cross-platform transfers.
     pub playlist_snapshot_recovery_v1: bool,
     pub phone_playlist_sharing: bool,
+    pub device_sync_id: Option<String>,
     pub legacy_recovery_hidden_v1: bool,
     pub playlist_backups: std::collections::BTreeMap<String, String>,
     pub spotify_playlists: std::collections::BTreeMap<String, crate::spotify_sync::Binding>,
@@ -456,6 +457,7 @@ impl Default for Settings {
             welcome_completed: false,
             playlist_snapshot_recovery_v1: true,
             phone_playlist_sharing: false,
+            device_sync_id: None,
             legacy_recovery_hidden_v1: false,
             playlist_backups: Default::default(),
             spotify_playlists: Default::default(),

@@ -94,18 +94,22 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
                 let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
-                if loaded
-                    && !app.lyrics_following
-                    && theme::pill_button(
-                        ui,
-                        &palette,
-                        &gettext(app.locale, "Back to current line"),
-                        false,
-                    )
-                    .clicked()
-                {
-                    app.lyrics_following = true;
-                    app.lyrics_line_shown = None;
+                if loaded && !app.lyrics_following {
+                    let label = gettext(app.locale, "Back to current line");
+                    let text_width = ui.painter()
+                        .layout_no_wrap(label.to_string(), theme::semibold(13.0), palette.text)
+                        .size().x;
+                    let response = if ui.available_width() >= text_width + 36.0 {
+                        theme::pill_button(ui, &palette, &label, false)
+                    } else {
+                        theme::icon_button(
+                            ui, Icon::ChevronUp, 18.0, palette.secondary, palette.text, &label,
+                        ).on_hover_text(label.as_ref())
+                    };
+                    if response.clicked() {
+                        app.lyrics_following = true;
+                        app.lyrics_line_shown = None;
+                    }
                 }
             });
         });

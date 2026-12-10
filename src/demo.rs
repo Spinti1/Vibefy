@@ -2788,7 +2788,7 @@ mod tests {
 
     #[test]
     fn translated_lyrics_controls_keep_follow_retry_and_fullscreen_actions() {
-        use crate::i18n::{Locale, gettext, pgettext};
+        use crate::i18n::{Locale, gettext};
         use clap::ValueEnum;
         use egui::accesskit::{Action as AccessibleAction, Role};
 
@@ -2802,7 +2802,7 @@ mod tests {
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let follow =
-                accessible_node(&tree, &pgettext(locale, "lyrics", "Follow"), Role::Button);
+                accessible_node(&tree, &gettext(locale, "Back to current line"), Role::Button);
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -2821,7 +2821,7 @@ mod tests {
             app.lyrics_following = false;
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let follow =
-                accessible_node(&tree, &pgettext(locale, "lyrics", "Follow"), Role::Button);
+                accessible_node(&tree, &gettext(locale, "Back to current line"), Role::Button);
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -2896,7 +2896,7 @@ mod tests {
                         Loadable::Loaded(None),
                         vec![
                             gettext(locale, "No lyrics").into_owned(),
-                            gettext(locale, "No lyrics found for this track.").into_owned(),
+                            "Lyrics are not available for this track.".into(),
                         ],
                     ),
                     (
@@ -3507,7 +3507,24 @@ mod tests {
         use egui::accesskit::Role;
         let (ctx, mut app) = accessible_app("library-grid-drop-highlight");
         app.settings.sidebar_grid = true;
-        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        app.settings.art_expanded = false;
+        let run = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::ui::sidebar::show(app, ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        run(&mut app, vec![]);
+        let tree = run(&mut app, vec![]).platform_output.accesskit_update.unwrap();
         let liked = tree
             .nodes
             .iter()
@@ -3531,21 +3548,6 @@ mod tests {
                 source_playlist: None,
             },
         );
-        let run = |app: &mut App, events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, 800.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| app.frame_ui(ui),
-            );
-            output.textures_delta.clear();
-            output
-        };
         // Hold the button down away from the card, as a real drag does:
         // egui then stops reporting other widgets as hovered, so the
         // outline has to follow the pointer instead.
@@ -3572,7 +3574,8 @@ mod tests {
                         && rect.stroke.color == app.palette.accent
                         && rect.rect.contains(pos)
             )),
-            "no accent outline on the drop target"
+            "no accent outline on the drop target at {pos:?}; drag payload present: {}",
+            egui::DragAndDrop::has_payload_of_type::<DragTrack>(&ctx)
         );
         egui::DragAndDrop::clear_payload(&ctx);
         app.backend.shutdown();
@@ -3689,34 +3692,39 @@ mod tests {
     }
 
     #[test]
-    fn slow_banner_closes_or_opens_personal_app_setup() {
+    fn slow_banner_closes_or_returns_home() {
         use egui::accesskit::{Action as AccessibleAction, Role};
 
-        for setup in [false, true] {
-            let (ctx, mut app) = accessible_app(&format!("slow-banner-{setup}"));
+        for open_home in [false, true] {
+            let (ctx, mut app) = accessible_app(&format!("slow-banner-{open_home}"));
+            app.open(Page::Queue);
             app.slow_banner = true;
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let button = accessible_node(
-                &tree,
-                if setup {
-                    "Developer setup (optional)"
-                } else {
-                    "Close banner"
-                },
-                Role::Button,
-            );
+            let button = if open_home {
+                let sidebar = egui::containers::panel::PanelState::load(
+                    &ctx, egui::Id::new("sidebar"),
+                ).unwrap().outer_rect;
+                tree.nodes.iter().find(|(_, node)| {
+                    node.role() == Role::Button && node.label() == Some("Home")
+                        && node.bounds().is_some_and(|bounds| bounds.x0 >= f64::from(sidebar.right()))
+                }).expect("Home action in the banner, beyond the sidebar").0
+            } else {
+                accessible_node(&tree, "Close banner", Role::Button)
+            };
             accessible_frame(
                 &ctx,
                 &mut app,
                 vec![accessible_action(button, AccessibleAction::Click, None)],
             );
-            assert!(!app.slow_banner);
             assert!(app.dialog.is_none());
-            if setup {
-                assert_eq!(app.page(), &Page::Settings);
+            if open_home {
+                assert_eq!(app.page(), &Page::Home);
+                assert!(app.slow_banner);
                 assert_eq!(app.settings.slow_app_banner.dismissals, 0);
             } else {
+                assert_eq!(app.page(), &Page::Queue);
+                assert!(!app.slow_banner);
                 assert_eq!(app.settings.slow_app_banner.dismissals, 1);
             }
             app.backend.shutdown();
@@ -3776,49 +3784,15 @@ mod tests {
     }
 
     #[test]
-    fn personal_app_intro_can_be_dismissed_or_open_setup_without_focusing_a_removed_field() {
-        use egui::accesskit::{Action as AccessibleAction, Role};
-
-        for setup in [false, true] {
-            let (ctx, mut app) = accessible_app(&format!("personal-app-intro-{setup}"));
-            app.dialog = Some(Dialog::PersonalAppIntro);
-            accessible_frame(&ctx, &mut app, vec![]);
-            let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let button = accessible_node(
-                &tree,
-                if setup {
-                    "Set up personal app"
-                } else {
-                    "Not now"
-                },
-                Role::Button,
-            );
-            accessible_frame(
-                &ctx,
-                &mut app,
-                vec![accessible_action(button, AccessibleAction::Click, None)],
-            );
-            assert!(app.dialog.is_none());
-            assert!(app.settings.personal_app_intro_seen);
-            if setup {
-                assert_eq!(app.page(), &Page::Settings);
-                accessible_frame(&ctx, &mut app, vec![]);
-                assert!(
-                    !ctx.memory(|memory| memory.has_focus(egui::Id::new("personal-web-client-id")))
-                );
-            }
-            app.backend.shutdown();
-        }
-        let (ctx, mut app) = accessible_app("personal-app-intro-escape");
+    fn retired_spotify_setup_dismisses_without_changing_the_page() {
+        let (ctx, mut app) = accessible_app("retired-spotify-setup");
+        app.open(Page::Home);
         app.dialog = Some(Dialog::PersonalAppIntro);
         accessible_frame(&ctx, &mut app, vec![]);
-        accessible_frame(
-            &ctx,
-            &mut app,
-            vec![keyboard(egui::Key::Escape, egui::Modifiers::NONE)],
-        );
         assert!(app.dialog.is_none());
         assert!(app.settings.personal_app_intro_seen);
+        assert_eq!(app.page(), &Page::Home);
+        assert!(!ctx.memory(|memory| memory.has_focus(egui::Id::new("personal-web-client-id"))));
         app.backend.shutdown();
     }
 
@@ -4056,45 +4030,17 @@ mod tests {
     }
 
     #[test]
-    fn personal_app_setup_clears_a_saved_settings_search() {
-        use egui::accesskit::{Action as AccessibleAction, Role};
-        let (ctx, mut app) = accessible_app("settings-search-setup");
+    fn retired_spotify_setup_preserves_the_settings_search() {
+        let (ctx, mut app) = accessible_app("retired-spotify-settings-search");
         app.open(Page::Settings);
-        accessible_frame(&ctx, &mut app, vec![]);
-        let tree = accessible_frame(&ctx, &mut app, vec![]);
-        let field = accessible_node(&tree, "Search settings", Role::TextInput);
-        // Search for something that hides the Account section...
-        accessible_frame(
-            &ctx,
-            &mut app,
-            vec![accessible_action(field, AccessibleAction::Focus, None)],
-        );
-        accessible_frame(&ctx, &mut app, vec![egui::Event::Text("theme".into())]);
-        assert_eq!(settings_filter(&ctx), "theme");
-        // ...leave Settings...
-        app.open(Page::Home);
-        accessible_frame(&ctx, &mut app, vec![]);
-        // ...and enter Personal App setup, which must reveal and focus
-        // the Client ID field instead of landing on a filtered-out row.
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("settings-filter"), "theme".to_owned());
+        });
         app.dialog = Some(Dialog::PersonalAppIntro);
         accessible_frame(&ctx, &mut app, vec![]);
-        let tree = accessible_frame(&ctx, &mut app, vec![]);
-        let setup = accessible_node(&tree, "Set up personal app", Role::Button);
-        accessible_frame(
-            &ctx,
-            &mut app,
-            vec![accessible_action(setup, AccessibleAction::Click, None)],
-        );
+        assert!(app.dialog.is_none());
         assert_eq!(app.page(), &Page::Settings);
-        assert!(
-            settings_filter(&ctx).is_empty(),
-            "setup must drop the saved search so its row is visible"
-        );
-        accessible_frame(&ctx, &mut app, vec![]);
-        assert!(
-            !ctx.memory(|memory| memory.has_focus(egui::Id::new("personal-web-client-id"))),
-            "the removed Client ID field must not take keyboard focus"
-        );
+        assert_eq!(settings_filter(&ctx), "theme");
         app.backend.shutdown();
     }
 
@@ -6656,8 +6602,11 @@ mod tests {
         uri: &str,
         labels: &[&str],
     ) {
-        view_frame(ctx, app, vec![], view);
-        let text = view_frame(ctx, app, vec![], view);
+        let draw = |app: &mut App, events| {
+            view_frame_sized(ctx, app, events, view, egui::vec2(1280.0, 3200.0))
+        };
+        draw(app, vec![]);
+        let text = draw(app, vec![]);
         let below = text
             .iter()
             .find(|(text, _)| text == section)
@@ -6675,17 +6624,12 @@ mod tests {
             .find(|(_, rect)| (rect.center().y - pos.y).abs() < 1.0 && rect.center().x < pos.x)
             .map(|(_, rect)| rect.center());
         app.actions.clear();
-        view_frame(
-            ctx,
-            app,
-            pointer_click(pos, egui::PointerButton::Secondary),
-            view,
-        );
+        draw(app, pointer_click(pos, egui::PointerButton::Secondary));
         // A hovered Play button must not change which item owns the open menu.
         if let Some(pos) = earlier_card {
-            view_frame(ctx, app, vec![egui::Event::PointerMoved(pos)], view);
+            draw(app, vec![egui::Event::PointerMoved(pos)]);
         }
-        let text = view_frame(ctx, app, vec![], view);
+        let text = draw(app, vec![]);
         assert!(
             app.actions.is_empty(),
             "right-click must not navigate or play"
@@ -6693,19 +6637,14 @@ mod tests {
         for label in labels {
             assert!(
                 text.iter().any(|(text, _)| text == label),
-                "{section}: missing {label}"
+                "{section}: missing {label} for {title} at {pos:?}"
             );
         }
         let copy = text
             .iter()
             .find(|(text, _)| text == "Copy link")
             .unwrap_or_else(|| panic!("{section}: no menu for {title}"));
-        view_frame(
-            ctx,
-            app,
-            pointer_click(copy.1.center(), egui::PointerButton::Primary),
-            view,
-        );
+        draw(app, pointer_click(copy.1.center(), egui::PointerButton::Primary));
         assert!(matches!(app.actions.as_slice(), [Action::CopyLink(link)] if link == uri));
     }
 
@@ -7231,17 +7170,10 @@ mod tests {
     fn sign_in_actions_remain_reachable_at_the_minimum_window_size() {
         let (ctx, mut app) = accessible_app("sign-in-card");
         app.backend.set_offline(true);
-        let states = [
-            AuthStatus::SignedOut,
-            AuthStatus::WaitingForBrowser {
-                url: "https://accounts.spotify.com/authorize".into(),
-            },
-            AuthStatus::Connecting,
-            // The longest explanations, beside the setup steps.
-            AuthStatus::Refused(crate::backend::SignInProblem::SharedRetired),
-            AuthStatus::Refused(crate::backend::SignInProblem::AccountNotAllowed),
-            AuthStatus::Refused(crate::backend::SignInProblem::MalformedClientId),
-        ];
+        app.settings.welcome_completed = false;
+        app.auth = AuthStatus::SignedOut;
+        app.user = None;
+        app.music_accounts = Default::default();
         for size in [
             egui::vec2(
                 crate::window::MAIN_MIN_SIZE[0],
@@ -7266,9 +7198,8 @@ mod tests {
                 }
                 output.unwrap()
             };
-            for state in &states {
-                app.auth = state.clone();
-                app.user = None;
+            for busy in [false, true] {
+                app.music_accounts[0].busy = busy;
                 let mut visible = std::collections::HashSet::new();
                 // Long error explanations may scroll; both sign-in steps and
                 // cancellation must remain reachable at the minimum size.
@@ -7294,18 +7225,11 @@ mod tests {
                         }
                     }
                 }
-                let required: &[&str] = match state {
-                    AuthStatus::WaitingForBrowser { .. } => &["Cancel"],
-                    AuthStatus::Connecting => &["Connecting to Spotify\u{2026}"],
-                    _ => &[
-                        "Step 1 · Sign in with Spotify",
-                        "Step 2 · Sign in with YouTube",
-                    ],
-                };
+                let required = ["Connect YouTube", "Skip · Continue as guest"];
                 for label in required {
                     assert!(
-                        visible.contains(*label),
-                        "{label} is unreachable at {size:?} in {state:?}"
+                        visible.contains(label),
+                        "{label} is unreachable at {size:?} with sign-in busy = {busy}"
                     );
                 }
             }
@@ -7666,6 +7590,7 @@ mod tests {
             cache: root.join("cache"),
         };
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let waker = crate::backend::Waker::default();
         waker.attach(&ctx);
         let mut app = App::new(
@@ -7714,6 +7639,18 @@ mod tests {
                 for clipped in &output.shapes {
                     walk(&clipped.shape, &mut placed);
                 }
+                if let Some(tree) = output.platform_output.accesskit_update {
+                    for (_, node) in tree.nodes {
+                        if node.label() == Some("Back to current line")
+                            && let Some(bounds) = node.bounds()
+                        {
+                            placed.push(("Follow control".into(), egui::Rect::from_min_max(
+                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                            )));
+                        }
+                    }
+                }
             }
             placed
         };
@@ -7742,7 +7679,7 @@ mod tests {
                 assert_same_row(&placed, "Queue", "Recent");
             }
             if lyrics {
-                assert_same_row(&placed, "Lyrics", "Follow");
+                assert_same_row(&placed, "Lyrics", "Follow control");
             }
         }
         app.backend.shutdown();

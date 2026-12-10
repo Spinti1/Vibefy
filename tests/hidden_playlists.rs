@@ -4,7 +4,7 @@ use spotifast::{
     model::{Action, Loadable},
 };
 fn fixture() -> spotifast::app::App {
-    let root = std::env::temp_dir().join(format!("vibefy-hidden-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("vibefy-hidden-{}", rand::random::<u64>()));
     let mut app = spotifast::app::App::new(
         &spotifast::backend::Waker::default(),
         spotifast::paths::AppDirs {
@@ -42,7 +42,7 @@ fn fixture() -> spotifast::app::App {
     app
 }
 fn frame(app: &mut spotifast::app::App, ctx: &egui::Context) -> egui::FullOutput {
-    ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -51,7 +51,9 @@ fn frame(app: &mut spotifast::app::App, ctx: &egui::Context) -> egui::FullOutput
             ..Default::default()
         },
         |ui| app.frame_ui(ui),
-    )
+    );
+    output.textures_delta.clear();
+    output
 }
 #[test]
 fn remove_from_library_updates_immediately_and_recent_history_cannot_restore_card() {
@@ -82,7 +84,7 @@ fn remove_from_library_updates_immediately_and_recent_history_cannot_restore_car
             .iter()
             .any(|e| e.uri == playlist.uri && e.added.is_none())
     );
-    let out = ctx.run_ui(
+    let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -94,6 +96,7 @@ fn remove_from_library_updates_immediately_and_recent_history_cannot_restore_car
             egui::CentralPanel::default().show(ui, |ui| spotifast::ui::home::show(&mut app, ui));
         },
     );
+    out.textures_delta.clear();
     assert!(
         !out.platform_output
             .accesskit_update
@@ -185,7 +188,7 @@ fn home_hides_titles_until_show_button_is_pressed() {
         .or_default()
         .insert("spotify:playlist:secret".into());
     let draw = |app: &mut spotifast::app::App, events| {
-        ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 events,
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -197,7 +200,9 @@ fn home_hides_titles_until_show_button_is_pressed() {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| spotifast::ui::home::show(app, ui));
             },
-        )
+        );
+        output.textures_delta.clear();
+        output
     };
     let out = draw(&mut app, vec![]);
     let tree = out.platform_output.accesskit_update.unwrap();
@@ -254,7 +259,7 @@ fn owned_playlist_menu_offers_only_supported_actions() {
         ..Default::default()
     };
     playlist.owner.id = Some("example".into());
-    let out = ctx.run_ui(Default::default(), |ui| {
+    let mut out = ctx.run_ui(Default::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             spotifast::ui::widgets::context_menu_items(
                 ui,
@@ -265,6 +270,7 @@ fn owned_playlist_menu_offers_only_supported_actions() {
             )
         });
     });
+    out.textures_delta.clear();
     let tree = out.platform_output.accesskit_update.unwrap();
     for label in [
         "Hide playlist",

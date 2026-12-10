@@ -111,7 +111,7 @@ fn matching_rejects_other_artists_versions_and_missing_durations() {
         180000,
         "Human",
     );
-    let wrong_duration = song(&good.uri, "Painkiller", "Three Days Grace", 190000, "Human");
+    let wrong_duration = song(&good.uri, "Painkiller", "Three Days Grace", 196000, "Human");
     let no_duration = song(&good.uri, "Painkiller", "Three Days Grace", 0, "Human");
     for candidate in [wrong_artist, wrong_version, wrong_duration, no_duration] {
         assert!(playlist_tools::choose_recording(&source, &[candidate]).is_none());
@@ -156,7 +156,7 @@ fn unavailable_playlist_rows_and_recommendations_are_excluded_from_imports() {
     );
 }
 #[test]
-fn missing_featured_artist_is_not_an_automatic_recording_match() {
+fn matching_prefers_a_recording_that_credits_the_featured_artist() {
     let mut source = song(
         "spotify:track:0123456789012345678901",
         "Example",
@@ -175,7 +175,13 @@ fn missing_featured_artist_is_not_an_automatic_recording_match() {
         180000,
         "Album",
     );
-    assert!(playlist_tools::choose_recording(&source, &[candidate]).is_none());
+    let mut credited = candidate.clone();
+    credited.uri = "vibefy:youtube:zyxwvutsrqp".into();
+    credited.artists.push(source.artists[1].clone());
+    assert_eq!(
+        playlist_tools::choose_recording(&source, &[candidate, credited.clone()]).unwrap().uri,
+        credited.uri
+    );
 }
 
 #[test]

@@ -262,7 +262,7 @@
   if(!result.ok)throw Error('Device sync is unavailable. Check your Google connection and try again.');
   return (await result.json()).ticket;
  }
- window.vibefyYouTube={deviceTicket,forget:disconnect,get connected(){return connected();},connect,recordingCandidates,removeVideo,
+ window.vibefyYouTube={deviceTicket,forget:disconnect,get connected(){return connected();},get sessionRevision(){return generation;},connect,recordingCandidates,removeVideo,
   async moveVideo(playlistId,song,anchor,down){
    if(!writable||!connected())await authorize(true);
    const ticket=generation, found=new Map(), pages=new Set();let page='';

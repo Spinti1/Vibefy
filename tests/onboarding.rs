@@ -58,7 +58,7 @@ fn home_import_controls_are_visible_without_mandatory_transfer_in_small_window()
     app.settings.welcome_completed = true;
     app.auth = AuthStatus::SignedOut;
     let tree = render_sized(&ctx, &mut app, 820.0, 640.0);
-    for label in ["Create playlist", "Import Spotify playlist"] {
+    for label in ["Create playlist", "Spotify"] {
         let bounds = button(&tree, label).bounds().unwrap();
         assert!(
             bounds.y1 <= 640.0 && bounds.x1 <= 820.0,
@@ -93,7 +93,7 @@ fn backup_progress_is_inline_on_home_and_does_not_block_import_controls() {
     );
     let tree = render(&ctx, &mut app);
     button(&tree, "Create playlist");
-    button(&tree, "Import Spotify playlist");
+    button(&tree, "Spotify");
     assert!(
         tree.nodes
             .iter()
@@ -133,7 +133,7 @@ fn welcome_offers_youtube_and_skip_without_spotify_connection() {
     )));
 }
 #[test]
-fn spotify_connection_opens_home_without_requiring_youtube() {
+fn existing_library_opens_home_without_requiring_youtube() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     theme::install(&ctx);
@@ -147,7 +147,7 @@ fn spotify_connection_opens_home_without_requiring_youtube() {
     });
     let tree = render(&ctx, &mut app);
     button(&tree, "Create playlist");
-    button(&tree, "Import Spotify playlist");
+    button(&tree, "Spotify");
     assert!(
         !tree
             .nodes

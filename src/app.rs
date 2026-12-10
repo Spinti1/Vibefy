@@ -316,6 +316,8 @@ pub struct App {
     pub personal: crate::personal_library::State,
     pub addons: crate::addons::Runtime,
     pub(crate) device_sync: Option<crate::device_sync::Session>,
+    pub(crate) device_sync_account_ready: bool,
+    pub(crate) pending_device_jam: Option<crate::addons::Command>,
     pub music_accounts: [crate::music_accounts::State; 2],
     pub music_accounts_serial: [u64; 2],
     pub dirs: AppDirs,
@@ -1233,6 +1235,8 @@ impl App {
             music_accounts: Default::default(),
             music_accounts_serial: [0; 2],
             device_sync: None,
+            device_sync_account_ready: false,
+            pending_device_jam: None,
             addons: crate::addons::Runtime {
                 collections: addon_collections,
                 ..Default::default()
@@ -2956,6 +2960,12 @@ impl App {
                                 self.addons.collections.retain(|c| c.source != source);
                                 self.save_addon_collections();
                                 self.toast("Playlist deleted from YouTube");
+                            }
+                            if provider == crate::music_accounts::Provider::YouTubeMusic {
+                                self.device_sync_account_ready = !disconnected;
+                                if disconnected || auth_pending {
+                                    self.close_device_sync();
+                                }
                             }
                             let state = &mut self.music_accounts[index];
                             state.connected = !disconnected;
@@ -12699,8 +12709,12 @@ impl App {
                 self.open(Page::Search);
             }
             Action::PreviewSearch(query) => {
-                self.run_search(query.trim().to_owned());
-                self.open(Page::Search);
+                let query = query.trim().to_owned();
+                let has_query = !query.is_empty();
+                self.run_search(query);
+                if has_query {
+                    self.open(Page::Search);
+                }
             }
             Action::MoveContextQueueRow { from, to, uri } => {
                 if from == to || !self.can_move_context_queue_row(from, to) {
@@ -15222,8 +15236,10 @@ mod tests {
                 }
                 for label in [
                     "Create playlist",
-                    "Import Spotify playlist",
-                    "Connect Spotify",
+                    "Accounts & stats",
+                    "Spotify",
+                    "YouTube",
+                    "Listening stats",
                     "Vibefy playlists",
                 ] {
                     assert!(
@@ -15231,7 +15247,7 @@ mod tests {
                         "missing {label} at {width}: {rendered}"
                     );
                 }
-                assert!(!rendered.contains("Import YouTube playlist"));
+                assert!(!rendered.contains("Connect Spotify"));
                 assert!(!rendered.contains("Step 1"));
                 assert!(!rendered.contains("Bring your playlists along"));
             }
@@ -15722,17 +15738,19 @@ mod tests {
         app.settings.queue_width = 500.0;
         app.show_queue_panel = true;
 
+        // The extra top-bar controls raised the supported minimum above 1000 px.
+        let width = 1100.0;
         let mut commands = Vec::new();
         for _ in 0..3 {
-            commands.extend(draw(&ctx, &mut app, 1000.0));
+            commands.extend(draw(&ctx, &mut app, width));
         }
         let least = crate::ui::topbar::least_width(&ctx);
         let sidebar = panel(&ctx, "sidebar");
         let queue = panel(&ctx, "queue-panel");
         assert!(
-            sidebar + queue + least <= 1000.5,
+            sidebar + queue + least <= width + 0.5,
             "the page keeps {} of the {least} points its bar needs",
-            1000.0 - sidebar - queue
+            width - sidebar - queue
         );
         assert!(sidebar >= 210.0 && queue >= crate::theme::SIDE_PANEL_MIN_WIDTH);
         assert_eq!(app.settings.sidebar_width, 400.0);
@@ -29177,8 +29195,10 @@ mod tests {
         app.shuffle_wanted = false;
         let context = "spotify:playlist:pl1";
         let rows = app.context_track_uris(context).unwrap();
-        app.resume_context = Some(context.into());
-        app.resume_track = Some(rows[7].clone());
+        let other_context = "spotify:playlist:pl0";
+        let other_rows = app.context_track_uris(other_context).unwrap();
+        app.resume_context = Some(other_context.into());
+        app.resume_track = Some(other_rows[7].clone());
         app.resume_position_ms = 23_000;
         app.open(Page::Playlist("pl1".into()));
         assert!(matches!(app.target(), Target::Local));

@@ -4,9 +4,22 @@ description: Independent Spotify grants, what is stored, and how API traffic is 
 nav_order: 1
 ---
 
-## Nearby phones and account window resources (0.4.80)
+## Vibefy Connect and Jam
 
-Opening Playback devices starts a bounded six-second mDNS lookup for `_vibefy._tcp.local.`. It refreshes at most once per twenty seconds while that menu is open. Only private/link-local IPv4 addresses are accepted. Mobile 0.2.9 advertises a temporary token and a random TCP port while in the foreground; listeners and advertisements close when inactive. No background LAN discovery or audio transfer runs.
+Vibefy Connect joins automatically after Google sign-in or account restoration.
+Open Playback devices on desktop or Vibefy Connect in web and Android settings
+to choose where audio plays. Devices on the same Google account share the
+song, position, queue and controls. Opening a second device leaves audio on
+the device already playing. Selecting a different output transfers playback
+after the previous output confirms it stopped.
+
+Use Jam to listen with other people. Each participant plays audio on their own
+device. Starting or joining Jam pauses Vibefy Connect on that device. Leaving
+Jam restores the account connection automatically.
+
+## Nearby Jam invitations and account window resources
+
+Opening the desktop Jam panel starts a bounded six-second mDNS lookup for `_vibefy._tcp.local.`. It refreshes at most once per twenty seconds while that menu is open. Only private/link-local IPv4 addresses are accepted. Mobile 0.2.9 advertises a temporary token and a random TCP port while in the foreground; listeners and advertisements close when inactive. No background LAN discovery or audio transfer runs.
 
 Selecting a phone starts/reuses a hosted Jam and sends only its guest invitation code and the temporary discovery token to that LAN endpoint. The phone requires explicit confirmation before joining. The token is an advertised routing token, not proof of device identity: confirm only an invitation you initiated. Account credentials and the host secret are never sent to a LAN peer. The existing HTTPS/WSS Jam relay carries metadata and timing; each device streams its own audio. Internet is required. Guest Wi-Fi isolation, local firewalls and denied iOS local-network permission can prevent discovery; private Jam links remain the fallback. IPv6-only discovery is not yet supported.
 

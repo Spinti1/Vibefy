@@ -165,6 +165,21 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.separator();
     ui.small("Up to 24 listeners · rooms last 6 hours. Cloudflare relays the session; listeners never connect directly to your device.");
+    if !app.addons.jam.as_ref().is_some_and(|session| !session.host) {
+        crate::nearby::discover();
+        let nearby = crate::nearby::snapshot();
+        if nearby.searching || nearby.pairing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        for device in nearby.devices {
+            if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Invite to Jam · {}", device.name))).clicked() {
+                app.actions.push(Action::Addon(Command::PairNearby(device)));
+            }
+        }
+        if !nearby.message.is_empty() {
+            ui.small(nearby.message);
+        }
+    }
 }
 
 /// An egui overlay, confined to this application. Never an OS topmost window.

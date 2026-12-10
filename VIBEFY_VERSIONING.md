@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.108**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.111**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+
+0.4.111: Automatically join Vibefy Connect on Windows, Android and web with the same Google account. Keep Jam invitations together, preserve the active audio output until transfer, and repair the Windows integration suite. Android version: 0.2.20.
 
 0.4.105: Reserve the full desktop volume track beside playback controls, including with Track Peek enabled. Skip idle visualizer work and reduce repeated playlist and lyric processing during playback.
 

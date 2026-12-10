@@ -121,6 +121,7 @@ export class DeviceSession extends DurableObject {
     if (now - peer.window >= 1000) { peer.window = now; peer.messages = 0; }
     if (++peer.messages > 12) return socket.close(1008, 'Too many commands');
     socket.serializeAttachment(peer);
+    if (message?.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' })); return; }
     const next = applyCommand(this.session, message, peer.id, this.devices(), now);
     if (!next) {
       socket.send(JSON.stringify({ type: 'command_rejected',

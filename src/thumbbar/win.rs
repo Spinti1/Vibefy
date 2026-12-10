@@ -833,6 +833,11 @@ mod tests {
         let object = taskbar.cast::<ITaskbarList3>();
         let vtable = unsafe { &*(*object).vtable };
         let started = unsafe { (vtable.hr_init)(taskbar) };
+        if started == windows_sys::Win32::Foundation::E_NOTIMPL {
+            unsafe { (vtable.release)(taskbar) };
+            println!("Explorer exposes a taskbar stub in this session; no toolbar is available");
+            return;
+        }
         let raised = unsafe { (vtable.add_ref)(taskbar) };
         let lowered = unsafe { (vtable.release)(taskbar) };
         unsafe { (vtable.release)(taskbar) };

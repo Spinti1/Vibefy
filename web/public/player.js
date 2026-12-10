@@ -244,7 +244,7 @@ function rememberPlayingQueue(){
   if(phoneLayout() && (!window.vibefyMobileShell || !localStorage.getItem('vibefy-mobile-resume-v1')))localStorage.setItem('vibefy-mobile-resume-v1',snapshot);
  }catch{}
 }
-function start(tracks,at,from=null){if(window.vibefyDeviceSync?.command('start',{queue:tracks,index:at}))return;if(window.vibefyJam?.following){const song=tracks[at];return toast(song&&window.vibefyJam.add(song)?'Added to the shared queue.':'This source cannot be queued, or Jam is reconnecting.');}if(!tracks.length)return;resumePosition=0;playingCollection=from;queue=tracks.slice(0,10000).map(normalizeTrack).filter(Boolean);
+function start(tracks,at,from=null){const fromIndex=Math.max(0,at-100);if(window.vibefyDeviceSync?.command('start',{queue:tracks.slice(fromIndex,fromIndex+500),index:at-fromIndex,shuffle}))return;if(window.vibefyJam?.following){const song=tracks[at];return toast(song&&window.vibefyJam.add(song)?'Added to the shared queue.':'This source cannot be queued, or Jam is reconnecting.');}if(!tracks.length)return;resumePosition=0;playingCollection=from;queue=tracks.slice(0,10000).map(normalizeTrack).filter(Boolean);
  const recordings=from?.youtubeRecordings;
  if(recordings)for(const track of queue){
   if(track.id.startsWith('spotify:') && !track.audioId && /^[A-Za-z0-9_-]{11}$/.test(recordings[track.id]||'')){
@@ -701,6 +701,7 @@ window.vibefyPlayerBridge={
   if(pendingAudioSeek)pendingAudioSeek.paused=true;
   media.pause();
  },
+ deviceQueue:()=>index>=0&&queue.length<=500 ? {queue,index,position:shownPosition(),paused:media.paused} : null,
  applyDeviceSession(state,previous,device,serverTime){
   if(previous?.revision===state.revision)return;
   const oldTrack=current();
@@ -759,7 +760,7 @@ updateNow();
 
 let preferredVolume=80,lastAudibleVolume=80;try{const stored=localStorage.getItem('vibefy-web-volume');if(stored!==null&&Number.isFinite(Number(stored)))preferredVolume=Math.max(0,Math.min(100,Number(stored)));}catch{}
 function setVolume(value){if(!Number.isFinite(value))return;preferredVolume=Math.round(Math.max(0,Math.min(100,value)));if(preferredVolume>0)lastAudibleVolume=preferredVolume;audio.volume=preferredVolume/100;embedded.setVolume(preferredVolume);soundcloud.setVolume(preferredVolume);$('volume').value=preferredVolume;const readout=$('jam-volume-value');if(readout)readout.textContent=preferredVolume+'%';window.vibefyUI.setIcon($('volume-toggle'),preferredVolume===0?'volume-x':'volume-2');$('volume-toggle').setAttribute('aria-label',preferredVolume===0?'Unmute':'Mute');$('volume-toggle').title=preferredVolume===0?'Unmute':'Mute';try{localStorage.setItem('vibefy-web-volume',String(preferredVolume));}catch{}}
-$('volume').oninput=()=>{const volume=Number($('volume').value);if(!window.vibefyDeviceSync?.command('volume',{volume}))setVolume(volume);};$('volume-toggle').onclick=()=>setVolume(preferredVolume===0?lastAudibleVolume:0);setVolume(preferredVolume);
+$('volume').oninput=()=>{const volume=Number($('volume').value);if(!window.vibefyDeviceSync?.command('volume',{volume}))setVolume(volume);};$('volume-toggle').onclick=()=>{const volume=preferredVolume===0?lastAudibleVolume:0;if(!window.vibefyDeviceSync?.command('volume',{volume}))setVolume(volume);};setVolume(preferredVolume);
 
 if(window.vibefyNativePlayback){
  document.addEventListener('vibefy-native-track',event=>{

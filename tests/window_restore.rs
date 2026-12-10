@@ -12,7 +12,8 @@ fn frame(
         size.map(|size| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1])));
     viewport.minimized = Some(minimized);
     viewport.fullscreen = Some(fullscreen);
-    let output = ctx.run_ui(input, |_| recover_main_size(ctx, Some([1100.0, 700.0])));
+    let mut output = ctx.run_ui(input, |_| recover_main_size(ctx, Some([1100.0, 700.0])));
+    output.textures_delta.clear();
     // egui initializes the native theme on a context's first frame. That
     // command is unrelated to whether geometry recovery resized the window.
     output.viewport_output[&egui::ViewportId::ROOT]
@@ -73,6 +74,6 @@ fn invalid_saved_dimensions_are_never_accepted() {
 fn interface_zoom_does_not_make_a_valid_native_window_look_too_small() {
     let ctx = egui::Context::default();
     ctx.set_zoom_factor(1.5);
-    let _ = ctx.run_ui(Default::default(), |_| {});
+    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
     assert!(frame(&ctx, Some([940.0 / 1.5, 680.0 / 1.5]), false, false).is_empty());
 }

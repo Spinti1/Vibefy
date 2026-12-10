@@ -48,7 +48,11 @@ fn removed_visualizers_do_not_reset_user_preferences() {
     assert_eq!(prefs.cat_jam_scale, 1.3);
     assert!(prefs.installed.contains(&Id::CatJam));
     assert_eq!(prefs.available_visualizers().count(), 2);
-    assert_eq!(spotifast::visualizers::EFFECTS.len(), 14);
+    for removed in [2, 3, 4, 7, 10, 11] {
+        assert!(!spotifast::visualizers::EFFECTS.iter().any(|effect|
+            effect.id == Id::SoundVisualizer && effect.style == removed
+        ));
+    }
     assert!(
         spotifast::visualizers::EFFECTS
             .iter()

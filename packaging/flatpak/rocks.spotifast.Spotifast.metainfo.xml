@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.111" date="2026-12-11"><description><p>Automatically join your playback session with Vibefy Connect.</p></description></release>
     <release version="0.4.107" date="2026-12-06"><description><p>Show complete titles on the Home screen.</p></description></release>
     <release version="0.4.106" date="2026-12-06"><description><p>Compact account menus and a shortcut to resume following lyrics.</p></description></release>
     <release version="0.4.105" date="2026-12-05"><description><p>Restore the full volume slider and reduce unnecessary work during playback.</p></description></release>

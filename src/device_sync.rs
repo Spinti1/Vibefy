@@ -22,8 +22,8 @@ impl Track {
     pub fn playback(&self) -> Option<LocalTrack> {
         let uri = if crate::addons::valid_video_id(&self.id) {
             format!("vibefy:youtube:{}", self.id)
-        } else if self.id.starts_with("spotify:") {
-            self.id.clone()
+        } else if let Some(id) = self.id.strip_prefix("spotify:") {
+            format!("spotify:track:{id}")
         } else if let Some(id) = self.id.strip_prefix("jv:") {
             format!("vibefy:juicevault:{id}")
         } else { return None };
@@ -42,8 +42,11 @@ pub(crate) fn track(track: &LocalTrack) -> Option<Value> {
         id.to_owned()
     } else if let Some(id) = track.uri.strip_prefix("vibefy:juicevault:") {
         format!("jv:{id}")
-    } else if track.uri.starts_with("spotify:track:") {
-        track.uri.clone()
+    } else if let Some(id) = track.uri.strip_prefix("spotify:track:") {
+        if id.len() != 22 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        format!("spotify:{id}")
     } else { return None };
     Some(json!({"id":id,"title":track.title,"artist":track.artist_names(),"duration":f64::from(track.duration_ms)/1000.0}))
 }
@@ -100,7 +103,8 @@ pub(crate) struct Session {
     pub applied: Option<State>,
     pub released: Option<u64>,
     pub applied_at: Instant,
-    pub disconnecting: bool,
+    pub disconnecting: Option<Instant>,
+    pub needs_snapshot: bool,
 }
 
 impl Drop for Session {
@@ -108,9 +112,12 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub fn connect(config: PathBuf, proxy: ProxyConfig) -> Self {
+    pub fn new_id() -> String {
         let raw = format!("{:032x}", rand::random::<u128>());
-        let id = format!("{}-{}-{}-{}-{}", &raw[..8], &raw[8..12], &raw[12..16], &raw[16..20], &raw[20..]);
+        format!("{}-{}-{}-{}-{}", &raw[..8], &raw[8..12], &raw[12..16], &raw[16..20], &raw[20..])
+    }
+
+    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig) -> Self {
         let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), snapshot: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(24);
@@ -120,7 +127,7 @@ impl Session {
                 background.lock().unwrap().status = "Device sync could not start.".into();
                 return;
             };
-            loop {
+            while !cancelled.load(Ordering::Relaxed) {
                 let result = runtime.block_on(ticket(&config, &proxy))
                     .and_then(|ticket| run(&identity, &ticket, &background, &receiver, &cancelled));
                 let mut status = background.lock().unwrap();
@@ -134,14 +141,13 @@ impl Session {
                 }
             }
         });
-        Self { id, shared, sender, stop, applied: None, released: None, applied_at: Instant::now(), disconnecting: false }
+        Self { id, shared, sender, stop, applied: None, released: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true }
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> { self.shared.lock().unwrap().snapshot.clone() }
     pub fn status(&self) -> String { self.shared.lock().unwrap().status.clone() }
-    pub fn send(&self, mut command: Value) -> bool {
-        let Some(snapshot) = self.snapshot() else { return false };
-        command["revision"] = json!(snapshot.state.revision);
+    pub fn send_at(&self, revision: u64, mut command: Value) -> bool {
+        command["revision"] = json!(revision);
         self.sender.try_send(command).is_ok()
     }
 }
