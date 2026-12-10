@@ -83,7 +83,7 @@ async def room_socket(socket: WebSocket, code: str):
                         return
                     try:
                         payload = json.loads(text)
-                        if not isinstance(payload, dict) or payload.get("type") not in {"hello", "state", "ping", "add", "control", "end"}:
+                        if not isinstance(payload, dict) or payload.get("type") not in {"hello", "state", "ping", "add", "add_many", "control", "end"}:
                             raise ValueError()
                     except (ValueError, TypeError):
                         await socket.close(code=1008)

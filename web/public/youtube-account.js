@@ -255,7 +255,14 @@
    try{await api('playlistItems',{id},'DELETE');}catch(error){if(error.status!==404)throw error;}
   }
  }
- window.vibefyYouTube={forget:disconnect,get connected(){return connected();},connect,recordingCandidates,removeVideo,
+ async function deviceTicket(){
+  await ensureAccess();
+  if(!connected())throw Error('Connect YouTube first.');
+  const result=await fetch('https://vibefy-jam.pex-am.workers.dev/devices/ticket',{method:'POST',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(10000)});
+  if(!result.ok)throw Error('Device sync is unavailable. Check your Google connection and try again.');
+  return (await result.json()).ticket;
+ }
+ window.vibefyYouTube={deviceTicket,forget:disconnect,get connected(){return connected();},connect,recordingCandidates,removeVideo,
   async moveVideo(playlistId,song,anchor,down){
    if(!writable||!connected())await authorize(true);
    const ticket=generation, found=new Map(), pages=new Set();let page='';

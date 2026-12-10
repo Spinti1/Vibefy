@@ -315,6 +315,7 @@ pub struct App {
     discord_presence: crate::discord_presence::Presence,
     pub personal: crate::personal_library::State,
     pub addons: crate::addons::Runtime,
+    pub(crate) device_sync: Option<crate::device_sync::Session>,
     pub music_accounts: [crate::music_accounts::State; 2],
     pub music_accounts_serial: [u64; 2],
     pub dirs: AppDirs,
@@ -1231,6 +1232,7 @@ impl App {
             personal: Default::default(),
             music_accounts: Default::default(),
             music_accounts_serial: [0; 2],
+            device_sync: None,
             addons: crate::addons::Runtime {
                 collections: addon_collections,
                 ..Default::default()
@@ -1975,14 +1977,16 @@ impl App {
         if let Some(now) = &self.frame_now {
             return Some(now.clone());
         }
-        self.requested_track_preview()
+        self.shared_device_now()
+            .or_else(|| self.requested_track_preview())
             .or_else(|| self.now_playing_live())
             .or_else(|| self.resume_preview())
     }
 
     fn refresh_frame_now(&mut self) {
         self.frame_now = self
-            .requested_track_preview()
+            .shared_device_now()
+            .or_else(|| self.requested_track_preview())
             .or_else(|| self.now_playing_live())
             .or_else(|| self.resume_preview());
     }
@@ -6557,6 +6561,26 @@ impl App {
 
     fn refresh_queue(&mut self, _force: bool) {
         self.queue_fetched_at = Some(Instant::now());
+        if let Some(session) = self.addons.jam.as_ref().filter(|session| !session.host) {
+            let shared = session.shared.lock().unwrap();
+            self.queue = Loadable::Loaded(crate::api::models::Queue {
+                currently_playing: self.now_playing_item(),
+                queue: shared.queue.iter().map(|track| track.to_playable_item()).collect(),
+            });
+            return;
+        }
+        if let Some(snapshot) = self.device_sync.as_ref().and_then(|session| session.snapshot()) {
+            let state = snapshot.state;
+            let order = state.order.unwrap_or_else(|| (0..state.queue.len()).collect());
+            let upcoming = order.iter().position(|&i| i as i32 == state.index).map_or(0, |i| i + 1);
+            self.queue = Loadable::Loaded(crate::api::models::Queue {
+                currently_playing: usize::try_from(state.index).ok().and_then(|i| state.queue.get(i))
+                    .and_then(|track| track.playback()).map(|track| track.to_playable_item()),
+                queue: order.into_iter().skip(upcoming).filter_map(|i| state.queue.get(i)?.playback())
+                    .map(|track| track.to_playable_item()).collect(),
+            });
+            return;
+        }
 
         let currently_playing = self
             .now_playing_item()
@@ -10974,6 +10998,15 @@ impl App {
     /// Queues several songs after the ones already queued, skipping any
     /// queued again within `QUEUE_ADD_DEBOUNCE`, with one combined toast.
     fn queue_many(&mut self, songs: Vec<(String, String)>) {
+        if let Some(session) = self.addons.jam.as_ref().filter(|session| !session.host) {
+            let tracks: Vec<_> = songs.into_iter().map(|(uri, title)| self.find_track_metadata(&uri)
+                .unwrap_or(crate::player::LocalTrack { uri, title, ..Default::default() })).collect();
+            let count = session.add_many(tracks);
+            self.toast(if count == 0 { "No supported songs could be sent to Jam.".into() }
+                else { format!("{count} songs sent to the Jam host") });
+            return;
+        }
+
         // Each picked row is its own ask, so a song picked twice is queued
         // twice. Only an add from an earlier click can make one of them a
         // repeat, so decide that before adding any.
@@ -11047,7 +11080,9 @@ impl App {
         // Queue tracks, episodes and local files directly on the active
         // local engine. Other targets and item types use the Web API.
         if engine_queues(&uri) && self.queue_locally_reorderable() {
-            self.backend.player(PlayerCommand::AddToQueue(uri));
+            let command = self.find_track_metadata(&uri).map(PlayerCommand::AddResolvedToQueue)
+                .unwrap_or(PlayerCommand::AddToQueue(uri));
+            self.backend.player(command);
             self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
             return;
         }
@@ -11789,6 +11824,9 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        if self.handle_device_sync_action(&action) {
+            return;
+        }
         if self.peek.is_some()
             && (self.changes_song_by_hand(&action)
                 || matches!(
@@ -14665,7 +14703,7 @@ const LOCAL_URI_PREFIX: &str = "spotify:local:";
 fn engine_queues(uri: &str) -> bool {
     ["spotify:track:", "spotify:episode:", LOCAL_URI_PREFIX]
         .iter()
-        .any(|prefix| uri.starts_with(prefix))
+        .any(|prefix| uri.starts_with(prefix)) || crate::addons::direct_url(uri).is_some()
 }
 
 /// A `spotify:local:` URI as the player keys it, parsed and written back as

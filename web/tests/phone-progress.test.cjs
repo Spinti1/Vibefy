@@ -34,8 +34,8 @@ test('hidden queue rendering is deferred until explicitly opened',()=>{
 });
 
 test('blocked or failed playback restores a Play state instead of leaving a false playing intent',()=>{
- const c={pendingAudioSeek:{paused:false},playbackTimer:null,playbackError:false,$:()=>({}),audio:{pause(){c.paused=true;}},clearTimeout(){},selectLyricsTrack(){},updatePlay(){c.updates++;},toast(){},updates:0};
- vm.createContext(c);vm.runInContext(source.match(/function audioPlayFailed\([^\n]+/)[0]+'\n'+source.match(/function playbackFailed\([^\n]+/)[0],c);
+ const c={window:{},current:()=>null,playOrder:()=>[],index:-1,lookupSequence:0,pendingAudioSeek:{paused:false},playbackTimer:null,playbackError:false,$:()=>({}),audio:{pause(){c.paused=true;}},clearTimeout(){},selectLyricsTrack(){},updatePlay(){c.updates++;},toast(){},updates:0};
+ vm.createContext(c);vm.runInContext(source.match(/function audioPlayFailed\([^\n]+/)[0]+'\n'+source.slice(source.indexOf('function playbackFailed('),source.indexOf('function syncTransport(')),c);
  c.audioPlayFailed({name:'NotAllowedError'});assert.equal(c.pendingAudioSeek.paused,true);assert.equal(c.updates,1);
  c.playbackFailed();assert.equal(c.pendingAudioSeek,null);assert.equal(c.paused,true);assert.equal(c.updates,2);
 });

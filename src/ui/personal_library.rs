@@ -109,6 +109,13 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     let title = list.title.clone();
     let cover = list.image.clone().unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
+        if app.source_collection(source).is_some_and(|list| !list.tracks.is_empty()) && theme::pill_button(ui, &p, "Add playlist to queue", false).clicked()
+            && let Some(list) = app.source_collection(source)
+        {
+            let songs = list.tracks.iter().map(|track| (track.uri.clone(), track.title.clone())).collect();
+            app.actions.push(Action::QueueMany { songs });
+        }
+
         if theme::pill_button(ui, &p, "Share to phone · QR", false).clicked() {send(app,Edit::PhoneShare{source:source.into(),revoke:false});}
         if theme::pill_button(ui, &p, "Edit details", false).clicked() {
             send(

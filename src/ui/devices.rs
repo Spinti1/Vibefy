@@ -568,6 +568,26 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                     output_picker(app, ui, !rows.is_empty());
                 }
                 ui.separator();
+                ui.strong("My devices");
+                if ui.button(if app.device_sync.is_some() { "Disconnect device sync" } else { "Connect my devices" }).clicked() {
+                    app.toggle_device_sync();
+                }
+                if let Some(session) = &app.device_sync {
+                    ui.small(session.status());
+                    if let Some(snapshot) = session.snapshot() {
+                        for device in snapshot.devices {
+                            let selected = snapshot.state.output.as_deref() == Some(&device.id);
+                            let label = if device.id == session.id { "This device" } else { &device.name };
+                            if ui.add_enabled(!selected, egui::Button::new(label)).clicked() {
+                                session.send(serde_json::json!({"action":"transfer","device":device.id}));
+                            }
+                        }
+                        if ui.button("Share current queue").clicked() {
+                            app.share_current_device_queue();
+                        }
+                    }
+                }
+                ui.separator();
                 ui.strong("Nearby on Wi-Fi");
                 crate::nearby::discover();
                 let nearby = crate::nearby::snapshot();
@@ -579,7 +599,7 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                     ui.small("Open Vibefy 0.2.9 or newer on your phone, on the same Wi-Fi. Allow local network access if asked.");
                 }
                 for device in &nearby.devices {
-                    if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Connect · {}",device.name))).clicked() {
+                    if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Invite to Jam · {}",device.name))).clicked() {
                         app.actions.push(Action::Addon(crate::addons::Command::PairNearby(device.clone())));
                     }
                 }

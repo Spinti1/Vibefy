@@ -107,3 +107,5 @@ pub mod zeroconf;
 pub mod visualizers;
 
 pub mod backgrounds;
+
+mod device_sync;

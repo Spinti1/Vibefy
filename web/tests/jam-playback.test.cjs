@@ -8,7 +8,7 @@ function player(){
  c.scheduleResumeSave=()=>{}; c.prepareNextAudio=()=>{};
  const load=source.match(/function beginJuiceAudio\([^\n]+/)[0]+'\n'+source.match(/function loadCurrent\([^\n]+/)[0],bridge=source.match(/window\.vibefyPlayerBridge=(\{[\s\S]*?\n\});/)[0];
  const seek=source.slice(source.indexOf('function seekTo('),source.indexOf("for(const id of ['seek','mini-seek'])",source.indexOf('function seekTo(')));
- vm.createContext(c);vm.runInContext(source.match(/function shownPosition\([^\n]+/)[0]+'\n'+source.match(/function playPause\([^\n]+/)[0]+'\n'+load+'\n'+seek+'\n'+source.match(/audio\.addEventListener\('playing'[^\n]+/)[0]+'\n'+bridge,c);
+ vm.createContext(c);vm.runInContext(source.match(/function shownPosition\([^\n]+/)[0]+'\n'+source.match(/(?:async )?function playPause\([^\n]+/)[0]+'\n'+load+'\n'+seek+'\n'+source.match(/audio\.addEventListener\('playing'[^\n]+/)[0]+'\n'+bridge,c);
  c.revealPlayback=()=>{};
  return c;
 }

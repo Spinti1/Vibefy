@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import * as protocol from '../src/protocol.mjs';
-const source=fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default','globalThis.worker=').replace('export class JamRoom','globalThis.JamRoom=class JamRoom').replace('export class PlaylistShare','globalThis.PlaylistShare=class PlaylistShare');
+const source=fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export \{[^}]+\} from .*;\r?\n/gm,'').replace('export default','globalThis.worker=').replace('export class JamRoom','globalThis.JamRoom=class JamRoom').replace('export class PlaylistShare','globalThis.PlaylistShare=class PlaylistShare');
 async function room(){
  let now=100000,ready;const sockets=[];
  const ctx={storage:{get:async()=>null,put:async()=>{},setAlarm:async()=>{}},blockConcurrencyWhile:fn=>{ready=fn();},getWebSockets:()=>sockets.filter(s=>!s.closed)};
@@ -19,6 +19,13 @@ test('guests cannot publish authoritative state or choose arbitrary tracks',asyn
  const p=await room(),host=p.socket('host',true),guest=p.socket('guest');
  await p.send(guest,{type:'state',snapshot:null,queue:[]});assert.ok(p.room.room.snapshot);assert.equal(host.messages.length,0);
  await p.send(guest,{type:'control',action:'play_queue',index:0,uri:'file:///secret'});assert.equal(host.messages.length,0);
+});
+test('guests can queue several supported songs while playback controls are disabled',async()=>{
+ const p=await room(),host=p.socket('host',false),guest=p.socket('guest');
+ const next={...p.song,uri:'vibefy:youtube:abcdefghijk',title:'Second recording'};
+ await p.send(guest,{type:'add_many',tracks:[p.song,next]});
+ assert.deepEqual(host.messages.map(message=>message.track.uri),[p.song.uri,next.uri]);
+ assert.equal(guest.messages.at(-1).message,'2 songs sent to the host queue');
 });
 test('validated seeks reach a capable host and room-wide rate limits bound concurrent guests',async()=>{
  const p=await room(),host=p.socket('host',true),a=p.socket('guest'),b=p.socket('guest');

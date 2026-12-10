@@ -124,7 +124,9 @@ fn relay_track(mut t: LocalTrack) -> Option<LocalTrack> {
     let cover = [&t.cover_url, &t.art_url, &t.art_small_url]
         .into_iter()
         .filter_map(|v| v.as_deref())
-        .find_map(public_cover_url);
+        .find_map(public_cover_url)
+        .or_else(|| juice.then(|| format!("https://api.juicevault.xyz/cdn/music/covers/{}", &t.uri[18..])))
+        .or_else(|| youtube.then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", &t.uri[15..])));
     t.cover_url = cover;
     t.art_url = None;
     t.art_small_url = None;
@@ -399,15 +401,15 @@ impl Session {
         )
     }
     pub fn add(&self, track: LocalTrack) -> bool {
-        let Some(t) = relay_track(track) else {
-            return false;
-        };
+        self.add_many([track]) == 1
+    }
+
+    pub fn add_many(&self, tracks: impl IntoIterator<Item = LocalTrack>) -> usize {
         let mut s = self.shared.lock().unwrap();
-        if !s.connected || s.outgoing.len() >= 20 {
-            return false;
-        }
-        s.outgoing.push(t);
-        true
+        if !s.connected { return 0; }
+        let before = s.outgoing.len();
+        s.outgoing.extend(tracks.into_iter().filter_map(relay_track).take(100usize.saturating_sub(before)));
+        s.outgoing.len() - before
     }
 }
 fn run(remote: Option<String>, shared: &Arc<Mutex<Shared>>, stop: &AtomicBool) -> Result<()> {
@@ -490,6 +492,7 @@ fn connected(
     ))?;
     let mut ready = false;
     let mut last = Instant::now() - Duration::from_secs(2);
+    let mut last_add = last;
     let mut ping = Instant::now();
     let mut seen = Instant::now();
     let mut rtt = 0u32;
@@ -499,11 +502,8 @@ fn connected(
                 let mut s = shared.lock().unwrap();
                 (
                     token.is_some().then(|| s.host_packet()),
-                    if s.outgoing.is_empty() {
-                        None
-                    } else {
-                        Some(s.outgoing.remove(0))
-                    },
+                    if s.outgoing.is_empty() || last_add.elapsed() < Duration::from_secs(2) { Vec::new() }
+                    else { let count = s.outgoing.len().min(12); s.outgoing.drain(..count).collect() },
                     if s.controls.is_empty() {
                         None
                     } else {
@@ -525,10 +525,20 @@ fn connected(
                 };
                 ws.send(Message::Text(data.into()))?;
             }
-            if let Some(track) = addition {
-                ws.send(Message::Text(
-                    json!({"type":"add","track":track}).to_string().into(),
-                ))?;
+            if !addition.is_empty() {
+                let mut tracks = addition;
+                let data = loop {
+                    let data = if tracks.len() == 1 {
+                        json!({"type":"add","track":tracks[0]}).to_string()
+                    } else {
+                        json!({"type":"add_many","tracks":tracks}).to_string()
+                    };
+                    if data.len() <= 23_000 { break data; }
+                    let track = tracks.pop().context("Jam addition too large")?;
+                    shared.lock().unwrap().outgoing.insert(0, track);
+                };
+                ws.send(Message::Text(data.into()))?;
+                last_add = Instant::now();
             }
             if let Some(packet) = control {
                 ws.send(Message::Text(packet.to_string().into()))?;
@@ -812,7 +822,7 @@ mod release_update_tests {
             cover_url: Some("https://attacker.invalid/pixel".into()),
             ..Default::default()
         };
-        assert!(relay_track(track.clone()).unwrap().cover_url.is_none());
+        assert_eq!(relay_track(track.clone()).unwrap().cover_url.as_deref(),Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"));
         let cover = "https://api.juicevault.xyz/cdn/covers/example.webp";
         assert_eq!(
             relay_track(LocalTrack {

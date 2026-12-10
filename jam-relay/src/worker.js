@@ -2,6 +2,8 @@ import {DurableObject} from 'cloudflare:workers';
 import {CODE,TOKEN,track,snapshot,control,randomCode,secret} from './protocol.mjs';
 import {shareRequest,SHARE_ID} from './playlist-share.mjs';
 import {juice} from './juice.mjs';
+import {deviceRequest} from './device-relay.mjs';
+export {DeviceSession} from './device-relay.mjs';
 const ORIGINS=new Set(['https://usevibefy.online','https://www.usevibefy.online','https://vibefy-neon.vercel.app']);
 const json=(value,status=200,origin='https://usevibefy.online')=>Response.json(value,{status,headers:{'Cache-Control':'no-store','Access-Control-Allow-Origin':origin,'Vary':'Origin'}});
 export default {
@@ -14,6 +16,7 @@ export default {
     if(url.pathname==='/health')return respond({service:'Vibefy Jam',protocol:2});
     const ip=request.headers.get('CF-Connecting-IP')||'unknown';
     if(!(await env.LIMITER.limit({key:ip})).success)return respond({error:'Too many connection attempts. Try again later.'},429);
+    if(url.pathname.startsWith('/devices/'))return deviceRequest(request,env,respond);
     const share=url.pathname.match(/^\/shares\/([a-f0-9]{32})(?:\/revoke)?$/);
     if(share){const result=await env.SHARES.get(env.SHARES.idFromName(share[1])).fetch(request);const headers=new Headers(result.headers);headers.set('Access-Control-Allow-Origin',origin||'https://vibefy-neon.vercel.app');headers.set('Access-Control-Expose-Headers','ETag');headers.set('Vary','Origin');return new Response(result.body,{status:result.status,headers});}
     if(url.pathname.startsWith('/juice/'))return juice(request,respond);
@@ -90,14 +93,18 @@ export class JamRoom extends DurableObject {
       if(changed||now-(this.room.persisted||0)>=30000){this.room.persisted=now;await this.ctx.storage.put('room',this.room);}
       this.broadcast(this.state());return;
     }
-    if(p.type==='add'){
+    if(p.type==='add'||p.type==='add_many'){
       if(now-(a.lastAdd||0)<2000||(a.additions||0)>=100){this.send(ws,{type:'error',message:'Please wait before adding more songs'});return;}
-      a.lastAdd=now;a.additions=(a.additions||0)+1;ws.serializeAttachment(a);
-      const t=track(p.track);if(!t||this.room.queue.length>=100){this.send(ws,{type:'error',message:'Queue is full or track is unsupported'});return;}
+      const requested=p.type==='add'?[p.track]:p.tracks;
+      if(!Array.isArray(requested)||requested.length>40){this.send(ws,{type:'error',message:'Choose up to 40 songs at a time'});return;}
+      const limit=Math.max(0,Math.min(100-(a.additions||0),100-this.room.queue.length));
+      const tracks=requested.map(track).filter(Boolean).slice(0,limit);
+      if(!tracks.length){this.send(ws,{type:'error',message:'Queue is full or track is unsupported'});return;}
       const hosts=this.ctx.getWebSockets().filter(s=>s.deserializeAttachment()?.role==='host');
       if(!hosts.length){this.send(ws,{type:'error',message:'Host is disconnected'});return;}
-      for(const host of hosts)this.send(host,{type:'add',track:t});
-      this.send(ws,{type:'notice',message:'Song sent to the host queue'});return;
+      a.lastAdd=now;a.additions=(a.additions||0)+tracks.length;ws.serializeAttachment(a);
+      for(const host of hosts)for(const track of tracks)this.send(host,{type:'add',track});
+      this.send(ws,{type:'notice',message:tracks.length===1?'Song sent to the host queue':`${tracks.length} songs sent to the host queue`});return;
     }
     if(p.type==='control'){
       const hosts=this.ctx.getWebSockets().filter(s=>s.deserializeAttachment()?.role==='host');

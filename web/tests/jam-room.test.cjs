@@ -41,7 +41,7 @@ test('Jam volume uses the same audio/provider controls, saves the level and rest
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{value:0,setAttribute(){}});return nodes.get(id);};
  const output={audio:{volume:0},embedded:[],soundcloud:[],stored:null};
  const c={$,audio:output.audio,embedded:{setVolume:n=>output.embedded.push(n)},soundcloud:{setVolume:n=>output.soundcloud.push(n)},window:{vibefyUI:{setIcon(){}}},localStorage:{getItem:()=>null,setItem:(key,value)=>output.stored=value},Number,Math};
- vm.createContext(c);vm.runInContext(read('player.js').slice(read('player.js').indexOf('let preferredVolume=')),c);
+ vm.createContext(c);vm.runInContext(read('player.js').slice(read('player.js').indexOf('let preferredVolume='),read('player.js').indexOf('// Liked songs use')),c);
  $('volume').value=37;$('volume').oninput();assert.equal(output.audio.volume,.37);assert.equal($('jam-volume-value').textContent,'37%');
  $('volume-toggle').onclick();assert.equal(output.audio.volume,0);$('volume-toggle').onclick();assert.equal(output.audio.volume,.37);
  vm.runInContext('setVolume(Infinity)',c);

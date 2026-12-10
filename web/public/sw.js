@@ -1,4 +1,4 @@
-const CACHE='vibefy-shell-130';
+const CACHE='vibefy-shell-149';
 async function offlineAudio(request){
  const cache=await caches.open('vibefy-offline-audio-v1');
  const file=await cache.match(request.url);
@@ -16,7 +16,7 @@ async function offlineAudio(request){
  return new Response(blob.slice(start,end+1,mime),{status:206,headers:{...headers,
   'Content-Range':'bytes '+start+'-'+end+'/'+size,'Content-Length':String(end-start+1)}});
 }
-const SHELL=['/mobile-media.js','/phone-gestures.js','/phone-player.js','/phone-player.css','/offline-playlists.js','/listening-stats.js','/unreleased-world.js','/audio-catalog.js','/browser-sessions.js','/browser-audio-session.js','/native-playback.js','/phone-experience.js','/phone-experience.css','/install-app.js','/install-app.css','/web','/app','/phone','/device.js','/youtube-account.js','/web-library.js','/playlist-share.js','/playlist-scanner.js','/mobile-mods.js','/mobile.css','/web.css','/workspace.css','/native-ui.css','/jam-player.css','/jam-room.css','/jam-room.js','/native-ui.js','/web-settings.js','/assets/ui-icons.svg','/player.js','/jam.js','/source-player.js','/embedded-player.js','/player.css','/style.css','/assets/icon.png','/manifest.webmanifest'];
+const SHELL=['/device-sync.js','/mobile-media.js','/phone-gestures.js','/phone-player.js','/phone-player.css','/offline-playlists.js','/listening-stats.js','/unreleased-world.js','/audio-catalog.js','/browser-sessions.js','/browser-audio-session.js','/native-playback.js','/phone-experience.js','/phone-experience.css','/install-app.js','/install-app.css','/web','/app','/phone','/device.js','/youtube-account.js','/web-library.js','/playlist-share.js','/playlist-scanner.js','/mobile-mods.js','/mobile.css','/web.css','/workspace.css','/native-ui.css','/jam-player.css','/jam-room.css','/jam-room.js','/native-ui.js','/web-settings.js','/assets/ui-icons.svg','/player.js','/jam.js','/source-player.js','/embedded-player.js','/player.css','/style.css','/assets/icon.png','/manifest.webmanifest'];
 const playerRoutes=new Set(['/web','/app','/phone']);
 async function installShell(){
  const cache=await caches.open(CACHE);

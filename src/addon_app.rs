@@ -2,6 +2,231 @@ use super::*;
 use crate::addons::{Command as AddonCommand, Id};
 
 impl App {
+    pub(crate) fn toggle_device_sync(&mut self) {
+        if let Some(session) = self.device_sync.as_mut()
+            && self.music_accounts[0].connected
+            && session.snapshot().is_some_and(|snapshot| snapshot.state.output.as_deref() == Some(&session.id))
+        {
+            session.disconnecting = true;
+            self.backend.player(crate::player::PlayerCommand::SetPlaying(false));
+            return;
+        }
+        if self.device_sync.take().is_some() {
+            self.backend.player(crate::player::PlayerCommand::SetPlaying(false));
+        } else if self.addons.jam.is_some() {
+            self.toast("Leave Listen Together before connecting your devices.");
+        } else if !self.music_accounts[0].connected {
+            self.toast("Connect YouTube to use device sync.");
+        } else if let Ok(proxy) = self.settings.proxy_config() {
+            self.device_sync = Some(crate::device_sync::Session::connect(self.dirs.config.clone(), proxy));
+        }
+    }
+
+    pub(crate) fn share_current_device_queue(&mut self) {
+        let tracks = &self.local.queue_tracks;
+        let queue = tracks.iter().map(crate::device_sync::track).collect::<Option<Vec<_>>>();
+        let shared = queue.filter(|queue| queue.len() <= 500 && self.local.queue_index < queue.len())
+            .zip(self.device_sync.as_ref())
+            .is_some_and(|(queue, session)| session.send(serde_json::json!({
+                "action":"start","queue":queue,"index":self.local.queue_index,
+                "position":f64::from(self.local.position_now())/1000.0,
+                "playing":self.local.playback==crate::player::Playback::Playing
+            })));
+        if !shared {
+            self.toast("This queue cannot be shared. Select a supported recording first.");
+        }
+    }
+
+    fn share_device_tracks(&self, tracks: &[crate::player::LocalTrack], index: usize) -> bool {
+        if tracks.len() > 500 || index >= tracks.len() { return false; }
+        let Some(queue) = tracks.iter().map(crate::device_sync::track).collect::<Option<Vec<_>>>() else { return false; };
+        self.device_sync.as_ref().is_some_and(|session| session.send(serde_json::json!({"action":"start","queue":queue,"index":index})))
+    }
+
+    pub(super) fn shared_device_now(&self) -> Option<NowPlaying> {
+        let session = self.device_sync.as_ref()?;
+        let snapshot = session.snapshot()?;
+        let state = snapshot.state;
+        if state.output.as_deref() == Some(&session.id) { return None; }
+        let track = state.queue.get(usize::try_from(state.index).ok()?)?.playback()?;
+        let elapsed = if state.playing {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+            now.saturating_sub(state.updated_at) as f64 / 1000.0
+        } else { 0.0 };
+        let position_ms = ((state.position + elapsed) * 1000.0).clamp(0.0,86_400_000.0) as u32;
+        Some(NowPlaying {
+            local: false, device_name: snapshot.devices.into_iter().find(|device| Some(&device.id)==state.output.as_ref()).map(|device|device.name),
+            device_kind: None, uri: track.uri, id: None, title: track.title, subtitle: String::new(),
+            artists: track.artists, album_name: track.album_name, album_id: None, show_id: None,
+            art_url: track.cover_url, art_small: track.art_small_url, duration_ms: track.duration_ms,
+            position_ms, playing: state.playing, loading: state.handoff.is_some(), shuffle: state.shuffle,
+            repeat: if state.repeat { crate::player::RepeatMode::Context } else { crate::player::RepeatMode::Off },
+            volume_percent: state.volume, can_control: true, can_set_volume: true, is_episode: false, resuming: false,
+        })
+    }
+
+    pub(super) fn handle_device_sync_action(&mut self, action: &Action) -> bool {
+        use serde_json::json;
+        let Some(session) = self.device_sync.as_ref() else { return false; };
+        let Some(snapshot) = session.snapshot() else { return false; };
+        let state = snapshot.state;
+        let packet = match action {
+            Action::TogglePlay if state.index >= 0 => json!({"action":if state.playing {"pause"} else {"play"}}),
+            Action::Next => json!({"action":"next"}),
+            Action::Previous => json!({"action":"previous"}),
+            Action::Seek(ms) => json!({"action":"seek","position":f64::from(*ms)/1000.0}),
+            Action::SeekBy(delta) => json!({"action":"seek","position":(state.position+*delta as f64/1000.0).clamp(0.0,86400.0)}),
+            Action::SetVolume(volume) => json!({"action":"volume","volume":volume}),
+            Action::VolumeBy(delta) => json!({"action":"volume","volume":(i16::from(state.volume)+i16::from(*delta)).clamp(0,100)}),
+            Action::ToggleShuffle | Action::SetShuffle(_) | Action::CycleRepeat | Action::SetRepeat(_) => {
+                let shuffle = match action {
+                    Action::ToggleShuffle => !state.shuffle,
+                    Action::SetShuffle(value) => *value,
+                    _ => state.shuffle,
+                };
+                let repeat = match action {
+                    Action::CycleRepeat => !state.repeat,
+                    Action::SetRepeat(mode) => *mode != crate::player::RepeatMode::Off,
+                    _ => state.repeat,
+                };
+                let mut order = state.order.unwrap_or_else(|| (0..state.queue.len()).collect());
+                if shuffle && !state.shuffle {
+                    use rand::seq::SliceRandom;
+                    order.shuffle(&mut rand::rng());
+                }
+                json!({"action":"modes","shuffle":shuffle,"repeat":repeat,"order":order})
+            }
+            Action::AddToQueue { uri, .. } => {
+                let track = self.find_track_metadata(uri).unwrap_or_else(|| self.placeholder_track(uri));
+                let Some(track) = crate::device_sync::track(&track) else { self.toast("This recording cannot be shared."); return true; };
+                json!({"action":"add","track":track})
+            }
+            Action::QueueMany { songs } => {
+                let tracks = songs.iter().filter_map(|(uri, _)| {
+                    let track = self.find_track_metadata(uri).unwrap_or_else(|| self.placeholder_track(uri));
+                    crate::device_sync::track(&track)
+                }).take(500usize.saturating_sub(state.queue.len())).collect::<Vec<_>>();
+                if tracks.is_empty() { self.toast("No supported tracks can be added to this queue."); return true; }
+                json!({"action":"add-many","tracks":tracks})
+            }
+            Action::ClearQueue => json!({"action":"clear-upcoming"}),
+            Action::RemoveFromQueue { rows } => json!({"action":"remove-many","indices":rows.iter().filter_map(|(index, uri)| {
+                let id = crate::device_sync::track(&self.find_track_metadata(uri).unwrap_or_else(||self.placeholder_track(uri)))?;
+                let ordered = state.upcoming_index(*index)?;
+                state.queue.get(ordered).filter(|track| id["id"].as_str()==Some(&track.id)).map(|_| ordered)
+            }).collect::<Vec<_>>()}),
+            Action::PlayFromRow { context, uri, index } => {
+                let uris = match context {
+                    RowContext::Queue => {
+                        if let Some(physical) = state.upcoming_index(*index as usize) {
+                            session.send(json!({"action":"select","index":physical}));
+                        }
+                        return true;
+                    }
+                    RowContext::Uris(uris) | RowContext::View { uris, .. } => uris.to_vec(),
+                    RowContext::Context { uri: context, .. } => self.context_track_uris(context).unwrap_or_else(|| vec![uri.clone()]),
+                };
+                let start = uris.get(*index as usize).filter(|item| *item == uri).map(|_| *index as usize)
+                    .or_else(|| uris.iter().position(|item| item == uri)).unwrap_or(0);
+                let tracks: Vec<_> = uris.iter().map(|uri| self.find_track_metadata(uri).unwrap_or_else(||self.placeholder_track(uri))).collect();
+                if !self.share_device_tracks(&tracks, start) { self.toast("This queue cannot be shared."); }
+                return true;
+            }
+            Action::PlayUris { uris, index } => {
+                let tracks: Vec<_> = uris.iter().map(|uri| self.find_track_metadata(uri).unwrap_or_else(|| self.placeholder_track(uri))).collect();
+                if !self.share_device_tracks(&tracks, *index as usize) { self.toast("This queue cannot be shared."); }
+                return true;
+            }
+            _ => return false,
+        };
+        if !session.send(packet) { self.toast("Device sync is reconnecting. Try again."); }
+        true
+    }
+
+    fn tick_device_sync(&mut self, ctx: &egui::Context) {
+        use crate::player::{LoadSpec, Playback, PlayerCommand, RepeatMode};
+        use serde_json::json;
+        if self.device_sync.is_some() && !self.music_accounts[0].connected {
+            self.toggle_device_sync();
+            return;
+        }
+        let Some(session) = self.device_sync.as_mut() else { return; };
+        ctx.request_repaint_after(Duration::from_millis(150));
+        let was_output = session.applied.as_ref().is_some_and(|state| state.output.as_deref() == Some(&session.id));
+        let Some(snapshot) = session.snapshot() else {
+            if was_output { self.backend.player(PlayerCommand::SetPlaying(false)); session.applied = None; }
+            if session.disconnecting { self.device_sync = None; }
+            return;
+        };
+        let state = snapshot.state;
+        let output = state.output.as_deref() == Some(&session.id);
+        if session.disconnecting {
+            if !output {
+                self.device_sync = None;
+            } else if self.local.playback == Playback::Playing || self.local.loading {
+                self.backend.player(PlayerCommand::SetPlaying(false));
+            } else if session.released != Some(state.revision)
+                && session.send(json!({"action":"detach-output","position":f64::from(self.local.position_now())/1000.0}))
+            {
+                session.released = Some(state.revision);
+            }
+            return;
+        }
+        if output && state.handoff.is_some() {
+            if self.local.playback == Playback::Playing || self.local.loading {
+                self.backend.player(PlayerCommand::SetPlaying(false));
+            } else if session.released != Some(state.revision)
+                && session.send(json!({"action":"release-output","position":f64::from(self.local.position_now())/1000.0}))
+            {
+                session.released = Some(state.revision);
+            }
+            session.applied = Some(state);
+            return;
+        }
+        if session.applied.as_ref().is_some_and(|old| old.revision == state.revision) {
+            if output && !self.local.loading && session.applied_at.elapsed() > Duration::from_secs(2)
+                && let Some(local) = self.local.track.as_ref().and_then(crate::device_sync::track)
+                && let Some(index) = state.queue.iter().position(|track| local["id"].as_str() == Some(&track.id))
+                && state.index != index as i32
+                && session.send(json!({"action":"output-state","id":local["id"],"index":index,
+                    "position":f64::from(self.local.position_now())/1000.0,"playing":self.local.playback==Playback::Playing}))
+            {
+                session.applied_at = Instant::now();
+            }
+            return;
+        }
+        if !output || state.index < 0 {
+            if was_output || session.applied.is_none() { self.backend.player(PlayerCommand::SetPlaying(false)); }
+            session.applied = Some(state);
+            self.refresh_queue(false);
+            return;
+        }
+        let order = state.order.clone().unwrap_or_else(|| (0..state.queue.len()).collect());
+        let Some(index) = order.iter().position(|index| *index == state.index as usize) else { return; };
+        let Some(tracks) = order.iter().map(|index| state.queue.get(*index)?.playback()).collect::<Option<Vec<_>>>() else { return; };
+        let seconds = state.position + if state.playing { snapshot.now.saturating_sub(state.updated_at) as f64 / 1000.0 } else { 0.0 };
+        let position_ms = (seconds * 1000.0).clamp(0.0,86_400_000.0) as u32;
+        let repeat = if state.repeat { RepeatMode::Context } else { RepeatMode::Off };
+        if !was_output || self.local.queue_tracks.iter().map(|track| &track.uri).ne(tracks.iter().map(|track| &track.uri))
+            || self.local.queue_index != index
+        {
+            self.backend.player(PlayerCommand::Load(LoadSpec {
+                play: state.playing, autoplay: true, position_ms,
+                uris: tracks.iter().map(|track| track.uri.clone()).collect(),
+                offset_index: Some(index as u32), track: Some(tracks[index].clone()),
+                queue_tracks: tracks, shuffle: Some(false), repeat: Some(repeat), ..Default::default()
+            }));
+        } else {
+            if self.local.position_now().abs_diff(position_ms) > 700 { self.backend.player(PlayerCommand::Seek(position_ms)); }
+            self.backend.player(PlayerCommand::SetPlaying(state.playing));
+            if self.local.repeat != repeat { self.backend.player(PlayerCommand::Repeat(repeat)); }
+        }
+        self.backend.player(PlayerCommand::Volume(percent_to_volume(state.volume)));
+        session.applied_at = Instant::now();
+        session.applied = Some(state);
+        self.refresh_queue(false);
+    }
+
     pub(super) fn receive_addon_result(
         &mut self,
         request: u64,
@@ -36,6 +261,10 @@ impl App {
     }
 
     pub(super) fn apply_addon(&mut self, command: AddonCommand, ctx: &egui::Context) {
+        if self.device_sync.is_some() && matches!(command, AddonCommand::Host | AddonCommand::Join(_) | AddonCommand::PairNearby(_)) {
+            self.toast("Disconnect device sync before starting or joining Jam.");
+            return;
+        }
         match command {
             AddonCommand::ReloadNow => {
                 self.addons
@@ -440,6 +669,11 @@ impl App {
         if index >= tracks.len() || tracks.len() > 20_000 {
             return false;
         }
+        if play && self.device_sync.as_ref().is_some_and(|session| session.snapshot().is_some()) {
+            let shared = self.share_device_tracks(&tracks, index);
+            if !shared { self.addons.message = Some("This queue cannot be shared.".into()); }
+            return shared;
+        }
         if tracks.iter().any(|t| {
             !(crate::jam::Snapshot {
                 track: t.clone(),
@@ -479,6 +713,7 @@ impl App {
         true
     }
     pub(super) fn tick_addons(&mut self, ctx: &egui::Context) {
+        self.tick_device_sync(ctx);
         self.tick_mod_tempo();
         if self.addons.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.leave_addon_fullscreen(ctx);
@@ -512,13 +747,17 @@ impl App {
             }
             return;
         }
-        if let Some(received) = session.take() {
+        let received = session.take();
+        if let Some(received) = received {
             self.addons.pending_sync = Some(received);
         }
         let (connected, waiting) = {
             let state = session.shared.lock().unwrap();
             (state.connected, state.host_waiting)
         };
+        if connected && self.show_queue_panel {
+            self.refresh_queue(false);
+        }
         if !connected || waiting {
             if self.addons.pending_sync.is_some()
                 && self
@@ -548,15 +787,6 @@ impl App {
         };
         let now = self.now_playing();
         if now.as_ref().is_none_or(|n| n.uri != snapshot.track.uri) {
-            if !snapshot.playing {
-                if now
-                    .as_ref()
-                    .is_some_and(|n| n.local && n.playing && !n.loading)
-                {
-                    self.backend.player(crate::player::PlayerCommand::Toggle);
-                }
-                return;
-            }
             if self
                 .addons
                 .active_tracks
@@ -569,6 +799,9 @@ impl App {
             return;
         }
         let now = now.unwrap();
+        if snapshot.track.cover_url.is_some() && snapshot.track.cover_url != now.art_url {
+            self.backend.player(crate::player::PlayerCommand::UpdateMetadata(snapshot.track.clone()));
+        }
         if now.loading {
             return;
         }
