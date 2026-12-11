@@ -16,6 +16,7 @@ pub(crate) struct Track {
     title: String,
     artist: String,
     duration: f64,
+    image: Option<String>,
 }
 
 impl Track {
@@ -27,13 +28,21 @@ impl Track {
         } else if let Some(id) = self.id.strip_prefix("jv:") {
             format!("vibefy:juicevault:{id}")
         } else { return None };
+        let cover = self.image.as_deref().filter(|url| public_cover(url)).map(str::to_owned)
+            .or_else(|| self.id.strip_prefix("jv:").map(|id| format!("https://api.juicevault.xyz/cdn/music/covers/{id}")));
         Some(LocalTrack {
             uri, title: self.title.clone(), name: self.title.clone(),
             artists: vec![ArtistRef { name: self.artist.clone(), ..Default::default() }],
             duration_ms: (self.duration * 1000.0).clamp(0.0, 86_400_000.0) as u32,
+            cover_url: cover.clone(), art_url: cover.clone(), art_small_url: cover,
             ..Default::default()
         })
     }
+}
+
+fn public_cover(url: &str) -> bool {
+    url.len() <= 384 && crate::addons::safe_art_url(url)
+        && reqwest::Url::parse(url).is_ok_and(|url| url.query().is_none() && url.fragment().is_none())
 }
 
 pub(crate) fn track(track: &LocalTrack) -> Option<Value> {
@@ -48,13 +57,20 @@ pub(crate) fn track(track: &LocalTrack) -> Option<Value> {
         }
         format!("spotify:{id}")
     } else { return None };
-    Some(json!({"id":id,"title":track.title,"artist":track.artist_names(),"duration":f64::from(track.duration_ms)/1000.0}))
+    let image = [track.cover_url.as_deref(), track.art_url.as_deref(), track.art_small_url.as_deref()]
+        .into_iter().flatten().find(|url| public_cover(url));
+    Some(json!({"id":id,"title":track.title,"artist":track.artist_names(),"duration":f64::from(track.duration_ms)/1000.0,"image":image}))
 }
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct State {
     pub revision: u64,
-    pub queue: Vec<Track>,
+    #[serde(default, deserialize_with = "decode_queue")]
+    pub queue: Arc<[Track]>,
+    #[serde(default, rename = "queueVersion")]
+    pub queue_version: u64,
+    #[serde(default, rename = "seekVersion")]
+    pub seek_version: u64,
     pub index: i32,
     pub position: f64,
     #[serde(rename = "updatedAt")]
@@ -68,7 +84,22 @@ pub(crate) struct State {
     pub volume: u8,
 }
 
+fn decode_queue<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Arc<[Track]>, D::Error> {
+    Vec::<Track>::deserialize(data).map(Arc::from)
+}
+
 impl State {
+    pub fn playback_position(&self, now: u64) -> u32 {
+        let age_ms = if self.playing { now.saturating_sub(self.updated_at) } else { 0 };
+        let duration = usize::try_from(self.index).ok().and_then(|index| self.queue.get(index))
+            .map(|track| track.duration).filter(|duration| *duration > 0.0).unwrap_or(86_400.0);
+        (self.position.mul_add(1000.0, age_ms as f64).clamp(0.0, duration * 1000.0)) as u32
+    }
+
+    pub fn duration(&self, index: usize) -> f64 {
+        self.queue.get(index).map_or(0.0, |track| track.duration)
+    }
+
     pub fn upcoming_index(&self, row: usize) -> Option<usize> {
         let order = self.order.clone().unwrap_or_else(|| (0..self.queue.len()).collect());
         let start = order.iter().position(|index| *index as i32 == self.index).map_or(0, |index| index + 1);
@@ -87,12 +118,22 @@ pub(crate) struct Snapshot {
     pub state: State,
     pub devices: Vec<Device>,
     pub now: u64,
+    #[serde(skip)]
+    pub received: Option<Instant>,
+}
+
+impl Snapshot {
+    pub fn position(&self) -> u32 {
+        let since_packet = self.received.map_or(0, |received| received.elapsed().as_millis() as u64);
+        self.state.playback_position(self.now.saturating_add(since_packet))
+    }
 }
 
 #[derive(Default)]
 struct Shared {
     snapshot: Option<Snapshot>,
     status: String,
+    needs_google: bool,
 }
 
 pub(crate) struct Session {
@@ -105,6 +146,9 @@ pub(crate) struct Session {
     pub applied_at: Instant,
     pub disconnecting: Option<Instant>,
     pub needs_snapshot: bool,
+    pub seeded_empty_revision: Option<u64>,
+    pub pending_seek: Option<(u64, u64, i32, u32, Instant)>,
+    pub pending_volume: Option<(u8, Instant)>,
 }
 
 impl Drop for Session {
@@ -112,13 +156,31 @@ impl Drop for Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn empty_fixture() -> (Self, mpsc::Receiver<Value>) {
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let snapshot = serde_json::from_value(json!({
+            "state": {"revision": 0, "queue": [], "index": -1, "position": 0.0,
+                "updatedAt": 0, "playing": false, "shuffle": false, "repeat": false, "volume": 80},
+            "devices": [], "now": 0
+        })).unwrap();
+        let session = Self {
+            id: Self::new_id(), shared: Arc::new(Mutex::new(Shared {
+                snapshot: Some(snapshot), ..Shared::default()
+            })), sender, stop: Arc::new(AtomicBool::new(false)), applied: None, released: None,
+            applied_at: Instant::now(), disconnecting: None, needs_snapshot: true,
+            seeded_empty_revision: None, pending_seek: None, pending_volume: None,
+        };
+        (session, receiver)
+    }
+
     pub fn new_id() -> String {
         let raw = format!("{:032x}", rand::random::<u128>());
         format!("{}-{}-{}-{}-{}", &raw[..8], &raw[8..12], &raw[12..16], &raw[16..20], &raw[20..])
     }
 
-    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), snapshot: None }));
+    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig, ctx: egui::Context) -> Self {
+        let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Shared::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(24);
         let (background, cancelled, identity) = (shared.clone(), stop.clone(), id.clone());
@@ -128,51 +190,80 @@ impl Session {
                 return;
             };
             while !cancelled.load(Ordering::Relaxed) {
-                let result = runtime.block_on(ticket(&config, &proxy))
-                    .and_then(|ticket| run(&identity, &ticket, &background, &receiver, &cancelled));
+                let ticket = runtime.block_on(ticket(&config, &proxy));
+                let needs_google = matches!(&ticket, Ok(None));
+                if let Ok(Some(ticket)) = ticket {
+                    background.lock().unwrap().needs_google = false;
+                    let _ = run(&identity, &ticket, &background, &receiver, &cancelled, &ctx);
+                }
                 let mut status = background.lock().unwrap();
                 status.snapshot = None;
-                status.status = if result.is_err() { "Device sync unavailable. Reconnecting…".into() } else { "Disconnected".into() };
+                status.needs_google = needs_google;
+                status.status = if needs_google {
+                    "Sign in with the same Google account as your other devices."
+                } else {
+                    "Reconnecting to Vibefy Connect…"
+                }.into();
                 drop(status);
+                ctx.request_repaint();
                 while receiver.try_recv().is_ok() {}
-                for _ in 0..15 {
+                for _ in 0..150 {
                     if cancelled.load(Ordering::Relaxed) { return; }
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
         });
-        Self { id, shared, sender, stop, applied: None, released: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true }
+        Self { id, shared, sender, stop, applied: None, released: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> { self.shared.lock().unwrap().snapshot.clone() }
     pub fn status(&self) -> String { self.shared.lock().unwrap().status.clone() }
+    pub fn needs_google(&self) -> bool { self.shared.lock().unwrap().needs_google }
+    pub fn displayed_volume(&self, state: &State) -> u8 {
+        self.pending_volume.filter(|(_, since)| since.elapsed() < Duration::from_secs(2))
+            .map_or(state.volume, |(volume, _)| volume)
+    }
+
+    pub fn displayed_position(&self, snapshot: &Snapshot) -> u32 {
+        let state = &snapshot.state;
+        if let Some((_, queue_version, index, position, since)) = self.pending_seek
+            && queue_version == state.queue_version && index == state.index
+            && since.elapsed() < Duration::from_secs(2)
+        {
+            return if state.playing { position.saturating_add(since.elapsed().as_millis() as u32) } else { position };
+        }
+        snapshot.position()
+    }
+
     pub fn send_at(&self, revision: u64, mut command: Value) -> bool {
         command["revision"] = json!(revision);
         self.sender.try_send(command).is_ok()
     }
 }
 
-async fn ticket(config: &std::path::Path, proxy: &ProxyConfig) -> anyhow::Result<String> {
+async fn ticket(config: &std::path::Path, proxy: &ProxyConfig) -> anyhow::Result<Option<String>> {
     let session = crate::music_accounts::youtube_session(config, proxy).await?;
-    let (_, token) = session.stats_token(proxy).await?.ok_or_else(|| anyhow::anyhow!("Google connection required"))?;
-    let response: Value = reqwest::Client::builder().timeout(Duration::from_secs(8))
+    let Some((_, token)) = session.stats_token(proxy).await? else { return Ok(None); };
+    let response = reqwest::Client::builder().timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none()).build()?
-        .post(format!("https://{RELAY}/devices/ticket")).bearer_auth(token).send().await?
-        .error_for_status()?.json().await?;
-    response["ticket"].as_str().filter(|ticket| ticket.len() <= 256)
-        .map(str::to_owned).ok_or_else(|| anyhow::anyhow!("Invalid device session ticket"))
+        .post(format!("https://{RELAY}/devices/ticket")).bearer_auth(token).send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED { return Ok(None); }
+    let response: Value = response.error_for_status()?.json().await?;
+    let ticket = response["ticket"].as_str().filter(|ticket| ticket.len() <= 256)
+        .ok_or_else(|| anyhow::anyhow!("Invalid device session ticket"))?;
+    Ok(Some(ticket.to_owned()))
 }
 
-fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool, ctx: &egui::Context) -> anyhow::Result<()> {
     let mut request = format!("wss://{RELAY}/devices/session").into_client_request()?;
     request.headers_mut().insert("Sec-WebSocket-Protocol", format!("vibefy-device, {ticket}").parse()?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(600_000));
     let (mut socket, _) = tungstenite::client::connect_with_config(request, Some(config), 0)?;
     if let MaybeTlsStream::Rustls(stream) = socket.get_mut() {
-        stream.sock.set_read_timeout(Some(Duration::from_millis(150)))?;
+        stream.sock.set_read_timeout(Some(Duration::from_millis(40)))?;
         stream.sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     }
-    socket.send(Message::Text(json!({"type":"hello","id":id,"name":"Vibefy Windows"}).to_string().into()))?;
+    socket.send(Message::Text(json!({"type":"hello","id":id,"name":"Vibefy Windows","compact":true}).to_string().into()))?;
     let mut last_ping = Instant::now();
     let mut last_response = Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -190,12 +281,22 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
                 let mut state = shared.lock().unwrap();
                 match packet["type"].as_str() {
                     Some("session") => {
-                        state.snapshot = Some(serde_json::from_value(packet)?);
+                        let full_queue = packet["state"].get("queue").is_some();
+                        let mut next: Snapshot = serde_json::from_value(packet)?;
+                        if !full_queue {
+                            let previous = state.snapshot.as_ref().filter(|previous| previous.state.queue_version == next.state.queue_version)
+                                .ok_or_else(|| anyhow::anyhow!("Missing Vibefy Connect queue"))?;
+                            next.state.queue = previous.state.queue.clone();
+                        }
+                        next.received = Some(last_response);
+                        state.snapshot = Some(next);
                         state.status = "Connected".into();
                     }
                     Some("command_rejected") => state.status = "Session changed or action unavailable. Try again.".into(),
                     _ => {}
                 }
+                drop(state);
+                ctx.request_repaint();
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => last_response = Instant::now(),

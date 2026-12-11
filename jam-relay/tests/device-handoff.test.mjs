@@ -4,6 +4,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as protocol from '../src/device-session.mjs';
 
+test('device tickets fall back to Google’s alternate endpoint when the first request cannot connect', async () => {
+  const source = readFileSync(new URL('../src/device-relay.mjs', import.meta.url), 'utf8')
+    .replace(/^import .*$/gm, '').replaceAll('export ', '');
+  const requests = [];
+  const verify = vm.runInNewContext(source + ';deviceRequest', {
+    DurableObject: class {}, URL, TextEncoder, AbortController, setTimeout, clearTimeout, crypto,
+    fetch: async (url, options) => {
+      assert.equal(options.redirect, 'manual');
+      requests.push(url);
+      if (requests.length === 1) throw Error('unreachable');
+      return Response.json({ sub: 'synthetic-google-account' });
+    }
+  });
+  const response = await verify(new Request('https://relay.example/devices/ticket', {
+    method: 'POST', headers: { Authorization: 'Bearer fixture-access-token' }
+  }), { DEVICE_SESSION_SECRET: 'test-secret'.repeat(4) }, (body, status = 200) => Response.json(body, { status }));
+  assert.equal(response.status, 200);
+  assert.equal(requests.length, 2);
+  assert.match((await response.json()).ticket, /^[a-f0-9]{64}\.\d{13}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/);
+});
+
 test('network loss never grants a second output before the original device confirms it stopped', async () => {
   const source = readFileSync(new URL('../src/device-relay.mjs', import.meta.url), 'utf8')
     .replace(/^import .*$/gm, '').replaceAll('export ', '');
@@ -19,7 +40,7 @@ test('network loss never grants a second output before the original device confi
     blockConcurrencyWhile(fn) { ready = fn(); }
   });
   await ready;
-  async function connect(id) {
+  async function connect(id, compact = false) {
     let attachment = { id: null };
     const inbox = [];
     const socket = {
@@ -29,15 +50,19 @@ test('network loss never grants a second output before the original device confi
       close() {}
     };
     sockets.push(socket);
-    await room.webSocketMessage(socket, JSON.stringify({ type: 'hello', id }));
+    await room.webSocketMessage(socket, JSON.stringify({ type: 'hello', id, compact }));
     return { id, socket, inbox, command: (action, fields = {}) => room.webSocketMessage(socket,
       JSON.stringify({ action, revision: room.session.revision, ...fields })) };
   }
   const desktop = await connect('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
   await desktop.command('start', { queue: [{ id: 'abcdefghijk', duration: 180 }], index: 0 });
-  const phone = await connect('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+  const phone = await connect('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', true);
   assert.equal(phone.inbox.at(-1).state.output, desktop.id);
   assert.equal(phone.inbox.at(-1).state.queue[0].id, 'abcdefghijk');
+  await phone.command('volume', { volume: 32 });
+  assert.equal(phone.inbox.at(-1).state.volume, 32);
+  assert.equal(Object.hasOwn(phone.inbox.at(-1).state, 'queue'), false);
+  assert.equal(desktop.inbox.at(-1).state.queue[0].id, 'abcdefghijk');
   await phone.command('start', { queue: [{ id: 'bcdefghijkl', duration: 180 }], index: 0 });
   assert.equal(desktop.inbox.at(-1).state.queue[0].id, 'bcdefghijkl');
   assert.equal(room.session.output, desktop.id);
@@ -60,6 +85,30 @@ test('network loss never grants a second output before the original device confi
   assert.equal(room.session.output, desktop.id);
   assert.equal(room.session.playing, true);
   assert.equal(room.session.position, 51);
+});
+
+test('transport changes retain artwork and a seek survives a concurrent volume update', () => {
+  const pc = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const devices = new Map([[pc, {}], [phone, {}]]);
+  const image = 'https://lh3.googleusercontent.com/recording=w320-h320';
+  const queue = [{ id: 'abcdefghijk', image }, { id: 'bcdefghijkl', image: image + '?token=private' }];
+  let state = protocol.applyCommand(protocol.newSession(1000), { action: 'start', revision: 0, queue, index: 0 }, pc, devices, 1000);
+  assert.equal(state.queue[0].image, image);
+  assert.equal(state.queue[1].image, undefined);
+  const version = state.queueVersion;
+  state = protocol.applyCommand(state, { action: 'volume', revision: 1, volume: 20 }, phone, devices, 1100);
+  state = protocol.applyCommand(state, { action: 'seek', revision: 1, position: 40, track: queue[0].id, index: 0 }, pc, devices, 1200);
+  assert.equal(state.position, 40);
+  assert.equal(state.seekVersion, 1);
+  assert.equal(state.queueVersion, version);
+  assert.equal(protocol.applyCommand(state,
+    { action: 'seek', revision: state.revision, position: 50, track: queue[1].id, index: 0 }, pc, devices, 1200), null);
+  state = protocol.applyCommand(state, { action: 'output-state', revision: state.revision,
+    index: 0, id: queue[0].id, playing: true, position: 41, duration: 183 }, pc, devices, 2000);
+  assert.equal(state.queue[0].duration, 183);
+  assert.equal(state.seekVersion, 1);
+  assert.equal(state.queueVersion, version + 1);
 });
 
 test('either device can reorder upcoming tracks without changing the current track or source order', () => {

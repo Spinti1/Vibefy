@@ -467,7 +467,6 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
 fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
     let p = app.palette;
     let mut close = false;
-    let mut link = false;
     let response = egui::Modal::new(egui::Id::new("listening-stats"))
         .frame(egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.outline))
             .corner_radius(MENU_RADIUS).inner_margin(16.0))
@@ -522,8 +521,7 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
                 } else if app.stats_request_pending() {
                     ui.label("Checking sync status…");
                 } else {
-                    ui.label("Sign in with Google to sync across devices.");
-                    link = theme::pill_button(ui, &p, "Sign in with Google", false).clicked();
+                    ui.small("Manage Google access in the YouTube menu to sync your listening stats.");
                     if let Some(message) = &app.music_accounts[0].message {
                         ui.label(message);
                     }
@@ -541,9 +539,6 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
         });
     if close || response.should_close() {
         send(app, Edit::CloseStats);
-    }
-    if link {
-        send(app, Edit::UpgradeStatsGoogle);
     }
 }
 fn playlist_preview(ui: &mut egui::Ui, app: &App, title: &str, subtitle: &str) {

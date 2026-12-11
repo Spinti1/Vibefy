@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.111**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.112**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+
+0.4.112: Faster and steadier Vibefy Connect updates, shared public artwork, Android streaming priority and Google authorization in the YouTube account menu. Android version: 0.2.21.
 
 0.4.111: Automatically join Vibefy Connect on Windows, Android and web with the same Google account. Keep Jam invitations together, preserve the active audio output until transfer, and repair the Windows integration suite. Android version: 0.2.20.
 

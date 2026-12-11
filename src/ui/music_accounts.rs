@@ -9,7 +9,7 @@ pub(crate) fn send(app: &mut App, provider: Provider, action: Action) {
     let start_sync = false;
     app.music_accounts_serial[index] = app.music_accounts_serial[index].wrapping_add(1);
     let state = &mut app.music_accounts[index];
-    if matches!(action, Action::Connect | Action::Login(_)) {
+    if matches!(action, Action::Connect | Action::UpgradeGoogle | Action::Login(_)) {
         state.auth_pending = true;
         state.enable_sync_after_connect = start_sync;
     }
@@ -44,6 +44,15 @@ pub(super) fn cancel(app: &mut App, provider: Provider) {
 pub fn manage_youtube(app: &mut App, ui: &mut egui::Ui) {
     if !app.music_accounts[0].name.is_empty() { ui.strong(&app.music_accounts[0].name); }
     let mut action = None;
+    let account = &app.music_accounts[0];
+    let needs_google = !account.google_identity_ready
+        || app.device_sync.as_ref().is_some_and(|session| session.needs_google());
+    if needs_google {
+        ui.small("Update your Google connection to use your playlists and Vibefy Connect with the same account.");
+        if ui.add_enabled(!account.busy, egui::Button::new("Continue with Google")).clicked() {
+            action = Some(Action::UpgradeGoogle);
+        }
+    }
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(

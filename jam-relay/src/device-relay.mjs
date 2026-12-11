@@ -3,6 +3,10 @@ import { applyCommand, newSession, sessionPosition } from './device-session.mjs'
 
 const PROTOCOL = 'vibefy-device';
 const ID = /^[a-f0-9-]{36}$/;
+const GOOGLE_IDENTITY = [
+  'https://openidconnect.googleapis.com/v1/userinfo',
+  'https://www.googleapis.com/oauth2/v3/userinfo'
+];
 const encoder = new TextEncoder();
 const hex = data => Array.from(new Uint8Array(data), byte => byte.toString(16).padStart(2, '0')).join('');
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -12,24 +16,49 @@ async function signature(secret, text) {
   return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
 }
 
+async function googleIdentity(authorization) {
+  const failures = [];
+  for (const url of GOOGLE_IDENTITY) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const response = await fetch(url, {
+        // This Worker predates support for redirect: 'error'. Manual mode
+        // also keeps the bearer token from ever following a redirect.
+        headers: { Authorization: authorization }, redirect: 'manual', signal: controller.signal
+      });
+      if (response.status === 429 || response.status >= 500 || (response.status >= 300 && response.status < 400)) {
+        failures.push(`http-${response.status}`);
+        continue;
+      }
+      if (!response.ok) return { status: 401 };
+      const { sub } = await response.json();
+      return typeof sub === 'string' && sub.length > 0 && sub.length <= 128
+        ? { status: 200, sub } : { status: 401 };
+    } catch (error) {
+      failures.push(controller.signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid-response' : 'transport');
+      // Try the alternate official endpoint when Google's transport fails.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { status: 503, reason: failures.join(',') };
+}
+
 export async function deviceRequest(request, env, respond) {
   const path = new URL(request.url).pathname;
   const secret = env.DEVICE_SESSION_SECRET;
   if (!secret || secret.length < 32) return respond({ error: 'Device sync is unavailable' }, 503);
   if (path === '/devices/ticket' && request.method === 'POST') {
     const auth = request.headers.get('Authorization') || '';
-    if (!/^Bearer [A-Za-z0-9._~-]{16,2048}$/.test(auth)) return respond({ error: 'Connect Google first' }, 401);
+    if (!/^Bearer [A-Za-z0-9._~+\/-]{16,8192}={0,2}$/.test(auth)) return respond({ error: 'Connect Google first' }, 401);
     try {
-      const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
-        headers: { Authorization: auth }, redirect: 'error', signal: AbortSignal.timeout(8000)
-      });
-      if (!response.ok) return respond({ error: 'Google account could not be verified' }, response.status >= 500 ? 503 : 401);
-      const { sub } = await response.json();
-      if (typeof sub !== 'string' || !sub || sub.length > 128) return respond({ error: 'Invalid account' }, 401);
+      const { status, sub, reason } = await googleIdentity(auth);
+      if (!sub) return respond({ error: status === 401 ? 'Google account could not be verified' : 'Google verification unavailable', reason }, status);
       const account = await signature(secret, 'account:' + sub);
       const ticket = account + '.' + (Date.now() + 60000) + '.' + crypto.randomUUID();
       return respond({ ticket: ticket + '.' + await signature(secret, 'ticket:' + ticket) });
-    } catch { return respond({ error: 'Google verification unavailable' }, 503); }
+    } catch { return respond({ error: 'Google verification unavailable', reason: 'identity-processing' }, 503); }
   }
   if (path !== '/devices/session' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
     return respond({ error: 'Not found' }, 404);
@@ -88,11 +117,25 @@ export class DeviceSession extends DurableObject {
 
   broadcast() {
     const devices = [...this.devices().values()].map(({ id, name }) => ({ id, name }));
-    const packet = JSON.stringify({ type: 'session', state: this.session, devices, now: Date.now() });
+    const now = Date.now();
+    const version = this.session.queueVersion ?? 0;
+    let full, compact;
     for (const socket of this.ctx.getWebSockets()) {
-      if (socket.deserializeAttachment()?.id) {
-        try { socket.send(packet); } catch {}
-      }
+      const peer = socket.deserializeAttachment();
+      if (!peer?.id) continue;
+      try {
+        if (peer.compact && peer.queueVersion === version) {
+          if (!compact) {
+            const state = { ...this.session, queue: undefined };
+            compact = JSON.stringify({ type: 'session', state, devices, now });
+          }
+          socket.send(compact);
+        } else {
+          full ??= JSON.stringify({ type: 'session', state: this.session, devices, now });
+          socket.send(full);
+          if (peer.compact) socket.serializeAttachment({ ...peer, queueVersion: version });
+        }
+      } catch {}
     }
   }
 
@@ -114,12 +157,12 @@ export class DeviceSession extends DurableObject {
       const name = typeof message.name === 'string' ? message.name.slice(0, 60) : 'Vibefy';
       const localTracks = Array.isArray(message.localTracks) ? message.localTracks.slice(0, 500)
         .filter(id => typeof id === 'string' && /^local:[a-f0-9]{64}$/.test(id)) : [];
-      socket.serializeAttachment({ id: message.id, name, localTracks, window: Date.now(), messages: 0 });
+      socket.serializeAttachment({ id: message.id, name, localTracks, compact: message.compact === true, window: Date.now(), messages: 0 });
       return this.broadcast();
     }
     const now = Date.now();
     if (now - peer.window >= 1000) { peer.window = now; peer.messages = 0; }
-    if (++peer.messages > 12) return socket.close(1008, 'Too many commands');
+    if (++peer.messages > 30) return socket.close(1008, 'Too many commands');
     socket.serializeAttachment(peer);
     if (message?.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' })); return; }
     const next = applyCommand(this.session, message, peer.id, this.devices(), now);

@@ -17,6 +17,7 @@
   let socket, wanted = false, retry, state, generation = 0, clockBase = 0;
   let ignoreNativeUntil = 0, lastNativeUpdate = 0, nativeUpdateTimer;
   let accountRevision, jamPending = false, detach, heartbeat;
+  let pendingSeek, lastDevices = '';
   const bridge = () => window.vibefyPlayerBridge;
 
   function position() {
@@ -28,6 +29,14 @@
   function command(action, fields = {}) {
     if (!wanted || !state) return false;
     if (socket?.readyState === WebSocket.OPEN) {
+      if (action === 'seek') {
+        const track = state.queue[state.index];
+        if (!track || !Number.isFinite(fields.position)) return false;
+        const position = Math.max(0, Math.min(track.duration || 86400, fields.position));
+        fields = { position, track: track.id, index: state.index };
+        pendingSeek = { position, track: track.id, index: state.index,
+          version: state.seekVersion ?? 0, at: performance.now() };
+      }
       socket.send(JSON.stringify({ ...fields, action, revision: state.revision }));
     } else status.textContent = 'Reconnecting…';
     return true;
@@ -43,6 +52,8 @@
     socket?.close();
     socket = null;
     state = null;
+    pendingSeek = null;
+    lastDevices = '';
     outputs.replaceChildren();
     status.textContent = window.vibefyYouTube?.connected ? 'Vibefy Connect is paused during Jam.' :
       'Sign in with the same Google account on your devices.';
@@ -62,7 +73,7 @@
           if (performance.now() - lastResponse > 25000) ws.close();
           else ws.send(JSON.stringify({ type: 'ping' }));
         }, 10000);
-        ws.send(JSON.stringify({ type: 'hello', id, name: window.vibefyNativeInfo?.platform === 'android' ? 'Android' :
+        ws.send(JSON.stringify({ type: 'hello', id, compact: true, name: window.vibefyNativeInfo?.platform === 'android' ? 'Android' :
           window.vibefyPhone ? 'Phone browser' : 'Desktop browser' }));
       };
       ws.onmessage = event => {
@@ -81,14 +92,29 @@
         const previous = firstSnapshot?null:state;
         firstSnapshot=false;
         if (previous?.revision !== packet.state.revision) {
+          if (!Array.isArray(packet.state.queue)) {
+            if (!previous || previous.queueVersion !== packet.state.queueVersion) { ws.close(); return; }
+            packet.state.queue = previous.queue;
+          }
           state = packet.state;
-          clockBase = performance.now() - Math.max(0, packet.now - state.updatedAt);
-          ignoreNativeUntil = performance.now() + 1200;
+          const now = performance.now();
+          clockBase = now - Math.max(0, packet.now - state.updatedAt);
+          if (!previous || previous.seekVersion !== state.seekVersion || previous.index !== state.index ||
+              previous.output !== state.output || previous.playing !== state.playing) {
+            ignoreNativeUntil = now + 850;
+          }
+          if (pendingSeek && (state.index !== pendingSeek.index || state.queue[state.index]?.id !== pendingSeek.track ||
+              (state.seekVersion ?? 0) > pendingSeek.version && Math.abs(state.position - pendingSeek.position) < 1.2)) {
+            pendingSeek = null;
+          }
         }
         if (detach && state.output !== id) { detach.finish(true); return; }
         status.textContent = state.handoff ? 'Waiting for the previous device to stop playback…' :
           state.output === id && state.playing ? 'Playing on this device' : 'Connected to your session';
-        outputs.replaceChildren(...packet.devices.map(device => {
+        const devices = JSON.stringify([packet.devices, state.output, Boolean(state.handoff)]);
+        if (devices !== lastDevices) {
+          lastDevices = devices;
+          outputs.replaceChildren(...packet.devices.map(device => {
           const button = document.createElement('button');
           button.className = 'button small';
           button.type = 'button';
@@ -96,13 +122,16 @@
           button.disabled = state.output === device.id || Boolean(state.handoff);
           button.setAttribute('aria-pressed', String(state.output === device.id));
           button.onclick = () => command('transfer', { device: device.id });
-          return button;
-        }));
+            return button;
+          }));
+        }
         if (state.handoff && state.output === id) {
           if (previous?.revision === state.revision) return;
-          const revision = state.revision;
+          const target = state.handoff.device;
           window.vibefyPlayerBridge.confirmDeviceOutputStopped().then(position => {
-            if (ws === socket && state?.revision === revision) command('release-output', { position });
+            if (ws === socket && state?.output === id && state.handoff?.device === target) {
+              command('release-output', { position });
+            }
           }).catch(() => { status.textContent = 'Could not confirm playback stopped. Reconnect this device.'; });
         } else if (state.index >= 0 || previous?.index >= 0) {
           bridge().applyDeviceSession(state, previous, id, packet.now);
@@ -173,7 +202,14 @@
       jamPending = false;
       syncAccount();
     },
+    active: () => wanted && Boolean(state),
     isOutput: () => !state || state.output === id,
+    seekPreview() {
+      if (!pendingSeek || !state) return null;
+      const elapsed = performance.now() - pendingSeek.at;
+      if (elapsed >= 2000) return null;
+      return pendingSeek.position + (state.playing ? elapsed / 1000 : 0);
+    },
     remoteTransport: () => state && state.output !== id && state.index >= 0 ?
       { paused: !state.playing, position: position() } : null,
     toggle: () => state?.index >= 0 && command(state.playing ? 'pause' : 'play')
@@ -181,16 +217,20 @@
   syncAccount();
   document.addEventListener('vibefy-native-state', event => {
     const native = event.detail;
-    if (jamPending || state?.output !== id || native.error || native.ended ||
-        state.queue[native.index]?.id !== native.id || !Number.isFinite(native.position)) return;
-    clearTimeout(nativeUpdateTimer);
+    const track = state?.queue[native.index];
+    const logicalId = track?.id === native.id ? native.id :
+      bridge()?.deviceTrackId?.(native.index, native.id);
+    if (jamPending || state?.output !== id || !native.ready || native.error || native.ended ||
+        track?.id !== logicalId || !Number.isFinite(native.position)) return;
     const changedTransport = native.index !== state.index || state.playing === native.paused;
-    if (!changedTransport && Math.abs(native.position - position()) < 2) return;
+    const measuredDuration = !track.duration && Number.isFinite(native.duration) && native.duration > 0;
+    if (!changedTransport && !measuredDuration && Math.abs(native.position - position()) < 2) return;
+    clearTimeout(nativeUpdateTimer);
     const revision = state.revision;
     const report = () => {
       if (state?.revision !== revision || state.output !== id) return;
       lastNativeUpdate = performance.now();
-      command('output-state', { id: native.id, index: native.index, position: native.position, playing: !native.paused });
+      command('output-state', { id: logicalId, index: native.index, position: native.position, playing: !native.paused, duration: native.duration });
     };
     const now = performance.now();
     const wait = Math.max(ignoreNativeUntil - now, lastNativeUpdate + 400 - now);

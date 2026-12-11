@@ -7,11 +7,18 @@ nav_order: 1
 ## Vibefy Connect and Jam
 
 Vibefy Connect joins automatically after Google sign-in or account restoration.
+Older Windows YouTube sessions can still load playlists while lacking the Google
+identity grant that Connect uses. In the YouTube account panel, select
+Continue with Google to upgrade
+the saved account and keep its library. New YouTube connections grant both
+playlist access and the identity needed for Connect in one sign-in.
 Open Playback devices on desktop or Vibefy Connect in web and Android settings
 to choose where audio plays. Devices on the same Google account share the
 song, position, queue and controls. Opening a second device leaves audio on
 the device already playing. Selecting a different output transfers playback
 after the previous output confirms it stopped.
+The account relay runs over the internet, including when both devices are on
+the same Wi-Fi network. Android USB debugging is separate from playback.
 
 Use Jam to listen with other people. Each participant plays audio on their own
 device. Starting or joining Jam pauses Vibefy Connect on that device. Leaving

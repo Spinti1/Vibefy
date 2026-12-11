@@ -568,6 +568,11 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         ui.strong("Vibefy Connect");
                         if let Some(session) = &app.device_sync {
                             ui.small(session.status());
+                            if session.needs_google() && ui.add_enabled(!app.music_accounts[0].busy,
+                                egui::Button::new("Open YouTube account")).clicked()
+                            {
+                                app.actions.push(Action::Personal(crate::personal_library::Action::Show(crate::personal_library::Dialog::YouTube)));
+                            }
                             if let Some(snapshot) = session.snapshot() {
                                 for device in snapshot.devices {
                                     let selected = snapshot.state.output.as_deref() == Some(&device.id);

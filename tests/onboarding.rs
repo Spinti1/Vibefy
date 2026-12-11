@@ -197,6 +197,26 @@ fn connected_accounts_open_home_without_the_old_transfer_wizard() {
 }
 
 #[test]
+fn saved_youtube_account_offers_google_identity_upgrade_only_when_needed() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let mut app = fixture("youtube-account-google-identity");
+    app.music_accounts[0].connected = true;
+    for ready in [false, true] {
+        app.music_accounts[0].google_identity_ready = ready;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            spotifast::ui::music_accounts::manage_youtube(&mut app, ui);
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert_eq!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Continue with Google")), !ready);
+        button(&tree, "Refresh playlists");
+    }
+    app.backend.shutdown();
+}
+
+#[test]
 fn saved_youtube_collection_and_connected_library_have_one_home_tile() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();

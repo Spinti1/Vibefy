@@ -481,7 +481,7 @@ function prepareNextAudio(){
 for(const [event,code] of [['playing','Playing'],['pause','Paused'],['waiting','Buffering'],['ended','Ended']])audio.addEventListener(event,()=>window.vibefyDiagnostics?.record(code));
 audio.addEventListener('playing',()=>{prepareNextAudio();audioStarted=true;clearTimeout(playbackTimer);$('playback-status').textContent='';updatePlay();});audio.addEventListener('pause',()=>{audioStarted=false;if(window.vibefyNativePlayback)scheduleResumeSave();updatePlay();});audio.addEventListener('ended',()=>{if(window.vibefyPreferences?.autoNext!==false&&(!window.vibefyNativePlayback||!window.vibefyJam?.following))advance(1,true,false,!!window.vibefyNativePlayback);else updatePlay();});audio.addEventListener('error',()=>{if(!audio.getAttribute('src')||embedded.active||soundcloud.active)return;if(window.vibefyNativePlayback){window.vibefyDiagnostics?.record('Native error',current()?.id);$('playback-status').textContent='This recording is unavailable.';updatePlay();return;}playbackFailed();});audio.addEventListener('waiting',()=>{audioStarted=false;$('playback-status').textContent='Buffering…';updatePlay();});audio.addEventListener('loadedmetadata',()=>{$('duration').textContent=time(media.duration);$('seek').max=Number.isFinite(media.duration)?media.duration:100;if(pendingAudioSeek?.id===current()?.id&&!embedded.active&&!soundcloud.active){const pending=pendingAudioSeek;pendingAudioSeek=null;if(pending.position>0)audio.currentTime=Math.max(0,Math.min(audio.duration||86400,pending.position));if(pending.paused)audio.pause();else if(audio.paused)audio.play().catch(audioPlayFailed);}});
 let seekingSlider=false,optimisticSeek=null;
-function shownPosition(){const remote=window.vibefyDeviceSync?.remoteTransport();if(remote)return remote.position;if(pendingAudioSeek&&pendingAudioSeek.id===current()?.id&&!embedded.active&&!soundcloud.active)return pendingAudioSeek.position;const actual=media.currentTime;if(optimisticSeek&&optimisticSeek.id===current()?.id&&Date.now()-optimisticSeek.at<2000){const expected=optimisticSeek.position+(media.paused?0:(Date.now()-optimisticSeek.at)/1000);if(Math.abs(actual-expected)>.35)return expected;}optimisticSeek=null;return actual;}
+function shownPosition(){const pending=window.vibefyDeviceSync?.seekPreview?.();if(pending!==null&&pending!==undefined)return pending;const remote=window.vibefyDeviceSync?.remoteTransport();if(remote)return remote.position;if(pendingAudioSeek&&pendingAudioSeek.id===current()?.id&&!embedded.active&&!soundcloud.active)return pendingAudioSeek.position;const actual=media.currentTime;if(optimisticSeek&&optimisticSeek.id===current()?.id&&Date.now()-optimisticSeek.at<2000){const expected=optimisticSeek.position+(media.paused?0:(Date.now()-optimisticSeek.at)/1000);if(Math.abs(actual-expected)>.35)return expected;}optimisticSeek=null;return actual;}
 // Lines are sorted once when loaded. Normal playback stays on the current line,
 // while seeks find the last timestamp at or before the new position.
 function lyricIndex(lines,position,current){
@@ -527,7 +527,7 @@ function updatePosition(){
 }
 audio.addEventListener('timeupdate',updatePosition);
 function seekTo(seconds){
- if(window.vibefyDeviceSync?.command('seek',{position:seconds}))return;
+ if(window.vibefyDeviceSync?.command('seek',{position:seconds})){updatePosition();return;}
   const track = current();
   if (!Number.isFinite(seconds) || !track) return;
   const streamDuration = media.duration;
@@ -702,32 +702,71 @@ window.vibefyPlayerBridge={
   media.pause();
  },
  deviceQueue:()=>index>=0&&queue.length<=500 ? {queue,index,position:shownPosition(),paused:media.paused} : null,
+ deviceTrackId:(at,recording)=>queue[at]?.id===recording&&queue[at].spotifyId ? 'spotify:'+queue[at].spotifyId : recording,
  applyDeviceSession(state,previous,device,serverTime){
   if(previous?.revision===state.revision)return;
   const oldTrack=current();
-  queue=state.queue.map(track=>normalizeTrack(track)||track);
+  const oldIndex=index;
+  const previousTrack=previous?.queue[previous.index];
+  const listed=state.queue[state.index];
+  const queueChanged=!previous || state.queue!==previous.queue && (
+    state.queueVersion===undefined || state.queueVersion!==previous.queueVersion);
+  const orderChanged=queueChanged||JSON.stringify(state.order)!==JSON.stringify(previous?.order);
+  if(queueChanged){
+   queue=state.queue.map((track, at)=>{
+    const earlier=queue[at];
+    const normalized=normalizeTrack(track)||track;
+    const same=previous?.queue[at]?.id===track.id;
+    if(same&&earlier && (earlier.id===track.id||'spotify:'+earlier.spotifyId===track.id)){
+     // Preserve the playable ID and local artwork when a shared Spotify
+     // reference has already been resolved on this device.
+     Object.assign(earlier,{...normalized,id:earlier.id,spotifyId:earlier.spotifyId||normalized.spotifyId,
+       duration:normalized.duration||earlier.duration,
+       image:normalized.image==='/assets/icon.png'?earlier.image:normalized.image});
+     return earlier;
+    }
+    return normalized;
+   });
+  }
   index=state.index;
   queueOrder=state.order;
   shuffle=state.shuffle;
   repeat=state.repeat;
   $('shuffle').setAttribute('aria-pressed',String(shuffle));
   $('repeat').setAttribute('aria-pressed',String(repeat));
-  if(preferredVolume!==state.volume)setVolume(state.volume);
+  if(preferredVolume!==state.volume&&!volumeEditing)setVolume(state.volume);
+  if(state.handoff?.device===device && previous?.handoff?.device!==device &&
+     current()?.id.startsWith('spotify:')&&!navigator.connection?.saveData){
+   void resolvePlaybackTrack(current()).catch(()=>{});
+  }
+  const trackChanged=previousTrack?.id!==listed?.id||oldIndex!==index;
   if(state.output!==device||!current()){
    if(previous?.output===device||!previous){
     lookupSequence++;directAudioSequence++;nativeAudioSequence++;pendingAudioSeek=null;
     media.pause();
    }
-   updateNow();renderQueue(false,false);return;
+   if(trackChanged||queueChanged||previous?.output!==state.output)updateNow();
+   else { updatePlay(); updatePosition(); }
+   if(orderChanged||trackChanged)renderQueue(false,false);
+   return;
   }
   const position=state.position+(state.playing?Math.max(0,serverTime-state.updatedAt)/1000:0);
-  if(previous?.output!==device||oldTrack?.id!==current()?.id||previous?.index!==state.index&&previous?.queue?.length===state.queue.length){
+  if(previous?.output!==device||trackChanged&&oldTrack?.id!==current()?.id||
+     previous?.index!==state.index&&previous?.queue.length===state.queue.length){
    loadCurrent(!state.playing,position);
   }else{
-   if(Math.abs(shownPosition()-position)>0.75)media.currentTime=position;
-   if(!state.playing&&!media.paused)media.pause();
-   if(state.playing&&media.paused)media.play().catch(audioPlayFailed);
-   updateNow();renderQueue();
+   if(previous?.seekVersion!==state.seekVersion){
+    optimisticSeek={id:current().id,position,at:Date.now()};
+    if(pendingAudioSeek?.id===current().id)pendingAudioSeek.position=position;
+    else if(loadedTrackId===current().id)media.currentTime=position;
+   }
+   if(previous?.playing!==state.playing){
+    if(pendingAudioSeek?.id===current().id)pendingAudioSeek.paused=!state.playing;
+    if(!state.playing&&!media.paused)media.pause();
+    if(state.playing&&media.paused&&loadedTrackId===current().id)media.play().catch(audioPlayFailed);
+   }
+   if(orderChanged||trackChanged){updateNow();renderQueue();}
+   else {updatePlay();updatePosition();}
   }
  },
  seek:seekTo,addQueue,
@@ -760,7 +799,31 @@ updateNow();
 
 let preferredVolume=80,lastAudibleVolume=80;try{const stored=localStorage.getItem('vibefy-web-volume');if(stored!==null&&Number.isFinite(Number(stored)))preferredVolume=Math.max(0,Math.min(100,Number(stored)));}catch{}
 function setVolume(value){if(!Number.isFinite(value))return;preferredVolume=Math.round(Math.max(0,Math.min(100,value)));if(preferredVolume>0)lastAudibleVolume=preferredVolume;audio.volume=preferredVolume/100;embedded.setVolume(preferredVolume);soundcloud.setVolume(preferredVolume);$('volume').value=preferredVolume;const readout=$('jam-volume-value');if(readout)readout.textContent=preferredVolume+'%';window.vibefyUI.setIcon($('volume-toggle'),preferredVolume===0?'volume-x':'volume-2');$('volume-toggle').setAttribute('aria-label',preferredVolume===0?'Unmute':'Mute');$('volume-toggle').title=preferredVolume===0?'Unmute':'Mute';try{localStorage.setItem('vibefy-web-volume',String(preferredVolume));}catch{}}
-$('volume').oninput=()=>{const volume=Number($('volume').value);if(!window.vibefyDeviceSync?.command('volume',{volume}))setVolume(volume);};$('volume-toggle').onclick=()=>{const volume=preferredVolume===0?lastAudibleVolume:0;if(!window.vibefyDeviceSync?.command('volume',{volume}))setVolume(volume);};setVolume(preferredVolume);
+let volumeEditing=false, volumeCommit;
+function commitVolume() {
+ if(volumeCommit!==undefined)clearTimeout(volumeCommit);
+ volumeCommit=undefined;
+ volumeEditing=false;
+ const volume=Number($('volume').value);
+ window.vibefyDeviceSync?.command('volume',{volume});
+ setVolume(volume);
+}
+$('volume').oninput=()=>{
+ const volume=Number($('volume').value);
+ if(!window.vibefyDeviceSync?.active?.()){setVolume(volume);return;}
+ volumeEditing=true;
+ const readout=$('jam-volume-value');if(readout)readout.textContent=volume+'%';
+ if(window.vibefyDeviceSync?.isOutput()!==false)setVolume(volume);
+ clearTimeout(volumeCommit);
+ volumeCommit=setTimeout(commitVolume,120);
+};
+$('volume').onchange=commitVolume;
+$('volume').onblur=()=>{if(volumeEditing)commitVolume();};
+$('volume-toggle').onclick=()=>{
+ const volume=preferredVolume===0?lastAudibleVolume:0;
+ window.vibefyDeviceSync?.command('volume',{volume});setVolume(volume);
+};
+setVolume(preferredVolume);
 
 if(window.vibefyNativePlayback){
  document.addEventListener('vibefy-native-track',event=>{

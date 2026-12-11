@@ -23,9 +23,9 @@ function player({ connected = true, id = phone, playingLocally = false } = {}) {
     constructor() { sockets.push(this); }
     send(json) { this.sent.push(JSON.parse(json)); }
     close() { this.readyState = 3; }
-    snapshot(output, revision = 1, index = 0) {
+    snapshot(output, revision = 1, index = 0, patch = {}) {
       this.onmessage({ data: JSON.stringify({ type: 'session', now: 10000,
-        state: { output, revision, queue: index < 0 ? [] : queue, index, position: 37, updatedAt: 10000, playing: index >= 0 },
+        state: { output, revision, queue: index < 0 ? [] : queue, index, position: 37, updatedAt: 10000, playing: index >= 0, queueVersion: 1, seekVersion: 0, ...patch },
         devices: [{ id: pc, name: 'PC' }, { id: phone, name: 'Android' }] }) });
     }
   }
@@ -97,4 +97,26 @@ test('Jam waits for playback release and Connect returns automatically after it 
   connect.resumeAfterJam();
   await settle();
   assert.equal(client.sockets.length, 2);
+});
+
+test('both controllers preview a seek while compact volume updates arrive', async () => {
+  for (const [output, controller] of [[pc, phone], [phone, pc]]) {
+    const client = player({ id: controller });
+    await settle();
+    const [ws] = client.sockets;
+    ws.onopen();
+    assert.equal(ws.sent[0].compact, true);
+    ws.snapshot(output);
+    const connect = client.window.vibefyDeviceSync;
+    assert.equal(connect.command('seek', { position: 72 }), true);
+    assert.deepEqual(ws.sent.at(-1), {
+      action: 'seek', index: 0, position: 72, track: queue[0].id, revision: 1
+    });
+    ws.snapshot(output, 2, 0, { queue: undefined, volume: 43 });
+    assert.equal(connect.seekPreview(), 72);
+    assert.equal(ws.readyState, 1);
+    ws.snapshot(output, 3, 0, { queue: undefined, position: 72, seekVersion: 1 });
+    assert.equal(connect.seekPreview(), null);
+    assert.equal(connect.remoteTransport().position, 72);
+  }
 });

@@ -2969,6 +2969,7 @@ impl App {
                             }
                             let state = &mut self.music_accounts[index];
                             state.connected = !disconnected;
+                            state.google_identity_ready = !disconnected && update.google_identity_ready;
                             state.name = update.name;
                             state.playlists = update.playlists;
                             state.message = None;
@@ -22200,6 +22201,34 @@ mod tests {
         );
         app.reveal_theme_changes = false;
         app
+    }
+
+    #[test]
+    fn device_connect_shares_resumed_playback_after_empty_snapshot() {
+        let mut app = test_app("connect-resume");
+        let ctx = egui::Context::default();
+        let (session, commands) = crate::device_sync::Session::empty_fixture();
+        app.device_sync = Some(session);
+        app.device_sync_account_ready = true;
+        app.music_accounts[0].connected = true;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(), title: "Example".into(),
+            ..Default::default()
+        });
+        app.local.playback = crate::player::Playback::Paused;
+        app.local.position_ms = 25_000;
+        app.tick_addons(&ctx);
+        assert!(commands.try_recv().is_err());
+
+        app.local.playback = crate::player::Playback::Playing;
+        app.tick_addons(&ctx);
+        let start = commands.try_recv().unwrap();
+        assert_eq!(start["action"], "start");
+        assert_eq!(start["queue"][0]["id"], "abcdefghijk");
+        assert_eq!(start["position"], 25.0);
+        app.tick_addons(&ctx);
+        assert!(commands.try_recv().is_err());
+        app.backend.shutdown();
     }
 
     #[test]

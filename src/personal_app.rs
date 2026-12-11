@@ -241,15 +241,6 @@ impl App {
                 }
             }
             Edit::CloseStats => self.personal.stats_open = false,
-            Edit::UpgradeStatsGoogle => {
-                if self.music_accounts[0].connected && !self.music_accounts[0].busy {
-                    crate::ui::music_accounts::send(
-                        self,
-                        crate::music_accounts::Provider::YouTubeMusic,
-                        crate::music_accounts::Action::UpgradeGoogle,
-                    );
-                }
-            }
             Edit::OfflineEstimate(source) => {
                 if self.personal.tasks.values().any(|p| p.fingerprint.starts_with("offline-")) {
                     return;

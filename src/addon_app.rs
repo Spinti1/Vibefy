@@ -14,13 +14,24 @@ impl App {
     }
 
     fn share_local_device_queue(&self, revision: u64) -> bool {
+        let index = self.local.queue_index;
         let tracks = &self.local.queue_tracks;
-        tracks.iter().map(crate::device_sync::track).collect::<Option<Vec<_>>>()
-            .filter(|queue| queue.len() <= 500 && self.local.queue_index < queue.len())
-            .zip(self.device_sync.as_ref())
-            .is_some_and(|(queue, session)| session.send_at(revision, serde_json::json!({
-                "action":"start","queue":queue,"index":self.local.queue_index,
+        let (queue, index) = if index < tracks.len() {
+            let from = index.saturating_sub(100);
+            let queue = tracks.iter().skip(from).take(500)
+                .map(crate::device_sync::track).collect::<Option<Vec<_>>>();
+            (queue, index - from)
+        } else {
+            (None, 0)
+        };
+        let queue = queue.map(|queue| (queue, index)).or_else(||
+            self.local.track.as_ref().and_then(crate::device_sync::track).map(|track| (vec![track], 0))
+        );
+        queue.zip(self.device_sync.as_ref())
+            .is_some_and(|((queue, index), session)| session.send_at(revision, serde_json::json!({
+                "action":"start","queue":queue,"index":index,
                 "position":f64::from(self.local.position_now())/1000.0,
+                "shuffle":self.local.shuffle,
                 "playing":true
             })))
     }
@@ -37,22 +48,19 @@ impl App {
     pub(super) fn shared_device_now(&self) -> Option<NowPlaying> {
         let session = self.device_sync.as_ref()?;
         let snapshot = session.snapshot()?;
-        let state = snapshot.state;
+        let state = &snapshot.state;
         if state.output.as_deref() == Some(&session.id) { return None; }
         let track = state.queue.get(usize::try_from(state.index).ok()?)?.playback()?;
-        let elapsed = if state.playing {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
-            now.saturating_sub(state.updated_at) as f64 / 1000.0
-        } else { 0.0 };
-        let position_ms = ((state.position + elapsed) * 1000.0).clamp(0.0,86_400_000.0) as u32;
+        let cover = track.cover_url.clone().or_else(|| self.local_art(&track.uri));
+        let position_ms = session.displayed_position(&snapshot);
         Some(NowPlaying {
             local: false, device_name: snapshot.devices.into_iter().find(|device| Some(&device.id)==state.output.as_ref()).map(|device|device.name),
             device_kind: None, uri: track.uri, id: None, title: track.title, subtitle: String::new(),
             artists: track.artists, album_name: track.album_name, album_id: None, show_id: None,
-            art_url: track.cover_url, art_small: track.art_small_url, duration_ms: track.duration_ms,
+            art_url: cover.clone(), art_small: cover, duration_ms: track.duration_ms,
             position_ms, playing: state.playing, loading: state.handoff.is_some(), shuffle: state.shuffle,
             repeat: if state.repeat { crate::player::RepeatMode::Context } else { crate::player::RepeatMode::Off },
-            volume_percent: state.volume, can_control: true, can_set_volume: true, is_episode: false, resuming: false,
+            volume_percent: session.displayed_volume(state), can_control: true, can_set_volume: true, is_episode: false, resuming: false,
         })
     }
 
@@ -67,15 +75,31 @@ impl App {
                         | Action::PlayContext { .. } | Action::ShufflePlay(_))
             });
         };
+        let position = session.displayed_position(&snapshot);
         let state = snapshot.state;
         let packet = match action {
             Action::TogglePlay if state.index >= 0 => json!({"action":if state.playing {"pause"} else {"play"}}),
             Action::Next => json!({"action":"next"}),
             Action::Previous => json!({"action":"previous"}),
-            Action::Seek(ms) => json!({"action":"seek","position":f64::from(*ms)/1000.0}),
-            Action::SeekBy(delta) => json!({"action":"seek","position":(state.position+*delta as f64/1000.0).clamp(0.0,86400.0)}),
+            Action::Seek(_) | Action::SeekBy(_) if state.index >= 0 => {
+                let position = match action {
+                    Action::Seek(target) => f64::from(*target) / 1000.0,
+                    Action::SeekBy(delta) => (f64::from(position) + *delta as f64) / 1000.0,
+                    _ => unreachable!(),
+                };
+                let track = &state.queue[state.index as usize];
+                let duration = state.duration(state.index as usize);
+                json!({"action":"seek","position":position.clamp(0.0, if duration > 0.0 {duration} else {86400.0}),
+                    "track":&track.id,"index":state.index})
+            }
             Action::SetVolume(volume) => json!({"action":"volume","volume":volume}),
-            Action::VolumeBy(delta) => json!({"action":"volume","volume":(i16::from(state.volume)+i16::from(*delta)).clamp(0,100)}),
+            Action::VolumeBy(delta) => json!({"action":"volume","volume":(i16::from(session.displayed_volume(&state))+i16::from(*delta)).clamp(0,100)}),
+            Action::ToggleMute => {
+                let current = session.displayed_volume(&state);
+                let volume = if current == 0 { self.volume_before_mute.take().unwrap_or(50).max(5) }
+                    else { self.volume_before_mute = Some(current); 0 };
+                json!({"action":"volume","volume":volume})
+            }
             Action::ToggleShuffle | Action::SetShuffle(_) | Action::CycleRepeat | Action::SetRepeat(_) => {
                 let shuffle = match action {
                     Action::ToggleShuffle => !state.shuffle,
@@ -167,7 +191,22 @@ impl App {
             }
             _ => return false,
         };
-        if !session.send_at(state.revision, packet) { self.toast("Device sync is reconnecting. Try again."); }
+        let seek_ms = packet["position"].as_f64().filter(|_| packet["action"] == "seek").map(|sec| (sec * 1000.0) as u32);
+        let volume = packet["volume"].as_u64().map(|value| value as u8);
+        if !session.send_at(state.revision, packet) {
+            self.toast("Device sync is reconnecting. Try again.");
+            return true;
+        }
+        let output = state.output.as_deref() == Some(&session.id);
+        let Some(session) = self.device_sync.as_mut() else { return true; };
+        if let Some(seek_ms) = seek_ms {
+            session.pending_seek = Some((state.seek_version, state.queue_version, state.index, seek_ms, Instant::now()));
+            if output { self.pending_local_position = Some((seek_ms, Instant::now())); }
+        }
+        if let Some(volume) = volume {
+            session.pending_volume = Some((volume, Instant::now()));
+            if output { self.backend.player(crate::player::PlayerCommand::VolumePreview(percent_to_volume(volume))); }
+        }
         true
     }
 
@@ -190,7 +229,7 @@ impl App {
                     self.settings_dirty = true;
                     crate::device_sync::Session::new_id()
                 }).clone();
-                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy));
+                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, ctx.clone()));
             }
         }
         let Some(session) = self.device_sync.as_mut() else { return; };
@@ -201,11 +240,22 @@ impl App {
                 self.backend.player(PlayerCommand::SetPlaying(false));
             }
             session.needs_snapshot = true;
+            session.seeded_empty_revision = None;
             if session.disconnecting.is_some() { self.device_sync = None; }
             return;
         };
+        let position_ms = snapshot.position();
         let state = snapshot.state;
         let output = state.output.as_deref() == Some(&session.id);
+        if session.pending_volume.is_some_and(|(volume, since)| volume == state.volume || since.elapsed() >= Duration::from_secs(2)) {
+            session.pending_volume = None;
+        }
+        if session.pending_seek.is_some_and(|(version, queue, index, position, since)| {
+            index != state.index || queue != state.queue_version || since.elapsed() >= Duration::from_secs(2)
+                || state.seek_version > version && position.abs_diff(position_ms) < 1200
+        }) {
+            session.pending_seek = None;
+        }
         if let Some(since) = session.disconnecting {
             if since.elapsed() >= Duration::from_secs(8) {
                 session.disconnecting = None;
@@ -236,39 +286,66 @@ impl App {
             return;
         }
         let first = std::mem::take(&mut session.needs_snapshot);
-        if first && state.index < 0 && state.output.is_none() && self.local.playback == Playback::Playing {
+        if state.index < 0 && state.output.is_none()
+            && session.seeded_empty_revision != Some(state.revision)
+            && !self.local.loading && self.local.playback == Playback::Playing
+            && self.local.track.is_some()
+        {
             let revision = state.revision;
             session.applied = Some(state);
+            session.seeded_empty_revision = Some(revision);
             self.share_local_device_queue(revision);
             return;
         }
         if !first && session.applied.as_ref().is_some_and(|old| old.revision == state.revision) {
-            if output && !self.local.loading && session.applied_at.elapsed() > Duration::from_secs(2)
+            let duration = self.local.source.as_ref().map_or_else(
+                || self.local.track.as_ref().map_or(0, |track| track.duration_ms),
+                |source| source.duration_ms,
+            );
+            if output && !self.local.loading && session.applied_at.elapsed() > Duration::from_millis(650)
                 && let Some(local) = self.local.track.as_ref().and_then(crate::device_sync::track)
-                && let Some(index) = state.queue.iter().position(|track| local["id"].as_str() == Some(&track.id))
-                && state.index != index as i32
+                && let Some(index) = state.queue.iter().enumerate()
+                    .find(|(index, track)| *index as i32 == state.index && local["id"].as_str() == Some(&track.id))
+                    .or_else(|| state.queue.iter().enumerate().find(|(_, track)| local["id"].as_str() == Some(&track.id)))
+                    .map(|(index, _)| index)
+                && (state.index != index as i32 || duration > 0 && state.duration(index) == 0.0)
                 && session.send_at(state.revision, json!({"action":"output-state","id":local["id"],"index":index,
-                    "position":f64::from(self.local.position_now())/1000.0,"playing":self.local.playback==Playback::Playing}))
+                    "position":f64::from(self.local.position_now())/1000.0,"playing":self.local.playback==Playback::Playing,
+                    "duration":f64::from(duration)/1000.0}))
             {
                 session.applied_at = Instant::now();
             }
             return;
         }
         if !output || state.index < 0 {
-            if was_output || state.index >= 0 && first { self.backend.player(PlayerCommand::SetPlaying(false)); }
+            if was_output || state.index >= 0 && (first || self.local.playback == Playback::Playing) {
+                self.backend.player(PlayerCommand::SetPlaying(false));
+            }
+            let queue_changed = session.applied.as_ref().is_none_or(|old|
+                old.queue_version != state.queue_version || old.index != state.index || old.order != state.order
+            );
             session.applied = Some(state);
-            self.refresh_queue(false);
+            if queue_changed { self.refresh_queue(false); }
             return;
         }
-        let order = state.order.clone().unwrap_or_else(|| (0..state.queue.len()).collect());
-        let Some(index) = order.iter().position(|index| *index == state.index as usize) else { return; };
-        let Some(tracks) = order.iter().map(|index| state.queue.get(*index)?.playback()).collect::<Option<Vec<_>>>() else { return; };
-        let seconds = state.position + if state.playing { snapshot.now.saturating_sub(state.updated_at) as f64 / 1000.0 } else { 0.0 };
-        let position_ms = (seconds * 1000.0).clamp(0.0,86_400_000.0) as u32;
+        let queue_changed = session.applied.as_ref().is_none_or(|old|
+            old.queue_version != state.queue_version || old.index != state.index || old.order != state.order
+        );
         let repeat = if state.repeat { RepeatMode::Context } else { RepeatMode::Off };
-        if first || !was_output || self.local.queue_tracks.iter().map(|track| &track.uri).ne(tracks.iter().map(|track| &track.uri))
-            || self.local.queue_index != index
-        {
+        let adopted_local_playback = !was_output && session.seeded_empty_revision
+            .and_then(|revision| revision.checked_add(1)) == Some(state.revision);
+        let force_load = first || (!was_output && !adopted_local_playback);
+        let load = if queue_changed || force_load {
+            let order = state.order.clone().unwrap_or_else(|| (0..state.queue.len()).collect());
+            let Some(index) = order.iter().position(|index| *index == state.index as usize) else { return; };
+            let Some(tracks) = order.iter().map(|index| state.queue.get(*index)?.playback()).collect::<Option<Vec<_>>>() else { return; };
+            let changed = self.local.queue_index != index
+                || self.local.queue_tracks.iter().map(|track| &track.uri).ne(tracks.iter().map(|track| &track.uri));
+            (force_load || changed).then_some((tracks, index))
+        } else {
+            None
+        };
+        if let Some((tracks, index)) = load {
             self.backend.player(PlayerCommand::Load(LoadSpec {
                 play: state.playing, autoplay: true, position_ms,
                 uris: tracks.iter().map(|track| track.uri.clone()).collect(),
@@ -276,14 +353,23 @@ impl App {
                 queue_tracks: tracks, shuffle: Some(false), repeat: Some(repeat), ..Default::default()
             }));
         } else {
-            if self.local.position_now().abs_diff(position_ms) > 700 { self.backend.player(PlayerCommand::Seek(position_ms)); }
-            self.backend.player(PlayerCommand::SetPlaying(state.playing));
+            if session.applied.as_ref().is_some_and(|old| old.seek_version != state.seek_version) {
+                self.pending_local_position = Some((position_ms, Instant::now()));
+                self.backend.player(PlayerCommand::Seek(position_ms));
+            }
+            if session.applied.as_ref().is_none_or(|old| old.playing != state.playing) {
+                self.backend.player(PlayerCommand::SetPlaying(state.playing));
+            }
             if self.local.repeat != repeat { self.backend.player(PlayerCommand::Repeat(repeat)); }
         }
-        self.backend.player(PlayerCommand::Volume(percent_to_volume(state.volume)));
+        if (first || !was_output || session.applied.as_ref().is_none_or(|old| old.volume != state.volume))
+            && session.pending_volume.is_none()
+        {
+            self.backend.player(PlayerCommand::Volume(percent_to_volume(state.volume)));
+        }
         session.applied_at = Instant::now();
         session.applied = Some(state);
-        self.refresh_queue(false);
+        if queue_changed { self.refresh_queue(false); }
     }
 
     pub(super) fn receive_addon_result(

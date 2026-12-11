@@ -1,10 +1,12 @@
+import { publicCover } from './protocol.mjs';
+
 const MAX_QUEUE = 500;
 const MAX_POSITION = 86400;
 const DEVICE = /^[a-f0-9-]{36}$/;
 const TRACK = /^(?:[A-Za-z0-9_-]{11}|spotify:[A-Za-z0-9]{22}|audio:[a-f0-9]{64}|local:[a-f0-9]{64}|jv:[a-fA-F0-9-]{36})$/;
 
 export function newSession(now) {
-  return { revision: 0, queue: [], index: -1, position: 0, updatedAt: now,
+  return { revision: 0, queueVersion: 0, seekVersion: 0, queue: [], index: -1, position: 0, updatedAt: now,
     playing: false, output: null, handoff: null, shuffle: false, repeat: false, order: null, volume: 80 };
 }
 
@@ -16,8 +18,9 @@ export function sessionPosition(state, now) {
 function track(value) {
   if (typeof value?.id !== 'string' || !TRACK.test(value.id)) return null;
   const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
-  return { id: value.id, title: text(value.title, 300), artist: text(value.artist, 300),
-    duration: Number.isFinite(value.duration) ? Math.max(0, Math.min(MAX_POSITION, value.duration)) : 0 };
+  const image = typeof value.image === 'string' && value.image.length <= 384 ? publicCover(value.image) : null;
+  return { id: value.id, title: text(value.title, 240), artist: text(value.artist, 160),
+    ...(image ? { image } : {}), duration: Number.isFinite(value.duration) ? Math.max(0, Math.min(MAX_POSITION, value.duration)) : 0 };
 }
 
 function indexIn(queue, index) {
@@ -26,9 +29,16 @@ function indexIn(queue, index) {
 
 // Every authenticated peer may issue commands. The output is only a rendering destination.
 export function applyCommand(state, message, sender, devices, now) {
-  if (!message || message.revision !== state.revision || !devices.has(sender)) return null;
-  const next = { ...state, position: sessionPosition(state, now), updatedAt: now };
+  if (!message || !devices.has(sender)) return null;
   const current = state.queue[state.index];
+  const recent = Number.isSafeInteger(message.revision) && message.revision >= Math.max(0, state.revision - 32)
+    && message.revision <= state.revision;
+  const sameTrack = current && message.track === current.id && message.index === state.index;
+  const refreshSafe = recent && (message.action === 'volume' || message.action === 'seek' && sameTrack);
+  if (message.revision !== state.revision && !refreshSafe) return null;
+  // A seek from a newer client still refers to a particular queue occurrence.
+  if (message.action === 'seek' && message.track !== undefined && !sameTrack) return null;
+  const next = { ...state, position: sessionPosition(state, now), updatedAt: now };
   if (state.handoff && !['release-output', 'detach-output', 'pause'].includes(message.action)) return null;
   if (state.output && !devices.has(state.output) && ['start', 'play', 'transfer'].includes(message.action)) return null;
   switch (message.action) {
@@ -96,6 +106,7 @@ export function applyCommand(state, message, sender, devices, now) {
     case 'seek':
       if (!current || !Number.isFinite(message.position) || message.position < 0 || message.position > MAX_POSITION) return null;
       next.position = Math.min(current.duration || MAX_POSITION, message.position);
+      next.seekVersion = (state.seekVersion ?? 0) + 1;
       break;
     case 'select':
       if (!indexIn(state.queue, message.index)) return null;
@@ -107,7 +118,12 @@ export function applyCommand(state, message, sender, devices, now) {
           state.queue[message.index].id !== message.id || typeof message.playing !== 'boolean' ||
           !Number.isFinite(message.position) || message.position < 0 || message.position > MAX_POSITION) return null;
       next.index = message.index;
-      next.position = Math.min(state.queue[next.index].duration || MAX_POSITION, message.position);
+      const item = state.queue[next.index];
+      if (!item.duration && Number.isFinite(message.duration) && message.duration > 0 && message.duration <= MAX_POSITION) {
+        next.queue = state.queue.slice();
+        next.queue[next.index] = { ...item, duration: message.duration };
+      }
+      next.position = Math.min(next.queue[next.index].duration || MAX_POSITION, message.position);
       next.playing = message.playing;
       break;
     case 'next':
@@ -185,6 +201,7 @@ export function applyCommand(state, message, sender, devices, now) {
       break;
     default: return null;
   }
+  if (next.queue !== state.queue) next.queueVersion = (state.queueVersion ?? 0) + 1;
   next.revision++;
   return next;
 }

@@ -128,7 +128,6 @@ pub enum Dialog {
 pub enum Action {
     ShowStats,
     CloseStats,
-    UpgradeStatsGoogle,
     OfflineEstimate(String),
     OfflineSave(String),
     OfflineRemove(String),

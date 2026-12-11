@@ -38,6 +38,7 @@ public final class HybridPlaybackService extends MediaSessionService {
    .build();
   player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
   player.addListener(new androidx.media3.common.Player.Listener() {
+   private java.util.List<String> prepared = java.util.List.of();
    @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
     int next = player.getCurrentMediaItemIndex() + 1;
     if (!player.getPlayWhenReady() || player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) return;
@@ -45,9 +46,17 @@ public final class HybridPlaybackService extends MediaSessionService {
     player.prepare();
    }
    @Override public void onEvents(androidx.media3.common.Player p, androidx.media3.common.Player.Events events) {
-    if (!events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)
-        && !events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED)) return;
-    if (pendingPreload != null) pendingPreload.cancel(true);
+    boolean newQueue = events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)
+        || events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED);
+    if (!newQueue && !events.contains(androidx.media3.common.Player.EVENT_PLAYBACK_STATE_CHANGED)) return;
+    // The active recording gets the extractor and network first.
+    if (p.getPlaybackState() != androidx.media3.common.Player.STATE_READY) {
+     if (newQueue && pendingPreload != null) {
+      pendingPreload.cancel(true);
+      prepared = java.util.List.of();
+     }
+     return;
+    }
     java.util.List<String> upcoming = new java.util.ArrayList<>(2);
     int current = p.getCurrentMediaItemIndex();
     for (int i = current + 1; i < Math.min(current + 3, p.getMediaItemCount()); i++) {
@@ -56,6 +65,10 @@ public final class HybridPlaybackService extends MediaSessionService {
       upcoming.add(source.uri.getLastPathSegment());
      }
     }
+    if (upcoming.equals(prepared)) return;
+    if (pendingPreload != null) pendingPreload.cancel(true);
+    prepared = upcoming;
+    if (upcoming.isEmpty()) return;
     pendingPreload = preloader.submit(() -> {
      for (String id : upcoming) {
       if (Thread.currentThread().isInterrupted()) return;

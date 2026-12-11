@@ -39,6 +39,7 @@ pub struct State {
     pub busy: bool,
     pub deleting: bool,
     pub connected: bool,
+    pub google_identity_ready: bool,
     pub name: String,
     pub message: Option<String>,
     pub playlists: Vec<LibraryPlaylist>,
@@ -91,6 +92,7 @@ pub enum Action {
 }
 #[derive(Clone, Debug)]
 pub struct Update {
+    pub google_identity_ready: bool,
     pub removed_source: Option<String>,
     pub name: String,
     pub playlists: Vec<LibraryPlaylist>,
@@ -364,6 +366,7 @@ pub async fn execute(
         }
         credential(provider, config, Some(None)).await?;
         return Ok(Update {
+            google_identity_ready: false,
             removed_source: None,
             name: String::new(),
             playlists: Vec::new(),
@@ -422,6 +425,7 @@ pub async fn execute(
                 credential(provider, config, Some(Some(serde_json::to_vec(&session)?))).await?;
             }
             Ok(Update {
+                google_identity_ready: session.stats_google_ready(),
                 removed_source,
                 name,
                 playlists,
@@ -450,6 +454,7 @@ pub async fn execute(
         };
         save(provider, config, &public).await?;
         return Ok(Update {
+            google_identity_ready: false,
             removed_source: None,
             name,
             playlists,
@@ -500,6 +505,7 @@ pub async fn execute(
     };
     save(provider, config, &tokens).await?;
     Ok(Update {
+        google_identity_ready: false,
         removed_source: None,
         name,
         playlists,
