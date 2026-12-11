@@ -63,3 +63,15 @@ test('Android applies the latest drag order after an earlier queue edit is ackno
  assert.equal(p.packets.at(-1).paused,true);
  assert.equal(p.packets.at(-1).generation,3);
 });
+
+test('a failed or replaced track can still confirm a native pause for Connect',()=>{
+ const p=page();p.api.loadQueue([{id:'abcdefghijk'}],0,false,0,false,false);
+ p.api.expectTrack('lmnopqrstuv');
+ p.window.vibefyNativePlaybackState({generation:0,id:'abcdefghijk',position:11,paused:true,playing:false});
+ p.window.vibefyNativePlaybackState({generation:1,id:'abcdefghijk',position:12,paused:true,playing:true});
+ assert.equal(p.events.length,0);
+ p.window.vibefyNativePlaybackState({generation:1,id:'abcdefghijk',position:13,paused:true,playing:false,error:'Unavailable'});
+ assert.equal(p.events.length,1);
+ assert.equal(p.events[0].type,'vibefy-native-paused');
+ assert.equal(p.events[0].detail.position,13);
+});

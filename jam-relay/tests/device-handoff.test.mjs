@@ -85,6 +85,11 @@ test('network loss never grants a second output before the original device confi
   assert.equal(room.session.output, desktop.id);
   assert.equal(room.session.playing, true);
   assert.equal(room.session.position, 51);
+  await desktop.command('pause');
+  await room.webSocketClose(desktop.socket, 1000);
+  assert.equal(room.session.output, null);
+  assert.equal(room.session.handoff, null);
+  assert.equal(room.session.position, 51);
 });
 
 test('transport changes retain artwork and a seek survives a concurrent volume update', () => {
@@ -131,4 +136,46 @@ test('either device can reorder upcoming tracks without changing the current tra
   assert.deepEqual(state.order, [0, 3, 2, 1]);
   state = command(state, desktop, 'modes', { shuffle: false, repeat: false, order: [0, 1, 2, 3] });
   assert.equal(state.order, null);
+});
+
+test('a stopped offline device is released only after explicit confirmation', () => {
+  const prior = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const peers = new Map([[phone, {}]]);
+  const queue = [{ id: 'abcdefghijk', duration: 180 }];
+  const state = { ...protocol.newSession(1000), queue, output: prior, index: 0,
+    position: 72, handoff: { device: null, playing: false } };
+  const recover = (peers, confirmedStopped) => protocol.applyCommand(state,
+    { action: 'recover-output', revision: 0, confirmedStopped }, phone, peers, 2000);
+  assert.equal(recover(peers, false), null);
+  assert.equal(recover(new Map([...peers, [prior, {}]]), true), null);
+  const updated = recover(peers, true);
+  assert.equal(updated.playing, false);
+  assert.equal(updated.output, null);
+  assert.equal(updated.handoff, null);
+  assert.equal(updated.position, 72);
+  assert.equal(updated.queue, queue);
+});
+
+test('leaving Android moves to the sole remaining device after the old output stops', () => {
+  const pc = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const third = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const peers = new Map([[pc, {}], [phone, {}]]);
+  const queue = [{ id: 'abcdefghijk', duration: 180 }];
+  for (const playing of [true, false]) {
+    const start = { ...protocol.newSession(1000), queue, output: phone, index: 0, position: 35, playing };
+    const leave = { action: 'leave-output', revision: 0 };
+    assert.equal(protocol.applyCommand(start, leave, pc, peers, 1010), null);
+    assert.equal(protocol.applyCommand(start, leave, phone, new Map([[phone, {}]]), 1010), null);
+    assert.equal(protocol.applyCommand(start, leave, phone, new Map([...peers, [third, {}]]), 1010), null);
+    const requested = protocol.applyCommand(start, leave, phone, peers, 1020);
+    assert.equal(requested.output, phone);
+    assert.deepEqual(requested.handoff, { device: pc, playing });
+    const released = protocol.applyCommand(requested, { action: 'release-output', revision: 1, position: 36 }, phone, peers, 1030);
+    assert.equal(released.output, pc);
+    assert.equal(released.playing, playing);
+    assert.equal(released.position, 36);
+    assert.equal(released.queue, queue);
+  }
 });

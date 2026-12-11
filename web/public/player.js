@@ -676,17 +676,16 @@ window.vibefyPlayerBridge={
  async confirmDeviceOutputStopped(){
   const native = window.vibefyNativePlayback && !embedded.active && !soundcloud.active;
   const confirmation = native ? new Promise((resolve,reject)=>{
-   const onState = event => {
-    if(event.detail.paused !== true || event.detail.playing !== false)return;
+   const onPaused = event => {
     clearTimeout(timeout);
-    document.removeEventListener('vibefy-native-state',onState);
+    document.removeEventListener('vibefy-native-paused',onPaused);
     resolve(event.detail.position);
    };
    const timeout=setTimeout(()=>{
-    document.removeEventListener('vibefy-native-state',onState);
+    document.removeEventListener('vibefy-native-paused',onPaused);
     reject(Error('Android player did not confirm pause.'));
    },3500);
-   document.addEventListener('vibefy-native-state',onState);
+   document.addEventListener('vibefy-native-paused',onPaused);
   }) : null;
   this.suspendDeviceOutput();
   if(confirmation)return confirmation;

@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.114" date="2026-12-11"><description><p>Automatic return from Android and clearer Vibefy Connect controls.</p></description></release>
     <release version="0.4.112" date="2026-12-11"><description><p>Smoother Vibefy Connect playback and shared cover artwork.</p></description></release>
     <release version="0.4.111" date="2026-12-11"><description><p>Automatically join your playback session with Vibefy Connect.</p></description></release>
     <release version="0.4.107" date="2026-12-06"><description><p>Show complete titles on the Home screen.</p></description></release>

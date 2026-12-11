@@ -10,7 +10,7 @@ const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const queue = [{ id: 'abcdefghijk', duration: 180 }];
 const settle = () => new Promise(setImmediate);
 
-function player({ connected = true, id = phone, playingLocally = false } = {}) {
+function player({ connected = true, id = phone, playingLocally = false, confirm = () => false } = {}) {
   const sockets = [], events = {}, calls = [];
   const nodes = {
     'device-sync-status': {},
@@ -23,16 +23,16 @@ function player({ connected = true, id = phone, playingLocally = false } = {}) {
     constructor() { sockets.push(this); }
     send(json) { this.sent.push(JSON.parse(json)); }
     close() { this.readyState = 3; }
-    snapshot(output, revision = 1, index = 0, patch = {}) {
+    snapshot(output, revision = 1, index = 0, patch = {}, devices = [{ id: pc, name: "PC" }, { id: phone, name: "Android" }]) {
       this.onmessage({ data: JSON.stringify({ type: 'session', now: 10000,
         state: { output, revision, queue: index < 0 ? [] : queue, index, position: 37, updatedAt: 10000, playing: index >= 0, queueVersion: 1, seekVersion: 0, ...patch },
-        devices: [{ id: pc, name: 'PC' }, { id: phone, name: 'Android' }] }) });
+        devices }) });
     }
   }
   const account = { connected, sessionRevision: 0,
     async deviceTicket() { calls.push('ticket'); return 'fixture-ticket'; } };
   const window = {
-    vibefyYouTube: account, vibefyNativeInfo: { platform: 'android' },
+    confirm, vibefyYouTube: account, vibefyNativeInfo: { platform: 'android' },
     vibefyPlayerBridge: {
       deviceQueue: () => ({ queue, index: 0, position: 37, paused: !playingLocally }),
       applyDeviceSession: (state, _previous, device) => calls.push(state.output === device ? 'local' : 'remote'),
@@ -59,7 +59,7 @@ test('opening a signed-in device joins the current output without starting local
     ws.snapshot(first);
     assert.deepEqual(client.calls, ['ticket', 'remote']);
     assert.equal(client.window.vibefyDeviceSync.remoteTransport().position, 37);
-    client.outputs.buttons.find(button => button.textContent === 'This device').onclick();
+    client.outputs.buttons.find(button => button.textContent === 'Switch to this device').onclick();
     assert.equal(ws.sent.at(-1).action, 'transfer');
     assert.equal(ws.sent.at(-1).device, second);
   }
@@ -119,4 +119,42 @@ test('both controllers preview a seek while compact volume updates arrive', asyn
     assert.equal(connect.seekPreview(), null);
     assert.equal(connect.remoteTransport().position, 72);
   }
+});
+
+test('recovering an offline output never starts or releases it without confirmation', async () => {
+  let confirmed = false;
+  const client = player({ confirm: () => confirmed });
+  await settle();
+  const [ws] = client.sockets;
+  ws.onopen();
+  ws.snapshot('cccccccc-cccc-cccc-cccc-cccccccccccc', 2, 0, {
+    playing: false, handoff: { device: null, playing: false }
+  });
+  const button = client.outputs.buttons.find(item => item.textContent === 'Release offline device');
+  assert.ok(button);
+  button.onclick();
+  assert.equal(ws.sent.length, 1);
+  confirmed = true;
+  button.onclick();
+  assert.deepEqual(ws.sent[1], { action: 'recover-output', confirmedStopped: true, revision: 2 });
+});
+
+test('leaving Android requests a handoff only when the phone owns playback and one other device is online', async () => {
+  const client = player();
+  await settle();
+  const [ws] = client.sockets;
+  ws.onopen();
+  const sync = client.window.vibefyDeviceSync;
+  ws.snapshot(pc);
+  sync.leaveAndroidApp();
+  ws.snapshot(phone, 2, 0, {}, [{ id: phone, name: 'Android' }]);
+  sync.leaveAndroidApp();
+  ws.snapshot(phone, 2);
+  assert.equal(ws.sent.length, 1);
+  sync.leaveAndroidApp();
+  assert.deepEqual(ws.sent[1], { action: 'leave-output', revision: 2 });
+  ws.snapshot(phone, 3, 0, { handoff: { device: pc, playing: true } });
+  await settle();
+  assert.deepEqual(ws.sent[2], { action: 'release-output', position: 37, revision: 3 });
+  assert.equal(client.calls.at(-1), 'confirm-stop');
 });

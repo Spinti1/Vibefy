@@ -17,7 +17,7 @@
   let socket, wanted = false, retry, state, generation = 0, clockBase = 0;
   let ignoreNativeUntil = 0, lastNativeUpdate = 0, nativeUpdateTimer;
   let accountRevision, jamPending = false, detach, heartbeat;
-  let pendingSeek, lastDevices = '';
+  let pendingSeek, lastDevices = '', peers = [];
   const bridge = () => window.vibefyPlayerBridge;
 
   function position() {
@@ -54,6 +54,7 @@
     state = null;
     pendingSeek = null;
     lastDevices = '';
+    peers = [];
     outputs.replaceChildren();
     status.textContent = window.vibefyYouTube?.connected ? 'Vibefy Connect is paused during Jam.' :
       'Sign in with the same Google account on your devices.';
@@ -109,21 +110,41 @@
           }
         }
         if (detach && state.output !== id) { detach.finish(true); return; }
-        status.textContent = state.handoff ? 'Waiting for the previous device to stop playback…' :
-          state.output === id && state.playing ? 'Playing on this device' : 'Connected to your session';
+        peers = packet.devices;
+        const offlineOutput = state.handoff?.device === null && state.output &&
+          !packet.devices.some(device => device.id === state.output);
+        const activeDevice = peers.find(device => device.id === state.output);
+        const destination = peers.find(device => device.id === state.handoff?.device);
+        const activeName = activeDevice?.id === id ? 'this device' : activeDevice?.name || 'another device';
+        status.textContent = offlineOutput ? 'The last playback device went offline.' :
+          state.handoff ? (destination ? 'Moving playback to ' + (destination.id === id ? 'this device' : destination.name) + '…' : 'Waiting for the active device to stop…') :
+          activeDevice ? (state.playing ? 'Playing on ' : 'Playback set to ') + activeName :
+          'Choose where to play.';
         const devices = JSON.stringify([packet.devices, state.output, Boolean(state.handoff)]);
         if (devices !== lastDevices) {
           lastDevices = devices;
-          outputs.replaceChildren(...packet.devices.map(device => {
-          const button = document.createElement('button');
-          button.className = 'button small';
-          button.type = 'button';
-          button.textContent = device.id === id ? 'This device' : device.name;
-          button.disabled = state.output === device.id || Boolean(state.handoff);
-          button.setAttribute('aria-pressed', String(state.output === device.id));
-          button.onclick = () => command('transfer', { device: device.id });
+          const buttons = peers.filter(device => device.id !== state.output).map(device => {
+            const button = document.createElement('button');
+            button.className = 'button small';
+            button.type = 'button';
+            button.textContent = device.id === id ? 'Switch to this device' : 'Switch to ' + device.name;
+            button.disabled = Boolean(state.handoff);
+            button.onclick = () => command('transfer', { device: device.id });
             return button;
-          }));
+          });
+          if (offlineOutput) {
+            const recover = document.createElement('button');
+            recover.type = 'button';
+            recover.className = 'button small';
+            recover.textContent = 'Release offline device';
+            recover.onclick = () => {
+              if (window.confirm('Has music stopped on the previous device? Your queue and position will be kept.')) {
+                command('recover-output', { confirmedStopped: true });
+              }
+            };
+            buttons.push(recover);
+          }
+          outputs.replaceChildren(...buttons);
         }
         if (state.handoff && state.output === id) {
           if (previous?.revision === state.revision) return;
@@ -201,6 +222,11 @@
   window.vibefyDeviceSync = { command, pauseForJam, resumeAfterJam() {
       jamPending = false;
       syncAccount();
+    },
+    leaveAndroidApp() {
+      if (window.vibefyNativeInfo?.platform !== 'android' || jamPending || state?.output !== id ||
+          state.handoff || state.index < 0 || peers.length !== 2 || socket?.readyState !== WebSocket.OPEN) return;
+      command('leave-output');
     },
     active: () => wanted && Boolean(state),
     isOutput: () => !state || state.output === id,

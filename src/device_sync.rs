@@ -1,4 +1,4 @@
-use crate::{api::models::ArtistRef, player::LocalTrack, settings::ProxyConfig};
+use crate::{api::models::ArtistRef, backend::Waker, player::LocalTrack, settings::ProxyConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -100,6 +100,20 @@ impl State {
         self.queue.get(index).map_or(0.0, |track| track.duration)
     }
 
+    pub fn recording_index(&self, uri: &str) -> Option<usize> {
+        let matches = |track: &Track| {
+            if let Some(id) = uri.strip_prefix("vibefy:youtube:") {
+                return track.id == id;
+            }
+            [("vibefy:juicevault:", "jv:"), ("spotify:track:", "spotify:")]
+                .iter()
+                .any(|(local, shared)| uri.strip_prefix(*local).zip(track.id.strip_prefix(*shared))
+                    .is_some_and(|(local, shared)| local == shared))
+        };
+        let current = usize::try_from(self.index).ok().filter(|index| self.queue.get(*index).is_some_and(matches));
+        current.or_else(|| self.queue.iter().position(matches))
+    }
+
     pub fn upcoming_index(&self, row: usize) -> Option<usize> {
         let order = self.order.clone().unwrap_or_else(|| (0..self.queue.len()).collect());
         let start = order.iter().position(|index| *index as i32 == self.index).map_or(0, |index| index + 1);
@@ -143,6 +157,7 @@ pub(crate) struct Session {
     stop: Arc<AtomicBool>,
     pub applied: Option<State>,
     pub released: Option<u64>,
+    pause_requested: Option<Instant>,
     pub applied_at: Instant,
     pub disconnecting: Option<Instant>,
     pub needs_snapshot: bool,
@@ -167,7 +182,7 @@ impl Session {
         let session = Self {
             id: Self::new_id(), shared: Arc::new(Mutex::new(Shared {
                 snapshot: Some(snapshot), ..Shared::default()
-            })), sender, stop: Arc::new(AtomicBool::new(false)), applied: None, released: None,
+            })), sender, stop: Arc::new(AtomicBool::new(false)), applied: None, released: None, pause_requested: None,
             applied_at: Instant::now(), disconnecting: None, needs_snapshot: true,
             seeded_empty_revision: None, pending_seek: None, pending_volume: None,
         };
@@ -179,7 +194,7 @@ impl Session {
         format!("{}-{}-{}-{}-{}", &raw[..8], &raw[8..12], &raw[12..16], &raw[16..20], &raw[20..])
     }
 
-    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig, ctx: egui::Context) -> Self {
+    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig, waker: Waker) -> Self {
         let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Shared::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(24);
@@ -194,7 +209,7 @@ impl Session {
                 let needs_google = matches!(&ticket, Ok(None));
                 if let Ok(Some(ticket)) = ticket {
                     background.lock().unwrap().needs_google = false;
-                    let _ = run(&identity, &ticket, &background, &receiver, &cancelled, &ctx);
+                    let _ = run(&identity, &ticket, &background, &receiver, &cancelled, &waker);
                 }
                 let mut status = background.lock().unwrap();
                 status.snapshot = None;
@@ -205,7 +220,7 @@ impl Session {
                     "Reconnecting to Vibefy Connect…"
                 }.into();
                 drop(status);
-                ctx.request_repaint();
+                waker.wake();
                 while receiver.try_recv().is_ok() {}
                 for _ in 0..150 {
                     if cancelled.load(Ordering::Relaxed) { return; }
@@ -213,7 +228,19 @@ impl Session {
                 }
             }
         });
-        Self { id, shared, sender, stop, applied: None, released: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
+        Self { id, shared, sender, stop, applied: None, released: None, pause_requested: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
+    }
+
+    pub fn should_pause_output(&mut self, now: Instant) -> bool {
+        if self.pause_requested.is_some_and(|last| now.duration_since(last) < Duration::from_millis(500)) {
+            return false;
+        }
+        self.pause_requested = Some(now);
+        true
+    }
+
+    pub fn clear_output_pause(&mut self) {
+        self.pause_requested = None;
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> { self.shared.lock().unwrap().snapshot.clone() }
@@ -254,7 +281,7 @@ async fn ticket(config: &std::path::Path, proxy: &ProxyConfig) -> anyhow::Result
     Ok(Some(ticket.to_owned()))
 }
 
-fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool, ctx: &egui::Context) -> anyhow::Result<()> {
+fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool, waker: &Waker) -> anyhow::Result<()> {
     let mut request = format!("wss://{RELAY}/devices/session").into_client_request()?;
     request.headers_mut().insert("Sec-WebSocket-Protocol", format!("vibefy-device, {ticket}").parse()?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(600_000));
@@ -296,7 +323,7 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
                     _ => {}
                 }
                 drop(state);
-                ctx.request_repaint();
+                waker.wake();
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => last_response = Instant::now(),

@@ -34,12 +34,13 @@ export function applyCommand(state, message, sender, devices, now) {
   const recent = Number.isSafeInteger(message.revision) && message.revision >= Math.max(0, state.revision - 32)
     && message.revision <= state.revision;
   const sameTrack = current && message.track === current.id && message.index === state.index;
-  const refreshSafe = recent && (message.action === 'volume' || message.action === 'seek' && sameTrack);
+  const refreshSafe = recent && (message.action === 'volume' || message.action === 'seek' && sameTrack ||
+    message.action === 'leave-output' && state.output === sender);
   if (message.revision !== state.revision && !refreshSafe) return null;
   // A seek from a newer client still refers to a particular queue occurrence.
   if (message.action === 'seek' && message.track !== undefined && !sameTrack) return null;
   const next = { ...state, position: sessionPosition(state, now), updatedAt: now };
-  if (state.handoff && !['release-output', 'detach-output', 'pause'].includes(message.action)) return null;
+  if (state.handoff && !['release-output', 'detach-output', 'recover-output', 'pause'].includes(message.action)) return null;
   if (state.output && !devices.has(state.output) && ['start', 'play', 'transfer'].includes(message.action)) return null;
   switch (message.action) {
     case 'start': {
@@ -72,6 +73,13 @@ export function applyCommand(state, message, sender, devices, now) {
         next.handoff = { device: message.device, playing: state.playing };
       } else next.output = message.device;
       break;
+    case 'leave-output': {
+      if (sender !== state.output || !current || devices.size !== 2) return null;
+      const target = [...devices.keys()].find(id => id !== sender);
+      if (current.id.startsWith('local:') && !devices.get(target).localTracks?.has(current.id)) return null;
+      next.handoff = { device: target, playing: state.playing };
+      break;
+    }
     case 'release-output': {
       if (sender !== state.output || !state.handoff) return null;
       const { device, playing, queue, index, position } = state.handoff;
@@ -82,6 +90,15 @@ export function applyCommand(state, message, sender, devices, now) {
       else if (Number.isFinite(message.position) && message.position >= 0) {
         next.position = Math.min(current?.duration || MAX_POSITION, message.position);
       }
+      break;
+    }
+    case 'recover-output': {
+      // Only a deliberate user action can release an unconfirmed offline output.
+      // Keep the queue paused until someone chooses to play it.
+      if (!state.output || !state.handoff || state.handoff.device !== null ||
+          state.playing || devices.has(state.output) || message.confirmedStopped !== true) return null;
+      next.output = null;
+      next.handoff = null;
       break;
     }
     case 'detach-output':

@@ -69,6 +69,11 @@
  window.vibefyNativePlayback=api;
  window.vibefyNativePlaybackState=next=>{
   if(!next||(next.generation<generation&&!(next.generation===0&&next.error&&!next.id)))return;
+  // Pause acknowledgement comes from Media3 even when the current recording failed
+  // or its metadata does not match the recording selected in the web interface.
+  if(next.paused===true&&next.playing===false&&Number.isFinite(next.position)){
+   document.dispatchEvent(new CustomEvent('vibefy-native-paused',{detail:{position:next.position}}));
+  }
   if(next.id&&expectedTrack&&next.id!==expectedTrack)return;if(next.id===expectedTrack)expectedTrack='';
   if(pendingSync&&next.queueRejected===pendingSync.generation){
    pendingSync=null;deferredSync=null;

@@ -326,6 +326,7 @@ pub struct App {
     settings_dirty: bool,
     last_settings_save: Instant,
     pub backend: Backend,
+    waker: Waker,
     media_controls: Option<MediaControls>,
     /// The desktop's light or dark preference, for "Follow system".
     #[cfg(target_os = "linux")]
@@ -1067,6 +1068,7 @@ impl App {
             settings_dirty: false,
             last_settings_save: Instant::now(),
             backend,
+            waker: waker.clone(),
             media_controls,
             #[cfg(target_os = "linux")]
             system_appearance,
@@ -13909,6 +13911,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.handle_notch_commands();
         self.tick(ctx);
+        self.tick_device_sync(ctx);
         self.note_listening();
         self.tick_listening_sync();
         self.apply_actions(ctx);
@@ -22217,16 +22220,16 @@ mod tests {
         });
         app.local.playback = crate::player::Playback::Paused;
         app.local.position_ms = 25_000;
-        app.tick_addons(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
         assert!(commands.try_recv().is_err());
 
         app.local.playback = crate::player::Playback::Playing;
-        app.tick_addons(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
         let start = commands.try_recv().unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["queue"][0]["id"], "abcdefghijk");
         assert_eq!(start["position"], 25.0);
-        app.tick_addons(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
         assert!(commands.try_recv().is_err());
         app.backend.shutdown();
     }

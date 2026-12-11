@@ -179,6 +179,17 @@ public final class MainActivity extends Activity {
  @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91){if(chooser!=null){chooser.onReceiveValue(result==RESULT_OK&&data!=null&&data.getData()!=null?new Uri[]{data.getData()}:null);chooser=null;}}else if(request==92){String raw=export;export=null;if(result==RESULT_OK&&data!=null&&data.getData()!=null&&raw!=null){Uri target=data.getData();writer.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(target,"wt")){if(out==null)throw new IOException();out.write(raw.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->Toast.makeText(this,"Playlist backup saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Backup could not be saved",Toast.LENGTH_LONG).show());}});}}}
  @Override public void onBackPressed(){if(rendererGone){moveTaskToBack(true);return;}web.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(d){d.close();return true;}return false;})()",answer->{if("true".equals(answer))return;if(web.canGoBack())web.goBack();else moveTaskToBack(true);});}
  @Override protected void onPause(){if(nativePlayback!=null)nativePlayback.foreground(false);if(nearby!=null){nearby.close();nearby=null;}super.onPause();web.onPause();}
+ @Override protected void onStop(){
+  PowerManager power=getSystemService(PowerManager.class);
+  KeyguardManager keyguard=getSystemService(KeyguardManager.class);
+  // Locking the phone keeps listening in the background. Leaving a visible
+  // activity can hand off playback, if Connect has exactly one other device.
+  if(!closed&&!rendererGone&&!isChangingConfigurations()&&web!=null&&power!=null&&power.isInteractive()
+     &&keyguard!=null&&!keyguard.isKeyguardLocked()&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))){
+   web.evaluateJavascript("window.vibefyDeviceSync?.leaveAndroidApp()",null);
+  }
+  super.onStop();
+ }
  @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();if(nativePlayback!=null)nativePlayback.foreground(true);if(updates!=null)updates.resumed();if(nearby==null&&!closed)nearby=new NearbyReceiver(this,this::joinNearby);}
  @Override protected void onDestroy(){closed=true;if(nativePlayback!=null)nativePlayback.close();if(nearby!=null){nearby.close();nearby=null;}if(cameraRequest!=null){cameraRequest.deny();cameraRequest=null;}if(chooser!=null)chooser.onReceiveValue(null);if(web!=null){web.stopLoading();web.destroy();}writer.shutdown();accounts.shutdown();audioJobs.shutdownNow();super.onDestroy();}
 }

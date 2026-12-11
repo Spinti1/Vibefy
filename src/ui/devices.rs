@@ -567,19 +567,45 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         ui.separator();
                         ui.strong("Vibefy Connect");
                         if let Some(session) = &app.device_sync {
-                            ui.small(session.status());
+                            if session.snapshot().is_none() {
+                                ui.small(session.status());
+                            }
                             if session.needs_google() && ui.add_enabled(!app.music_accounts[0].busy,
                                 egui::Button::new("Open YouTube account")).clicked()
                             {
                                 app.actions.push(Action::Personal(crate::personal_library::Action::Show(crate::personal_library::Dialog::YouTube)));
                             }
                             if let Some(snapshot) = session.snapshot() {
-                                for device in snapshot.devices {
-                                    let selected = snapshot.state.output.as_deref() == Some(&device.id);
-                                    let label = if device.id == session.id { "This device" } else { &device.name };
-                                    if ui.add_enabled(!selected && snapshot.state.handoff.is_none(), egui::Button::new(label)).clicked() {
-                                        session.send_at(snapshot.state.revision, serde_json::json!({"action":"transfer","device":device.id}));
+                                let state = &snapshot.state;
+                                let output = snapshot.devices.iter().find(|device| state.output.as_deref() == Some(&device.id));
+                                let local = |device: &crate::device_sync::Device| {
+                                    if device.id == session.id { "this PC".to_owned() } else { device.name.clone() }
+                                };
+                                let message = if let Some(handoff) = &state.handoff {
+                                    let target = handoff["device"].as_str().and_then(|id| snapshot.devices.iter().find(|device| device.id == id));
+                                    match target {
+                                        Some(device) => format!("Moving playback to {}…", local(device)),
+                                        None if output.is_none() => "Previous playback device is offline.".into(),
+                                        None => "Waiting for playback to stop…".into(),
                                     }
+                                } else if let Some(device) = output {
+                                    let label = if state.playing { "Playing on" } else { "Playback set to" };
+                                    format!("{label} {}", local(device))
+                                } else {
+                                    "Choose where to play.".into()
+                                };
+                                ui.label(message);
+                                for device in snapshot.devices.iter().filter(|device| state.output.as_deref() != Some(&device.id)) {
+                                    let label = format!("Switch to {}", local(device));
+                                    if ui.add_enabled(state.handoff.is_none(), egui::Button::new(label))
+                                        .on_hover_text("Move playback and keep your place")
+                                        .clicked()
+                                    {
+                                        session.send_at(state.revision, serde_json::json!({"action":"transfer","device":device.id}));
+                                    }
+                                }
+                                if snapshot.devices.len() == 1 && output.is_some() && state.handoff.is_none() {
+                                    ui.small("No other devices online.");
                                 }
                             }
                         } else if app.addons.jam.is_some() {

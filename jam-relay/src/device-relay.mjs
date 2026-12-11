@@ -181,9 +181,11 @@ export class DeviceSession extends DurableObject {
     socket.serializeAttachment({ id: null });
     if (peer?.id && peer.id === this.session.output && !this.devices(socket).has(peer.id)) {
       const now = Date.now();
+      const paused = code === 1000 && !this.session.playing && !this.session.handoff;
       this.session = { ...this.session, revision: this.session.revision + 1,
-        position: sessionPosition(this.session, now), updatedAt: now,
-        playing: false, handoff: { device: null, playing: false } };
+        position: sessionPosition(this.session, now), updatedAt: now, playing: false,
+        output: paused ? null : this.session.output,
+        handoff: paused ? null : { device: null, playing: false } };
       await this.ctx.storage.put('session', this.session);
     }
     try { socket.close(code === 1006 ? 1011 : code); } catch {}

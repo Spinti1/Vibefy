@@ -210,7 +210,7 @@ impl App {
         true
     }
 
-    fn tick_device_sync(&mut self, ctx: &egui::Context) {
+    pub(super) fn tick_device_sync(&mut self, ctx: &egui::Context) {
         use crate::player::{LoadSpec, Playback, PlayerCommand, RepeatMode};
         use serde_json::json;
         if !self.device_sync_account_ready || !self.music_accounts[0].connected {
@@ -229,17 +229,17 @@ impl App {
                     self.settings_dirty = true;
                     crate::device_sync::Session::new_id()
                 }).clone();
-                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, ctx.clone()));
+                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, self.waker.clone()));
             }
         }
         let Some(session) = self.device_sync.as_mut() else { return; };
-        ctx.request_repaint_after(Duration::from_millis(150));
         let was_output = session.applied.as_ref().is_some_and(|state| state.output.as_deref() == Some(&session.id));
         let Some(snapshot) = session.snapshot() else {
             if was_output && !session.needs_snapshot {
                 self.backend.player(PlayerCommand::SetPlaying(false));
             }
             session.needs_snapshot = true;
+            session.clear_output_pause();
             session.seeded_empty_revision = None;
             if session.disconnecting.is_some() { self.device_sync = None; }
             return;
@@ -256,7 +256,14 @@ impl App {
         }) {
             session.pending_seek = None;
         }
+        let release_position = || {
+            let at = usize::try_from(state.index).ok();
+            let current = self.local.track.as_ref().and_then(|track| state.recording_index(&track.uri));
+            let position = if at.is_some() && current == at { self.local.position_now() } else { position_ms };
+            f64::from(position) / 1000.0
+        };
         if let Some(since) = session.disconnecting {
+            ctx.request_repaint_after(Duration::from_millis(500));
             if since.elapsed() >= Duration::from_secs(8) {
                 session.disconnecting = None;
                 self.pending_device_jam = None;
@@ -266,9 +273,11 @@ impl App {
             if !output {
                 self.device_sync = None;
             } else if self.local.playback == Playback::Playing || self.local.loading {
-                self.backend.player(PlayerCommand::SetPlaying(false));
+                if session.should_pause_output(Instant::now()) {
+                    self.backend.player(PlayerCommand::SetPlaying(false));
+                }
             } else if session.released != Some(state.revision)
-                && session.send_at(state.revision, json!({"action":"detach-output","position":f64::from(self.local.position_now())/1000.0}))
+                && session.send_at(state.revision, json!({"action":"detach-output","position":release_position()}))
             {
                 session.released = Some(state.revision);
             }
@@ -276,15 +285,19 @@ impl App {
         }
         if output && state.handoff.is_some() {
             if self.local.playback == Playback::Playing || self.local.loading {
-                self.backend.player(PlayerCommand::SetPlaying(false));
+                ctx.request_repaint_after(Duration::from_millis(500));
+                if session.should_pause_output(Instant::now()) {
+                    self.backend.player(PlayerCommand::SetPlaying(false));
+                }
             } else if session.released != Some(state.revision)
-                && session.send_at(state.revision, json!({"action":"release-output","position":f64::from(self.local.position_now())/1000.0}))
+                && session.send_at(state.revision, json!({"action":"release-output","position":release_position()}))
             {
                 session.released = Some(state.revision);
             }
             session.applied = Some(state);
             return;
         }
+        session.clear_output_pause();
         let first = std::mem::take(&mut session.needs_snapshot);
         if state.index < 0 && state.output.is_none()
             && session.seeded_empty_revision != Some(state.revision)
@@ -298,22 +311,28 @@ impl App {
             return;
         }
         if !first && session.applied.as_ref().is_some_and(|old| old.revision == state.revision) {
+            if !output || self.local.loading {
+                return;
+            }
+            // Do not serialize artwork and other queue metadata on every frame.
             let duration = self.local.source.as_ref().map_or_else(
                 || self.local.track.as_ref().map_or(0, |track| track.duration_ms),
                 |source| source.duration_ms,
             );
-            if output && !self.local.loading && session.applied_at.elapsed() > Duration::from_millis(650)
-                && let Some(local) = self.local.track.as_ref().and_then(crate::device_sync::track)
-                && let Some(index) = state.queue.iter().enumerate()
-                    .find(|(index, track)| *index as i32 == state.index && local["id"].as_str() == Some(&track.id))
-                    .or_else(|| state.queue.iter().enumerate().find(|(_, track)| local["id"].as_str() == Some(&track.id)))
-                    .map(|(index, _)| index)
+            if let Some(local) = self.local.track.as_ref()
+                && let Some(index) = state.recording_index(&local.uri)
                 && (state.index != index as i32 || duration > 0 && state.duration(index) == 0.0)
-                && session.send_at(state.revision, json!({"action":"output-state","id":local["id"],"index":index,
-                    "position":f64::from(self.local.position_now())/1000.0,"playing":self.local.playback==Playback::Playing,
-                    "duration":f64::from(duration)/1000.0}))
             {
-                session.applied_at = Instant::now();
+                let retry = Duration::from_millis(650).saturating_sub(session.applied_at.elapsed());
+                if !retry.is_zero() {
+                    ctx.request_repaint_after(retry);
+                    return;
+                }
+                if session.send_at(state.revision, json!({"action":"output-state","id":state.queue[index].id,"index":index,
+                    "position":f64::from(self.local.position_now())/1000.0,"playing":self.local.playback==Playback::Playing,
+                    "duration":f64::from(duration)/1000.0})) {
+                    session.applied_at = Instant::now();
+                }
             }
             return;
         }
@@ -871,7 +890,6 @@ impl App {
         true
     }
     pub(super) fn tick_addons(&mut self, ctx: &egui::Context) {
-        self.tick_device_sync(ctx);
         self.tick_mod_tempo();
         if self.addons.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.leave_addon_fullscreen(ctx);
