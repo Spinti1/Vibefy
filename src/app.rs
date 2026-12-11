@@ -22220,16 +22220,16 @@ mod tests {
         });
         app.local.playback = crate::player::Playback::Paused;
         app.local.position_ms = 25_000;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
+        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
         assert!(commands.try_recv().is_err());
 
         app.local.playback = crate::player::Playback::Playing;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
+        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
         let start = commands.try_recv().unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["queue"][0]["id"], "abcdefghijk");
         assert_eq!(start["position"], 25.0);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx()));
+        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
         assert!(commands.try_recv().is_err());
         app.backend.shutdown();
     }
