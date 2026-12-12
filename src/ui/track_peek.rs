@@ -20,14 +20,14 @@ pub fn transport_cards(app: &App, ui: &mut egui::Ui, region: egui::Rect, cy: f32
 }
 pub(super) fn paint_neighbour(app: &App, ui: &egui::Ui, rect: egui::Rect, next: bool) {
     let track = neighbour(app, next);
-    let fallback = if next && app.local.shuffle {
+    let fallback = if next && app.now_playing().is_some_and(|now| now.shuffle) {
         "Shuffle"
     } else if next {
         "End of queue"
     } else {
         "No previous track"
     };
-    let title = track.as_ref().map(|t| t.title.as_str()).unwrap_or(fallback);
+    let title = track.as_deref().map(|t| t.title.as_str()).unwrap_or(fallback);
     let p = app.palette;
     ui.painter().rect_filled(rect, 21.0, p.surface);
     let width = rect.width();
@@ -86,7 +86,10 @@ pub(super) fn paint_neighbour(app: &App, ui: &egui::Ui, rect: egui::Rect, next: 
         title
     ));
 }
-pub fn neighbour(app: &App, next: bool) -> Option<&crate::player::LocalTrack> {
+pub fn neighbour(app: &App, next: bool) -> Option<std::borrow::Cow<'_, crate::player::LocalTrack>> {
+    if let Some(track) = app.connected_queue_neighbour(next) {
+        return track.map(std::borrow::Cow::Owned);
+    }
     if app.now_playing().is_some_and(|n| !n.local) {
         return None;
     }
@@ -96,9 +99,9 @@ pub fn neighbour(app: &App, next: bool) -> Option<&crate::player::LocalTrack> {
                 .queue_index
                 .checked_sub(1)
                 .and_then(|i| app.local.queue_tracks.get(i))
-        });
+        }).map(std::borrow::Cow::Borrowed);
     }
-    app.local.next_track()
+    app.local.next_track().map(std::borrow::Cow::Borrowed)
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {

@@ -111,6 +111,7 @@ pub struct State {
     pub source_key: String,
     pub page_title: String,
     pub pages: std::collections::HashMap<String, (String, Results)>,
+    pub(crate) album_preview: Option<(String, Profile)>,
     cache: VecDeque<(String, Filter, Instant, Results)>,
 }
 impl State {
@@ -443,7 +444,7 @@ impl Client {
                 parse_library_browse(&page)
             } else if id.starts_with("UC") || id.starts_with("MPLA") {
                 parse_artist(&page)
-            } else if id.starts_with("MPREb_") {
+            } else if id.starts_with("MPRE") {
                 parse_album_browse(&page)
             } else {
                 parse_browse(&page)
@@ -1133,6 +1134,8 @@ fn row(value: &Value, _filter: Filter, library: bool) -> Option<Entry> {
         let name = subtitle.split(['•', '·']).find(|s| {
             !s.trim().is_empty()
                 && !matches!(s.trim(), "Video" | "Song" | "Album" | "Single" | "EP")
+                && s.trim() != album
+                && !s.trim().chars().all(|ch| ch.is_ascii_digit())
                 && duration_ms(s.trim()) == 0
                 && ![
                     " views",
@@ -1222,22 +1225,120 @@ pub fn parse_browse(value: &Value) -> Result<Results> {
 }
 fn parse_album_browse(value: &Value) -> Result<Results> {
     let mut result = parse_browse(value)?;
-    let cover = ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"]
-        .into_iter()
-        .filter_map(|key| find(value, key))
-        .find_map(|header| pick_thumbnail(&header["thumbnail"], true));
+    let header = [
+        "musicResponsiveHeaderRenderer",
+        "musicDetailHeaderRenderer",
+        "musicAlbumHeaderRenderer",
+        "musicImmersiveHeaderRenderer",
+        "musicVisualHeaderRenderer",
+    ]
+    .into_iter()
+    .find_map(|key| find(value, key));
+    let cover = header
+        .and_then(|header| {
+            ["thumbnail", "thumbnailRenderer", "foregroundThumbnail", "musicThumbnailRenderer", "image"]
+                .into_iter()
+                .find_map(|field| pick_thumbnail(&header[field], true))
+        });
+    let mut album_artists = Vec::new();
+    let mut title = String::new();
+    if let Some(header) = header {
+        title = text(&header["title"]).chars().take(500).collect();
+        for field in ["straplineTextOne", "subtitle", "secondSubtitle"] {
+            if let Some(runs) = header[field]["runs"].as_array() {
+                album_artists.extend(runs.iter().filter_map(|run| {
+                    let name = run["text"].as_str()?.trim();
+                    let id = find_str(&run["navigationEndpoint"], "browseId")?;
+                    if name.is_empty() || !(id.starts_with("UC") || id.starts_with("MPLA")) {
+                        return None;
+                    }
+                    Some(ArtistRef {
+                        name: name.chars().take(300).collect(),
+                        uri: Some(format!("vibefy:music:{id}")),
+                        id: Some(id),
+                    })
+                }));
+            }
+            if !album_artists.is_empty() {
+                break;
+            }
+        }
+        if album_artists.is_empty() {
+            let strapline = text(&header["straplineTextOne"]);
+            let subtitle = text(&header["subtitle"]);
+            let mut fields = subtitle.split(['•', '·']).map(str::trim);
+            let legacy_credit = fields
+                .next()
+                .filter(|kind| matches!(*kind, "Album" | "Single" | "EP"))
+                .and_then(|_| fields.next())
+                .filter(|name| !name.chars().all(|ch| ch.is_ascii_digit()));
+            let artist = if strapline.trim().is_empty() {
+                legacy_credit.unwrap_or_default()
+            } else {
+                strapline.trim()
+            };
+            if !artist.is_empty() {
+                album_artists.push(ArtistRef {
+                    name: artist.chars().take(300).collect(),
+                    ..Default::default()
+                });
+            }
+        }
+        if !title.is_empty() {
+            result.profile = Some(Profile {
+                title: title.clone(),
+                subtitle: album_artists
+                    .iter()
+                    .map(|artist| artist.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                description: String::new(),
+                image: cover.clone(),
+            });
+        }
+    }
+    fill_missing_album_art(&mut result, cover.as_deref());
     for entry in &mut result.entries {
         let Some(track) = &mut entry.track else {
             continue;
         };
-        let art = entry.image.clone().or_else(|| cover.clone());
-        entry.image = art.clone();
-        track.cover_url = track.cover_url.take().or_else(|| art.clone());
-        track.art_url = track.art_url.take().or_else(|| art.clone());
-        track.art_small_url = track.art_small_url.take().or(art);
+        if !album_artists.is_empty() && track.artists.iter().all(|artist| artist.name.trim().is_empty()) {
+            track.artists.clone_from(&album_artists);
+            entry.subtitle = track.artist_names();
+        }
+        if track.album_name.is_empty() && !title.is_empty() {
+            track.album.clone_from(&title);
+            track.album_name.clone_from(&title);
+        }
     }
     Ok(result)
 }
+pub(crate) fn album_credit(subtitle: &str) -> &str {
+    let candidate = subtitle.split(['•', '·']).map(str::trim).find(|part| {
+        !matches!(part.to_ascii_lowercase().as_str(), "album" | "single" | "ep")
+    }).unwrap_or_default();
+    if candidate.is_empty() || candidate.chars().all(|ch| ch.is_ascii_digit())
+        || duration_ms(candidate) != 0
+    {
+        ""
+    } else {
+        candidate
+    }
+}
+
+pub(crate) fn fill_missing_album_art(result: &mut Results, cover: Option<&str>) {
+    let Some(cover) = cover else { return };
+    for entry in &mut result.entries {
+        let Some(track) = &mut entry.track else {
+            continue;
+        };
+        let art = entry.image.get_or_insert_with(|| cover.to_owned());
+        track.cover_url.get_or_insert_with(|| art.clone());
+        track.art_url.get_or_insert_with(|| art.clone());
+        track.art_small_url.get_or_insert_with(|| art.clone());
+    }
+}
+
 /// Artist pages include recommendation carousels. They are not the artist's discography.
 pub fn parse_artist(value: &Value) -> Result<Results> {
     fn prune(value: &mut Value) {
@@ -1507,4 +1608,46 @@ pub fn parse_music_lyrics(value: &Value) -> Option<crate::lyrics::Lyrics> {
         synced: false,
         instrumental: false,
     })
+}
+
+#[cfg(test)]
+mod album_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn album_header_supplies_missing_track_metadata_without_replacing_credits() {
+        let song = |id: &str, artist: Option<&str>| {
+            json!({"musicResponsiveListItemRenderer":{
+                "playlistItemData":{"videoId":id},
+                "title":{"simpleText":"Song"},
+                "subtitle":{"simpleText":artist.unwrap_or("4:09")}
+            }})
+        };
+        let page = json!({
+            "header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"Older Album"},
+                "straplineTextOne":{"runs":[{"text":"Album Artist","navigationEndpoint":{
+                    "browseEndpoint":{"browseId":"UCAlbumArtist"}
+                }}]},
+                "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                    {"url":"https://lh3.googleusercontent.com/cover=w120-h120","width":120,"height":120}
+                ]}}}
+            }},
+            "contents":[song("abcdefghijk", None), song("lmnopqrstuv", Some("Guest Artist"))]
+        });
+        let result = parse_album_browse(&page).unwrap();
+        let profile = result.profile.unwrap();
+        assert_eq!(profile.title, "Older Album");
+        assert_eq!(profile.subtitle, "Album Artist");
+        assert_eq!(profile.image.as_deref(), Some("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj"));
+        let first = result.entries[0].track.as_ref().unwrap();
+        assert_eq!(first.artist_names(), "Album Artist");
+        assert_eq!(first.artists[0].id.as_deref(), Some("UCAlbumArtist"));
+        assert_eq!(first.album_name, "Older Album");
+        assert_eq!(first.cover_url, profile.image);
+        assert_eq!(first.uri, "vibefy:youtube:abcdefghijk");
+        let guest = result.entries[1].track.as_ref().unwrap();
+        assert_eq!(guest.artist_names(), "Guest Artist");
+        assert_eq!(guest.cover_url, profile.image);
+    }
 }

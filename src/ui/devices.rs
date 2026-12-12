@@ -581,11 +581,13 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 let local = |device: &crate::device_sync::Device| {
                                     if device.id == session.id { "this PC".to_owned() } else { device.name.clone() }
                                 };
-                                let message = if let Some(handoff) = &state.handoff {
+                                let offline = state.output.is_some() && output.is_none();
+                                let message = if offline {
+                                    "Previous playback device is offline.".into()
+                                } else if let Some(handoff) = &state.handoff {
                                     let target = handoff["device"].as_str().and_then(|id| snapshot.devices.iter().find(|device| device.id == id));
                                     match target {
                                         Some(device) => format!("Moving playback to {}…", local(device)),
-                                        None if output.is_none() => "Previous playback device is offline.".into(),
                                         None => "Waiting for playback to stop…".into(),
                                     }
                                 } else if let Some(device) = output {
@@ -595,9 +597,24 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                     "Choose where to play.".into()
                                 };
                                 ui.label(message);
+                                if offline && state.handoff.as_ref().is_some_and(|handoff| handoff["device"].is_null()) {
+                                    let confirm = ui.id().with(("release-connect-output", &session.id, &state.output));
+                                    if ui.data(|data| data.get_temp::<bool>(confirm).unwrap_or(false)) {
+                                        ui.small("Confirm audio has stopped on that device.");
+                                        if ui.button("Release device").clicked() {
+                                            ui.data_mut(|data| data.remove::<bool>(confirm));
+                                            session.send_at(state.revision, serde_json::json!({"action":"recover-output","confirmedStopped":true}));
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            ui.data_mut(|data| data.remove::<bool>(confirm));
+                                        }
+                                    } else if ui.button("Release offline device…").clicked() {
+                                        ui.data_mut(|data| data.insert_temp(confirm, true));
+                                    }
+                                }
                                 for device in snapshot.devices.iter().filter(|device| state.output.as_deref() != Some(&device.id)) {
                                     let label = format!("Switch to {}", local(device));
-                                    if ui.add_enabled(state.handoff.is_none(), egui::Button::new(label))
+                                    if ui.add_enabled(!offline && state.handoff.is_none(), egui::Button::new(label))
                                         .on_hover_text("Move playback and keep your place")
                                         .clicked()
                                     {

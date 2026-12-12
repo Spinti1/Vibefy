@@ -18,11 +18,13 @@ final class HybridAudioBridge {
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ListenableFuture<MediaController> future;
  private final ArrayDeque<JSONObject> pending=new ArrayDeque<>();
- private MediaController player;private boolean foreground,closed,updatingQueue;private long generation;
- private final Runnable clock=()->{if(foreground&&!closed){emit();scheduleClock();}};
+ private MediaController player;private boolean foreground,connectPlayback,closed,updatingQueue;private long generation;
+ private final Runnable clock=()->{if(!closed&&(foreground||connectPlayback)){emit();scheduleClock();}};
  private void scheduleClock(){
   handler.removeCallbacks(clock);
-  if(foreground&&!closed&&player!=null&&player.isPlaying())handler.postDelayed(clock,500);
+  if(!closed&&player!=null&&player.getPlayWhenReady()&&(foreground||connectPlayback)){
+   handler.postDelayed(clock,foreground?500:10000);
+  }
  }
  HybridAudioBridge(Activity app,Consumer<JSONObject> publish){this.app=app;this.publish=publish;
   future=new MediaController.Builder(app,new SessionToken(app,new ComponentName(app,HybridPlaybackService.class))).buildAsync();
@@ -92,6 +94,7 @@ final class HybridAudioBridge {
  private void failure(){try{publish.accept(new JSONObject().put("generation",generation).put("error","The native audio player could not load this recording."));}catch(JSONException ignored){}}
  private void emit(){emit(0);}
  private void emit(long rejected){if(closed||player==null)return;try{MediaItem item=player.getCurrentMediaItem();JSONObject s=new JSONObject().put("generation",generation).put("id",item==null?"":item.mediaId).put("index",player.getCurrentMediaItemIndex()).put("position",Math.max(0,player.getCurrentPosition())/1000.0).put("duration",Math.max(0,player.getDuration())/1000.0).put("paused",!player.getPlayWhenReady()).put("playing",player.isPlaying()).put("ready",player.getPlaybackState()==Player.STATE_READY).put("ended",player.getPlaybackState()==Player.STATE_ENDED).put("error",player.getPlayerError()==null?JSONObject.NULL:"This recording could not be played.");if(rejected>0)s.put("queueRejected",rejected);if(item!=null)s.put("title",String.valueOf(item.mediaMetadata.title)).put("artist",String.valueOf(item.mediaMetadata.artist)).put("image",item.mediaMetadata.artworkUri==null?"":item.mediaMetadata.artworkUri.toString());publish.accept(s);}catch(JSONException ignored){}}
+ void connectPlayback(boolean value){connectPlayback=value;scheduleClock();}
  void foreground(boolean value){foreground=value;if(value)emit();scheduleClock();}
  void close(){closed=true;handler.removeCallbacks(clock);pending.clear();MediaController.releaseFuture(future);}
 }

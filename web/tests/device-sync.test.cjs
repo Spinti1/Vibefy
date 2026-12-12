@@ -10,8 +10,9 @@ const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const queue = [{ id: 'abcdefghijk', duration: 180 }];
 const settle = () => new Promise(setImmediate);
 
-function player({ connected = true, id = phone, playingLocally = false, confirm = () => false } = {}) {
-  const sockets = [], events = {}, calls = [];
+function player({ connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
+  const sockets = [], events = {}, calls = [], timers = new Map();
+  let clock = 10000, nextTimer = 0;
   const nodes = {
     'device-sync-status': {},
     'device-sync-outputs': { replaceChildren(...buttons) { this.buttons = buttons; } }
@@ -25,15 +26,16 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
     close() { this.readyState = 3; }
     snapshot(output, revision = 1, index = 0, patch = {}, devices = [{ id: pc, name: "PC" }, { id: phone, name: "Android" }]) {
       this.onmessage({ data: JSON.stringify({ type: 'session', now: 10000,
-        state: { output, revision, queue: index < 0 ? [] : queue, index, position: 37, updatedAt: 10000, playing: index >= 0, queueVersion: 1, seekVersion: 0, ...patch },
+        outputSeenAt: patch.outputSeenAt, state: { output, revision, queue: index < 0 ? [] : queue, index, position: 37, updatedAt: 10000, playing: index >= 0, queueVersion: 1, seekVersion: 0, ...patch },
         devices }) });
     }
   }
   const account = { connected, sessionRevision: 0,
     async deviceTicket() { calls.push('ticket'); return 'fixture-ticket'; } };
   const window = {
-    confirm, vibefyYouTube: account, vibefyNativeInfo: { platform: 'android' },
+    confirm, vibefyYouTube: account, vibefyNativeInfo: { platform: 'android', backgroundAudio: Boolean(checkpoint) },
     vibefyPlayerBridge: {
+      deviceOutputCheckpoint: () => checkpoint,
       deviceQueue: () => ({ queue, index: 0, position: 37, paused: !playingLocally }),
       applyDeviceSession: (state, _previous, device) => calls.push(state.output === device ? 'local' : 'remote'),
       confirmDeviceOutputStopped: async () => { calls.push('confirm-stop'); return 37; },
@@ -43,10 +45,10 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
   };
   vm.runInNewContext(source, {
     document: { getElementById: name => nodes[name], createElement: () => ({ setAttribute() {} }), addEventListener() {} },
-    window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => 10000 },
-    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}
+    window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => clock },
+    setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}
   });
-  return { window, account, sockets, events, calls, outputs: nodes['device-sync-outputs'] };
+  return { window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
 }
 
 test('opening a signed-in device joins the current output without starting local audio', async () => {
@@ -157,4 +159,54 @@ test('leaving Android requests a handoff only when the phone owns playback and o
   await settle();
   assert.deepEqual(ws.sent[2], { action: 'release-output', position: 37, revision: 3 });
   assert.equal(client.calls.at(-1), 'confirm-stop');
+});
+
+test('a saved playback state cannot report active audio from an absent device', async () => {
+  const client = player();
+  await settle();
+  const [ws] = client.sockets;
+  ws.onopen();
+  ws.snapshot(pc, 1, 0, {}, [{ id: phone, name: 'Android' }]);
+  assert.equal(client.window.vibefyDeviceSync.remoteTransport().paused, true);
+  assert.equal(client.window.vibefyDeviceSync.remoteTransport().position, 37);
+  client.window.vibefyDeviceSync.toggle();
+  assert.equal(ws.sent.at(-1).action, 'play');
+});
+
+test('a locked phone reclaims the interrupted output on wake at its native checkpoint', async () => {
+  const checkpoint = { id: queue[0].id, index: 0, position: 54, paused: false };
+  const client = player({ checkpoint });
+  await settle();
+  const first = client.sockets[0];
+  first.onopen();
+  assert.equal(first.sent[0].resumeOutput, true);
+  first.snapshot(phone);
+  first.close();
+  first.onclose();
+  assert.equal(client.calls.at(-1), 'suspend');
+  client.events['vibefy-android-resumed']();
+  await settle();
+  const returning = client.sockets[1];
+  returning.onopen();
+  returning.snapshot(phone, 2, 0, { playing: false, handoff: { device: null, playing: true, interrupted: true } });
+  assert.deepEqual(returning.sent.at(-1), {
+    action: 'resume-output', revision: 2, id: queue[0].id, index: 0, position: 54, playing: true
+  });
+  assert.ok(!client.calls.includes('confirm-stop'));
+  returning.snapshot(phone, 3, 0, { position: 54 });
+  assert.equal(client.calls.at(-1), 'local');
+});
+
+test('a missing output heartbeat stops the controller timer instead of playing in empty space', async () => {
+  const client = player({ id: pc });
+  await settle();
+  const ws = client.sockets[0];
+  ws.snapshot(phone, 1, 0, { outputSeenAt: 10000 });
+  assert.equal(client.window.vibefyDeviceSync.remoteTransport().paused, false);
+  client.setClock(37000);
+  const stale = client.window.vibefyDeviceSync.remoteTransport();
+  assert.equal(stale.paused, true);
+  assert.equal(stale.position, 62);
+  client.setClock(42000);
+  assert.equal(client.window.vibefyDeviceSync.remoteTransport().position, stale.position);
 });

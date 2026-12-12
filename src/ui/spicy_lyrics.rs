@@ -284,17 +284,14 @@ fn timed_lines(app: &mut App, ui: &mut egui::Ui, doc: &Document, now: &crate::ap
     let scroll_active = doc.active_line(position.saturating_add(appearance.early_scroll_ms));
     let active = doc.active_line(position);
     let viewport = ui.available_rect_before_wrap();
-    let manual = ui.rect_contains_pointer(viewport)
-        && ui.input(|input| {
-            input.smooth_scroll_delta.y != 0.0
-                || (input.pointer.primary_down() && input.pointer.delta().y != 0.0)
-        });
+    let manual = super::lyrics::manually_scrolling(ui, viewport);
     let following = app.spicy.following && !manual;
     let follow = following && app.spicy.shown_line != Some(scroll_active);
     let size = appearance.font_size.min(viewport.width() * 0.085).max(20.0);
     ui.spacing_mut().scroll.fade.strength = 0.0;
     egui::ScrollArea::vertical()
         .id_salt(("spicy-scroll", &now.uri))
+        .wheel_scroll_multiplier(egui::Vec2::splat(super::lyrics::LYRICS_WHEEL_SCALE))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.add_space((viewport.height() * appearance.follow_position - size).max(8.0));

@@ -200,6 +200,7 @@ pub enum Action {
 }
 #[derive(Default)]
 pub struct State {
+    pub(crate) recommendations: crate::recommendations::State,
     pub(crate) stats_open: bool,
     pub(crate) stats: Option<(String, Result<crate::listening_stats::Stats, String>)>,
     pub(crate) stats_sample: Option<crate::listening_stats::Sample>,

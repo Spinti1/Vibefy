@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
  private static final String ORIGIN="https://vibefy-neon.vercel.app",HOME=ORIGIN+"/web";
  private NativeUpdates updates;
  private HybridAudioBridge nativePlayback;
+ private boolean connectPlaybackActive;
  private NearbyReceiver nearby;
  private void joinNearby(String code){if(closed||web==null||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))return;web.evaluateJavascript("window.vibefyJam?.join?.("+JSONObject.quote(code)+")",result->{if(!"true".equals(result)&&!closed)web.loadUrl(HOME+"?jam="+code);});}
  private WebView web;private FrameLayout frame;private LinearLayout cover;private ProgressBar progress;
@@ -52,7 +53,7 @@ public final class MainActivity extends Activity {
   updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,preservePlaybackOnQueueSync:true,offlineAudio:true,qrCamera:true,factoryReset:true};\n"+script;
   web.setOverScrollMode(View.OVER_SCROLL_NEVER);
   if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))WebViewCompat.addDocumentStartJavaScript(web,script,Collections.singleton(ORIGIN));
-  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
+  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if("connectPlaybackActive".equals(packet.optString("action"))){boolean active=packet.optBoolean("active");runOnUiThread(()->setConnectPlayback(active));return;}else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
   web.setWebChromeClient(new WebChromeClient(){
    @Override public void onPermissionRequest(PermissionRequest request){runOnUiThread(()->cameraPermission(request));}
    @Override public void onPermissionRequestCanceled(PermissionRequest request){if(cameraRequest==request)cameraRequest=null;}
@@ -62,7 +63,7 @@ public final class MainActivity extends Activity {
   });
   web.setWebViewClient(new WebViewClient(){
    @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request){if(!request.isForMainFrame())return false;Uri uri=request.getUrl();if(trusted(uri))return false;if("https".equals(uri.getScheme())&&request.hasGesture())try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException ignored){}return true;}
-   @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){mainFailed=false;}
+   @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){mainFailed=false;setConnectPlayback(false);}
    @Override public void onReceivedHttpError(WebView v,WebResourceRequest request,WebResourceResponse response){if(request.isForMainFrame()&&response.getStatusCode()>=400){mainFailed=true;offline();}}
    @Override public void onPageCommitVisible(WebView v,String url){if(!mainFailed&&trusted(Uri.parse(url))){dismissCover();inject();}}
    @Override public void onPageFinished(WebView v,String url){if(!mainFailed&&trusted(Uri.parse(url))){dismissCover();inject();}}
@@ -178,18 +179,18 @@ public final class MainActivity extends Activity {
  private void exportBackup(String raw){if(export!=null||raw.length()>6000000)return;try{JSONObject data=new JSONObject(raw);if(data.optJSONArray("collections")==null||data.optJSONArray("likes")==null)return;}catch(Exception e){return;}export=raw;Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"vibefy-library.json");try{startActivityForResult(save,92);}catch(ActivityNotFoundException e){export=null;Toast.makeText(this,"No document provider available",Toast.LENGTH_LONG).show();}}
  @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91){if(chooser!=null){chooser.onReceiveValue(result==RESULT_OK&&data!=null&&data.getData()!=null?new Uri[]{data.getData()}:null);chooser=null;}}else if(request==92){String raw=export;export=null;if(result==RESULT_OK&&data!=null&&data.getData()!=null&&raw!=null){Uri target=data.getData();writer.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(target,"wt")){if(out==null)throw new IOException();out.write(raw.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->Toast.makeText(this,"Playlist backup saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Backup could not be saved",Toast.LENGTH_LONG).show());}});}}}
  @Override public void onBackPressed(){if(rendererGone){moveTaskToBack(true);return;}web.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(d){d.close();return true;}return false;})()",answer->{if("true".equals(answer))return;if(web.canGoBack())web.goBack();else moveTaskToBack(true);});}
- @Override protected void onPause(){if(nativePlayback!=null)nativePlayback.foreground(false);if(nearby!=null){nearby.close();nearby=null;}super.onPause();web.onPause();}
- @Override protected void onStop(){
+ private void setConnectPlayback(boolean active){connectPlaybackActive=active;if(nativePlayback!=null)nativePlayback.connectPlayback(active);}
+ @Override protected void onPause(){if(nativePlayback!=null)nativePlayback.foreground(false);if(nearby!=null){nearby.close();nearby=null;}super.onPause();if(!connectPlaybackActive)web.onPause();}
+ @Override protected void onUserLeaveHint(){
   PowerManager power=getSystemService(PowerManager.class);
   KeyguardManager keyguard=getSystemService(KeyguardManager.class);
-  // Locking the phone keeps listening in the background. Leaving a visible
-  // activity can hand off playback, if Connect has exactly one other device.
+  // A user leaving the activity can hand off playback; screen lock must not.
   if(!closed&&!rendererGone&&!isChangingConfigurations()&&web!=null&&power!=null&&power.isInteractive()
      &&keyguard!=null&&!keyguard.isKeyguardLocked()&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))){
    web.evaluateJavascript("window.vibefyDeviceSync?.leaveAndroidApp()",null);
   }
-  super.onStop();
+  super.onUserLeaveHint();
  }
- @Override protected void onResume(){super.onResume();if(web!=null)web.onResume();if(nativePlayback!=null)nativePlayback.foreground(true);if(updates!=null)updates.resumed();if(nearby==null&&!closed)nearby=new NearbyReceiver(this,this::joinNearby);}
+ @Override protected void onResume(){super.onResume();if(!closed&&!rendererGone&&web!=null){web.onResume();if(trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.dispatchEvent(new Event('vibefy-android-resumed'))",null);}if(nativePlayback!=null)nativePlayback.foreground(true);if(updates!=null)updates.resumed();if(nearby==null&&!closed)nearby=new NearbyReceiver(this,this::joinNearby);}
  @Override protected void onDestroy(){closed=true;if(nativePlayback!=null)nativePlayback.close();if(nearby!=null){nearby.close();nearby=null;}if(cameraRequest!=null){cameraRequest.deny();cameraRequest=null;}if(chooser!=null)chooser.onReceiveValue(null);if(web!=null){web.stopLoading();web.destroy();}writer.shutdown();accounts.shutdown();audioJobs.shutdownNow();super.onDestroy();}
 }

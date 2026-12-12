@@ -22,6 +22,12 @@ class SearchTests(unittest.TestCase):
              {'resultType':'song','videoId':'3K7l8-GmkVw','title':'Break','artists':[{'name':'Three Days Grace'}]}]
     if fail and filter is None:raise HTTPException('primary down')
     if q in {'Three Days Grace Painkiller','Painkiller Three Days Grace'}:return [{'resultType':'video','videoId':'a'*11,'title':'Three Days Grace Painkiller cover','artists':[]},{'resultType':'song','videoId':'b'*11,'title':'Painkiller','artists':[{'name':'Three Days Grace'}]}]
+    if filter == 'albums':
+     return [{'resultType':'album','browseId':'MPREb_example','title':'Example album','artists':[{'name':'Example Band'}]}]
+    if filter == 'playlists':
+     return [{'resultType':'playlist','browseId':'VLPLexample12345','title':'Public songs','author':[{'name':'Example curator'}]},
+             {'resultType':'playlist','playlistId':'PLexample12345','title':'Duplicate'},
+             {'resultType':'playlist','browseId':'VLLM','title':'Unavailable system playlist'}]
     if filter=='artists':return [{'resultType':'artist','browseId':'UC'+'a'*22,'artist':'Example Band'}]
     if filter=='videos':return [{'resultType':'video','videoId':'b'*11,'title':'Exact song','artists':[]},{'resultType':'video','videoId':'a'*11,'title':'Other song','artists':[]}]
     return [{'resultType':'song','videoId':'a'*11,'title':'Other song','artists':[]},{'resultType':'artist','browseId':'UC'+'a'*22,'artist':'Example Band'},{'resultType':'artist','browseId':'https://evil','artist':'Bad'}]
@@ -31,7 +37,7 @@ class SearchTests(unittest.TestCase):
   functions.extend(n for n in ast.parse((web/'services.py').read_text(encoding='utf-8')).body if isinstance(n,ast.FunctionDef) and n.name=='recording_score')
   from urllib.parse import urlparse
   from types import SimpleNamespace
-  scope={'app':Router(),'Query':Query,'RecordingMatch':object,'MatchSong':SimpleNamespace(model_fields=('title','artist','duration','primary_artist')),'HTTPException':HTTPException,'asyncio':asyncio,'re':re,'VIDEO':re.compile(r'^[A-Za-z0-9_-]{11}$'),'urlparse':urlparse,'YTMusic':API,'worker':worker,'cached':lambda k,t,f:f(),'describe':describe,'normalize':normalize,'rank_tracks':rank_tracks,'view_count':view_count}
+  scope={'app':Router(),'Query':Query,'RecordingMatch':object,'MatchSong':SimpleNamespace(model_fields=('title','artist','duration','primary_artist')),'HTTPException':HTTPException,'asyncio':asyncio,'re':re,'VIDEO':re.compile(r'^[A-Za-z0-9_-]{11}$'),'PLAYLIST':re.compile(r'^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$'),'urlparse':urlparse,'YTMusic':API,'worker':worker,'cached':lambda k,t,f:f(),'describe':describe,'normalize':normalize,'rank_tracks':rank_tracks,'view_count':view_count}
   exec(compile(ast.Module(body=functions,type_ignores=[]),'search-production','exec'),scope);return scope,calls
  def test_all_merges_clips_deduplicates_ranks_and_keeps_artists(self):
   s,c=self.scope();r=asyncio.run(s['search'](' Exact   song ','all'));self.assertEqual([t['id']for t in r['tracks']],['b'*11,'a'*11]);self.assertEqual(len(r['artists']),1);self.assertEqual(c,[('Exact song',None),('Exact song','videos')])
@@ -63,6 +69,15 @@ class SearchTests(unittest.TestCase):
   s,_=self.scope();r=asyncio.run(s['search']('Three Days Grace Painkiller','all'));self.assertEqual(r['tracks'][0]['title'],'Painkiller')
  def test_single_category_uses_only_one_catalogue_request(self):
   s,c=self.scope();asyncio.run(s['search']('song','songs'));self.assertEqual(c,[('song','songs')])
+ def test_album_and_playlist_categories_return_supported_ids_and_curator_names(self):
+  s,c=self.scope()
+  album=asyncio.run(s['search']('example','albums'))
+  playlists=asyncio.run(s['search']('example','playlists'))
+  self.assertEqual(album['albums'][0]['subtitle'],'Example Band')
+  self.assertEqual(playlists['tracks'],[])
+  self.assertEqual([r['id'] for r in playlists['playlists']],['PLexample12345'])
+  self.assertEqual(playlists['playlists'][0]['subtitle'],'Example curator')
+  self.assertEqual(c,[('example','albums'),('example','playlists')])
  def test_playlist_match_uses_actual_search_filters_for_the_public_catalogue(self):
   from types import SimpleNamespace
   s,c=self.scope()

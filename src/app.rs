@@ -2197,6 +2197,7 @@ impl App {
     }
 
     pub fn find_track_metadata(&self, uri: &str) -> Option<crate::player::LocalTrack> {
+        if let Some(t)=crate::recommendations::lookup(&self.personal.recommendations,uri){return Some(t)}
         if let Some(track) = self.addons.jam_tracks.get(uri) {
             return Some(track.clone());
         }
@@ -11938,6 +11939,7 @@ impl App {
             self.spicy.uri = None;
             self.spicy.result = Loadable::NotLoaded;
         }
+        if matches!(&action,Action::Next) { self.personal.recommendations.skip(); }
         if self.changes_song_by_hand(&action) {
             self.leave_repeat_one();
         }
@@ -13914,6 +13916,7 @@ impl App {
         self.tick_device_sync(ctx);
         self.note_listening();
         self.tick_listening_sync();
+        crate::recommendations::tick(self);
         self.apply_actions(ctx);
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);
@@ -14161,6 +14164,8 @@ impl App {
             &mut self.personal.stats_sample, now, self.local.track_sequence, self.local.seek_sequence,
         );
         if let Some((elapsed, new_play)) = sample {
+            let searched=matches!(self.page(),Page::Search);
+            self.personal.recommendations.note(now,self.local.track_sequence,elapsed,searched);
             let playlist = self.playing_context_uri()
                 .filter(|uri| uri.starts_with("local-collection:") || uri.starts_with("spotify:playlist:"))
                 .zip(self.playing_from().map(|source| source.name));

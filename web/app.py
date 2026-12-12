@@ -161,6 +161,9 @@ async def worker(work):
     except Exception:
         raise HTTPException(502, "The music source could not answer. Please try again shortly.") from None
 
+from for_you import register as register_for_you
+register_for_you(app, worker, cached, track)
+
 @app.get("/api/capabilities")
 def capabilities():
     return {"version": "0.4.74", "beta": True, "search": True, "playback": "official-embedded-player",
@@ -322,14 +325,15 @@ async def juice_playlist(request: Request, id: str = Query(max_length=36)):
     return await juice_request("playlist?id=" + id, token=juice_token(request))
 
 @app.get("/api/search")
-async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query(default="all", pattern="^(all|songs|videos|artists)$")):
+async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query(default="all", pattern="^(all|songs|videos|artists|albums|playlists)$")):
     q = " ".join(q.split())
     if not q:
         raise HTTPException(400, "Enter an artist or song.")
     def load(filter_name):
         def fetch():
             rows = YTMusic(requests_session=False).search(q, filter=filter_name, limit=40)
-            tracks, artists, seen, artist_seen = [], [], set(), set()
+            tracks, artists, albums, playlists = [], [], [], []
+            seen, artist_seen, collection_seen = set(), set(), set()
             for row in rows:
                 if row.get("resultType") in {"song", "video"}:
                     item = track(row)
@@ -343,12 +347,37 @@ async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query
                         )
                         tracks.append(item)
                 elif row.get("resultType") == "artist":
-                    identity = row.get("browseId") or ""
+                    identity = str(row.get("browseId") or "")
                     if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", identity) and identity not in artist_seen:
                         artist_seen.add(identity)
                         artists.append({"id": identity, "name": str(row.get("artist") or row.get("title") or "Artist")[:200], "image": safe_art((row.get("thumbnails") or [{}])[-1].get("url", ""))})
-            return {"tracks": tracks, "artists": artists}
-        return cached(("search-v5", q.casefold(), filter_name), 120, fetch)
+                elif row.get("resultType") in {"album", "playlist"}:
+                    kind = row["resultType"]
+                    identity = str(row.get("browseId") or "")
+                    if kind == "playlist":
+                        identity = str(row.get("playlistId") or identity)
+                        if identity.startswith("VL"):
+                            identity = identity[2:]
+                        valid = PLAYLIST.fullmatch(identity)
+                    else:
+                        valid = re.fullmatch(r"MPREb_[A-Za-z0-9_-]{5,100}", identity)
+                    if not valid or (kind, identity) in collection_seen:
+                        continue
+                    collection_seen.add((kind, identity))
+                    collection = {"id": identity, "title": str(row.get("title") or kind.title())[:200]}
+                    if kind == "album":
+                        collection["image"] = album_art(row.get("thumbnails"))
+                        collection["subtitle"] = ", ".join(str(a.get("name", "")) for a in row.get("artists") or [] if isinstance(a, dict))[:200]
+                        albums.append(collection)
+                    else:
+                        collection["image"] = safe_art((row.get("thumbnails") or [{}])[-1].get("url", ""))
+                        author = row.get("author") or ""
+                        if isinstance(author, list):
+                            author = ", ".join(str(entry.get("name", "")) for entry in author if isinstance(entry, dict))
+                        collection["subtitle"] = str(author)[:200]
+                        playlists.append(collection)
+            return {"tracks": tracks, "artists": artists, "albums": albums, "playlists": playlists}
+        return cached(("search-v6", q.casefold(), filter_name), 120, fetch)
     if kind != "all":
         result = await worker(lambda: load(kind))
         return {**result, "tracks": rank_tracks(result["tracks"], q)}
@@ -360,7 +389,7 @@ async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query
     if isinstance(primary, Exception):
         if isinstance(clips, Exception):
             raise primary
-        primary = {"tracks": [], "artists": []}
+        primary = {"tracks": [], "artists": [], "albums": [], "playlists": []}
     if not isinstance(clips, Exception):
         merged = {item["id"]: item for item in primary["tracks"]}
         for item in clips["tracks"]:
@@ -396,7 +425,7 @@ async def search(q: str = Query(min_length=1, max_length=160), kind: str = Query
             seen = {item["id"] for item in enriched}
             enriched.extend(item for item in albums.values() if item["id"] not in seen)
             tracks = rank_tracks(enriched, q)
-    return {"tracks": tracks, "artists": artists}
+    return {**primary, "tracks": tracks, "artists": artists}
 
 @app.get("/api/recording-artist")
 async def recording_artist(id: str = Query(max_length=11)):
@@ -435,7 +464,9 @@ async def album(id: str = Query(max_length=110)):
         rows = data.get("tracks", [])
         for row in rows:
             row.setdefault("videoType", "MUSIC_VIDEO_TYPE_ATV")
-            row.setdefault("artists", data.get("artists", []))
+            if not any(isinstance(artist, dict) and str(artist.get("name") or "").strip()
+                       for artist in (row.get("artists") or [])):
+                row["artists"] = data.get("artists") or []
             if not row.get("thumbnails"):
                 row["thumbnails"] = data.get("thumbnails", [])
             if not row.get("album"):
@@ -444,7 +475,7 @@ async def album(id: str = Query(max_length=110)):
         tracks = [item for row in rows if (item := track(row))]
         for item in tracks:
             item["image"] = item["image"] or cover
-        return {"title": str(data.get("title", "Album"))[:200], "tracks": tracks}
+        return {"title": str(data.get("title", "Album"))[:200], "image": cover, "tracks": tracks}
     return await worker(lambda: cached(("album", id), 300, load))
 
 @app.get("/api/playlist")
@@ -457,6 +488,7 @@ async def playlist(id: str = Query(min_length=10, max_length=200)):
             rows = data.get("tracks", [])
             items = [item for row in rows if (item := track(row))]
             return {"id": id, "title": str(data.get("title", "Imported playlist"))[:200], "tracks": items,
+                    "image": safe_art((data.get("thumbnails") or [{}])[-1].get("url", "")),
                     "omitted": len(rows) - len(items), "limited": len(rows) >= 500}
         return cached(("playlist", id), 120, fetch)
     return await worker(load)

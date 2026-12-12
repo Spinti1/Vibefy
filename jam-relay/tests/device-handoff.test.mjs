@@ -40,7 +40,7 @@ test('network loss never grants a second output before the original device confi
     blockConcurrencyWhile(fn) { ready = fn(); }
   });
   await ready;
-  async function connect(id, compact = false) {
+  async function connect(id, compact = false, resumeOutput = false) {
     let attachment = { id: null };
     const inbox = [];
     const socket = {
@@ -50,7 +50,7 @@ test('network loss never grants a second output before the original device confi
       close() {}
     };
     sockets.push(socket);
-    await room.webSocketMessage(socket, JSON.stringify({ type: 'hello', id, compact }));
+    await room.webSocketMessage(socket, JSON.stringify({ type: 'hello', id, compact, resumeOutput }));
     return { id, socket, inbox, command: (action, fields = {}) => room.webSocketMessage(socket,
       JSON.stringify({ action, revision: room.session.revision, ...fields })) };
   }
@@ -90,6 +90,36 @@ test('network loss never grants a second output before the original device confi
   assert.equal(room.session.output, null);
   assert.equal(room.session.handoff, null);
   assert.equal(room.session.position, 51);
+
+  // A restored room can still have an output ID without a matching live socket.
+  const lost = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+  room.session = { ...room.session, output: lost, playing: true };
+  const joined = await connect(desktop.id, true);
+  assert.equal(joined.inbox.at(-1).state.playing, false);
+  assert.equal(joined.inbox.at(-1).state.output, lost);
+  assert.equal(joined.inbox.at(-1).state.queue[0].id, 'bcdefghijkl');
+  assert.equal(room.session.handoff.device, null);
+  await joined.command('recover-output', { confirmedStopped: true });
+  assert.equal(room.session.output, null);
+  assert.equal(room.session.playing, false);
+  const mobile = await connect(phone.id, true, true);
+  await joined.command('play');
+  await joined.command('transfer', { device: mobile.id });
+  await joined.command('release-output', { position: 30 });
+  time += 8000;
+  await room.webSocketMessage(mobile.socket, JSON.stringify({ type: 'ping' }));
+  assert.equal(joined.inbox.at(-1).outputSeenAt, time);
+  await room.webSocketClose(mobile.socket, 1006);
+  assert.equal(room.session.handoff.interrupted, true);
+  assert.equal(room.session.playing, false);
+  await joined.command('resume-output', { id: 'bcdefghijkl', index: 0, position: 39, playing: true });
+  assert.equal(room.session.playing, false);
+  const resumed = await connect(mobile.id, true, true);
+  await resumed.command('resume-output', { id: 'bcdefghijkl', index: 0, position: 39, playing: true });
+  assert.equal(room.session.output, mobile.id);
+  assert.equal(room.session.position, 39);
+  assert.equal(room.session.playing, true);
+  assert.equal(room.session.handoff, null);
 });
 
 test('transport changes retain artwork and a seek survives a concurrent volume update', () => {

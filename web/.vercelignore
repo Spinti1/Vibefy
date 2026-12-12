@@ -5,3 +5,4 @@ tests
 *.pyc
 .env*
 README.md
+*.sql

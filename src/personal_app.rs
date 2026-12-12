@@ -17,19 +17,21 @@ impl App {
         };
         let source = self.liked_playlist_source();
         if !saved {
+            self.personal.recommendations.signal(&track,"like",false);
             self.apply_personal(Edit::Remove { source, uri: uri.into(), local_only: false });
             return true;
         }
         let mut collection = self.source_collection(&source).cloned().unwrap_or_else(|| crate::addons::Collection {
             source: source.clone(), title: "Vibefy liked songs".into(), tracks: Vec::new(), image: None, owner: None,
         });
-        library::append(&mut collection, vec![track]);
+        library::append(&mut collection, vec![track.clone()]);
         if self.save_source_collection(collection) {
             if let Some(scope) = self.personal.scope.clone() {
                 self.settings.playlist_backups.insert(source, scope);
                 self.personal.checked_revision = None;
                 self.settings_dirty = true;
             }
+            self.personal.recommendations.signal(&track,"like",true);
             self.toast("Saved to Liked Songs");
         }
         true
@@ -585,8 +587,9 @@ impl App {
                     })
                     .cloned()
                 {
-                    library::append(&mut list, tracks);
+                    library::append(&mut list, tracks.clone());
                     if self.save_source_collection(list) {
+                        for track in &tracks {self.personal.recommendations.signal(track,"add",true);}
                         self.toast("Added to your Vibefy playlist");
                     }
                 }

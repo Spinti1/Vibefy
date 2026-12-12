@@ -1,0 +1,187 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import re
+from typing import Literal
+from uuid import UUID
+import httpx
+from fastapi import Request
+from pydantic import BaseModel, Field
+from ytmusicapi import YTMusic
+from listening_stats import bearer, verified_account, stats_store
+from search_quality import rank_tracks
+from math import log10
+from taste import Profile, build, key
+
+checks = ThreadPoolExecutor(max_workers=4)
+GENRES = ("Alternative Rock", "Hard Rock", "Heavy Metal", "Hip Hop", "Trap", "Rap", "R&B",
+          "Metal", "Rock", "Indie", "Pop", "Dance", "Electronic", "House", "Jazz",
+          "Classical", "Country", "Reggae", "Latin", "Folk", "Blues", "Soul", "Punk")
+
+
+class Play(BaseModel):
+    id: UUID
+    kind: Literal["listen", "like", "add", "hide"]
+    song: str = Field(pattern=r"^([a-zA-Z0-9_-]{11}|spotify:[a-zA-Z0-9]{22})$")
+    title: str = Field(min_length=1, max_length=300)
+    artist: str = Field(max_length=300)
+    album: str = Field("", max_length=300)
+    genre: str = Field("", max_length=80)
+    duration: int = Field(0, ge=0, le=86400)
+    seconds: int = Field(0, ge=0, le=86400)
+    position: int = Field(0, ge=0, le=86400)
+    value: bool = True
+    skip: bool = False
+    search: bool = False
+
+
+class Preferences(BaseModel):
+    artists: list[str] = Field(default_factory=list, max_length=6)
+    genres: list[str] = Field(default_factory=list, max_length=6)
+    disabled: bool = False
+    private: bool = False
+
+
+class Query(BaseModel):
+    cmd: Literal["read", "prefs", "reset", "exclude", "events"] = "read"
+    prefs: Preferences | None = None
+    events: list[Play] = Field(default_factory=list, max_length=24)
+    id: UUID | None = None
+
+
+def catalog(profile, prior, cached, track, step):
+    def music():
+        return YTMusic(requests_session=False)
+
+    def verify(t):
+        sid = t["id"]
+        try:
+            def check():
+                song = music().get_song(sid)
+                info = song.get("videoDetails") or {}
+                if info.get("videoId") != sid or song.get("playabilityStatus", {}).get("status") != "OK":
+                    return None
+                formats = song.get("microformat") or {}
+                meta = formats.get("playerMicroformatRenderer") or formats.get("microformatDataRenderer") or {}
+                release = re.search(r"Released on: (\d{4}-\d{2}-\d{2})", meta.get("description", ""))
+                if not release and info.get("musicVideoType") == "MUSIC_VIDEO_TYPE_ATV":
+                    # YouTube's auto-generated description contains an explicit release date on some recordings.
+                    release = re.search(r"Released on: (\d{4}-\d{2}-\d{2})", info.get("shortDescription", ""))
+                tags = {key(tag) for tag in (meta.get("tags") or [])}
+                genre = next((g for g in GENRES if key(g) in tags), "")
+                thumb = track({"videoId":sid,"thumbnails":info.get("thumbnail",{}).get("thumbnails", [])}) if info.get("musicVideoType") == "MUSIC_VIDEO_TYPE_ATV" else None
+                return dict(genre=genre, image=(thumb or {}).get("image",""), duration=int(info.get("lengthSeconds") or 0),
+                            released=meta.get("releaseDate") or info.get("releaseDate") or (release[1] if release else ""),
+                            pop=min(3, log10(1 + int(info.get("viewCount") or 0))/3))
+            details = cached(("playable", sid), 21600, check)
+            if details:
+                return {**t, **details, "genre": t.get("genre") or details["genre"],
+                        "image": t.get("image") or details["image"]}
+        except Exception:
+            return None
+
+    existing = {t["id"]: t for t in prior}
+    candidates = {}
+    for sid, _ in profile.plays.most_common(30):
+        t = profile.tracks[sid]
+        if sid.startswith("spotify:"):
+            continue
+        candidates[sid] = dict(id=sid, title=t["title"], artist=t["artist"], image="",
+                               album=t["album"], genre=t["genre"], duration=t["duration"])
+    sources = profile.sources()
+    if sources:
+        kind, seed = sources[step % len(sources)]
+        try:
+            rows = cached(("taste", kind, seed), 43200, lambda: music().search(seed, filter="songs", limit=24))
+            ranked = rank_tracks([t for row in rows if (t := track(row))], seed)
+            for t in ranked:
+                candidates[t["id"]] = {**t, "related": seed, "genre": seed if kind == "genre" else ""}
+            if ranked:
+                sid = ranked[0]["id"]
+                radio = cached(("taste-radio", sid), 43200,
+                               lambda: music().get_watch_playlist(videoId=sid, radio=True, limit=30))
+                for row in radio.get("tracks", []):
+                    if (t := track(row)) and key(t["artist"]) != key(seed):
+                        candidates.setdefault(t["id"], {**t, "related": seed, "genre": seed if kind=="genre" else ""})
+        except Exception:
+            pass
+        # Check recent singles as well as popular catalogue hits. A year alone never
+        # qualifies a song for Release Radar.
+        if kind == "artist" and step % 2 == 0:
+            try:
+                channel = next(t["artistId"] for t in candidates.values()
+                               if t.get("artistId") and key(t["artist"]) == key(seed))
+                artist = cached(("taste-artist", channel), 86400, lambda: music().get_artist(channel))
+                singles = (artist.get("singles") or {}).get("results") or []
+                album_id = next(s["browseId"] for s in singles if s.get("browseId"))
+                album = cached(("taste-single", album_id), 86400, lambda: music().get_album(album_id))
+                for row in (album.get("tracks") or [])[:2]:
+                    single = track({**row, "artists":row.get("artists") or album.get("artists") or [],
+                                    "thumbnails":row.get("thumbnails") or album.get("thumbnails") or [],
+                                    "album":{"name":album.get("title","")}})
+                    if single:
+                        candidates = {single["id"]:{**single,"related":seed}, **candidates}
+            except Exception:
+                # Artist details can be missing even when song search succeeds.
+                pass
+    new = [t for sid, t in candidates.items() if sid not in existing]
+    new.sort(key=lambda t: profile.plays[t["id"]] == 0)
+    batch = new[:12]
+    if sources:
+        outsiders = [t for t in new if key(t["artist"]) != key(seed)]
+        selected = batch[:6] + [t for t in outsiders if t not in batch[:6]][:6]
+        batch = (selected + [t for t in batch if t not in selected])[:12]
+    for t in checks.map(verify, batch):
+        if t:
+            existing[t["id"]] = t
+    return list(existing.values())[-240:]
+
+
+def register(app, worker, cached, track):
+    @app.post("/api/for-you")
+    async def for_you(request: Request, query: Query):
+        async with httpx.AsyncClient(timeout=8) as client:
+            owner = await verified_account(bearer(request), client)
+
+            async def store(cmd, payload):
+                return await stats_store(client, "rpc/vibefy_taste_sync",
+                                         dict(account=owner, cmd=cmd, payload=payload))
+            if query.cmd == "events":
+                return await store("events", [e.model_dump(mode="json") for e in query.events])
+            if query.cmd == "reset":
+                return await store("reset", {})
+            if query.cmd == "exclude" and query.id:
+                await store("exclude", {"id": str(query.id)})
+            if query.cmd == "prefs" and query.prefs:
+                prefs = query.prefs.model_dump()
+                for field in ("artists", "genres"):
+                    prefs[field] = list(dict.fromkeys(x.strip()[:64] for x in prefs[field] if x.strip()))
+                data = await store("prefs", prefs)
+            else:
+                data = await store("read", {})
+            if data.get("limited") or data.get("prefs", {}).get("disabled"):
+                return data
+            now = datetime.now(timezone.utc)
+            cache = data.get("cache") or {}
+            if data.get('ready'):
+                return response(data, cache['pool'], cache['mixes'])
+            profile = Profile(data)
+            step = cache.get("step", 0)
+            pool = cache.get("pool", [])
+            if now.timestamp() - cache.get("at", 0) >= 21600 or not pool:
+                if now.timestamp() - cache.get("start", 0) >= 7*86400:
+                    pool = []
+                    cache["start"] = now.timestamp()
+                pool = await worker(lambda: catalog(profile, pool, cached, track, step))
+                cache.update(pool=pool, step=step+1, at=now.timestamp())
+            profile.resolve(pool)
+            mixes = build(profile, pool, now.date(), owner, cache.get("mixes"))
+            if cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]:
+                cache.update(mixes=mixes, rev=data["rev"])
+                await store("cache", cache)
+            return response(data, pool, mixes)
+
+
+def response(data, pool, mixes):
+    songs = {t["id"]: t for t in pool}
+    return dict(prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
+                mixes=[dict(**m, tracks=[songs[i] for i in m["ids"]]) for m in mixes])

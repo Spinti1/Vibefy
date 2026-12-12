@@ -28,15 +28,23 @@ impl Track {
         } else if let Some(id) = self.id.strip_prefix("jv:") {
             format!("vibefy:juicevault:{id}")
         } else { return None };
+        Some(self.metadata(uri))
+    }
+
+    pub fn display(&self) -> LocalTrack {
+        self.playback().unwrap_or_else(|| self.metadata(format!("vibefy:connect:{}", self.id)))
+    }
+
+    fn metadata(&self, uri: String) -> LocalTrack {
         let cover = self.image.as_deref().filter(|url| public_cover(url)).map(str::to_owned)
             .or_else(|| self.id.strip_prefix("jv:").map(|id| format!("https://api.juicevault.xyz/cdn/music/covers/{id}")));
-        Some(LocalTrack {
+        LocalTrack {
             uri, title: self.title.clone(), name: self.title.clone(),
             artists: vec![ArtistRef { name: self.artist.clone(), ..Default::default() }],
             duration_ms: (self.duration * 1000.0).clamp(0.0, 86_400_000.0) as u32,
             cover_url: cover.clone(), art_url: cover.clone(), art_small_url: cover,
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -114,6 +122,26 @@ impl State {
         current.or_else(|| self.queue.iter().position(matches))
     }
 
+    pub fn neighbour_index(&self, next: bool) -> Option<usize> {
+        let index = usize::try_from(self.index).ok()?;
+        self.queue.get(index)?;
+        let order = self.order.as_deref();
+        let at = match order {
+            Some(order) => order.iter().position(|&entry| entry == index)?,
+            None => index,
+        };
+        let len = order.map_or(self.queue.len(), <[usize]>::len);
+        let destination = if next {
+            (at + 1 < len).then_some(at + 1).or_else(|| self.repeat.then_some(0))?
+        } else {
+            at.checked_sub(1).or_else(|| self.repeat.then_some(len - 1))?
+        };
+        match order {
+            Some(order) => order.get(destination).copied(),
+            None => Some(destination),
+        }
+    }
+
     pub fn upcoming_index(&self, row: usize) -> Option<usize> {
         let order = self.order.clone().unwrap_or_else(|| (0..self.queue.len()).collect());
         let start = order.iter().position(|index| *index as i32 == self.index).map_or(0, |index| index + 1);
@@ -132,6 +160,8 @@ pub(crate) struct Snapshot {
     pub state: State,
     pub devices: Vec<Device>,
     pub now: u64,
+    #[serde(default, rename = "outputSeenAt")]
+    output_seen_at: Option<u64>,
     #[serde(skip)]
     pub received: Option<Instant>,
 }
@@ -139,7 +169,14 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub fn position(&self) -> u32 {
         let since_packet = self.received.map_or(0, |received| received.elapsed().as_millis() as u64);
-        self.state.playback_position(self.now.saturating_add(since_packet))
+        let now = self.now.saturating_add(since_packet);
+        let sample = self.output_seen_at.map_or(now, |seen| now.min(seen.saturating_add(25_000)));
+        self.state.playback_position(sample)
+    }
+
+    pub fn output_responsive(&self) -> bool {
+        let age = self.received.map_or(0, |time| time.elapsed().as_millis() as u64);
+        self.output_seen_at.is_none_or(|seen| self.now.saturating_add(age).saturating_sub(seen) < 25_000)
     }
 }
 
@@ -244,6 +281,16 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> { self.shared.lock().unwrap().snapshot.clone() }
+    pub fn remote_neighbour(&self, next: bool) -> Option<Option<LocalTrack>> {
+        let shared = self.shared.lock().unwrap();
+        let state = &shared.snapshot.as_ref()?.state;
+        if state.output.as_deref()? == self.id {
+            return None;
+        }
+        Some(state.neighbour_index(next)
+            .and_then(|index| state.queue.get(index))
+            .map(Track::display))
+    }
     pub fn status(&self) -> String { self.shared.lock().unwrap().status.clone() }
     pub fn needs_google(&self) -> bool { self.shared.lock().unwrap().needs_google }
     pub fn displayed_volume(&self, state: &State) -> u8 {
@@ -334,4 +381,33 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
     }
     let _ = socket.close(None);
     Ok(())
+}
+
+
+#[cfg(test)]
+mod connect_preview_tests {
+    use super::*;
+
+    #[test]
+    fn track_peek_uses_shared_play_order_and_repeat() {
+        let queue = ["abcdefghijk", "bcdefghijkl", "cdefghijklm"]
+            .map(|id| json!({"id": id, "title": id, "artist": "Test", "duration": 120.0}));
+        let mut state: State = serde_json::from_value(json!({
+            "revision": 1, "index": 2, "position": 42.0, "updatedAt": 1000,
+            "playing": true, "shuffle": true, "repeat": false, "volume": 80,
+            "queue": queue,
+            "order": [1, 2, 0]
+        })).unwrap();
+        assert_eq!(state.neighbour_index(false), Some(1));
+        assert_eq!(state.neighbour_index(true), Some(0));
+        state.index = 0;
+        assert_eq!(state.neighbour_index(true), None);
+        state.repeat = true;
+        assert_eq!(state.neighbour_index(true), Some(1));
+        state.index = 1;
+        assert_eq!(state.neighbour_index(false), Some(0));
+        state.order = None;
+        assert_eq!(state.neighbour_index(false), Some(0));
+        assert_eq!(state.neighbour_index(true), Some(2));
+    }
 }

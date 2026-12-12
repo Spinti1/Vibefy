@@ -104,7 +104,7 @@ fn credential_name(scope: &str) -> anyhow::Result<String> {
     Ok(format!("listening-stats-{scope}"))
 }
 
-fn fingerprint(value: &str) -> String {
+pub(crate) fn fingerprint(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 

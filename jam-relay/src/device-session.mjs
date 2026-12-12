@@ -40,7 +40,7 @@ export function applyCommand(state, message, sender, devices, now) {
   // A seek from a newer client still refers to a particular queue occurrence.
   if (message.action === 'seek' && message.track !== undefined && !sameTrack) return null;
   const next = { ...state, position: sessionPosition(state, now), updatedAt: now };
-  if (state.handoff && !['release-output', 'detach-output', 'recover-output', 'pause'].includes(message.action)) return null;
+  if (state.handoff && !['release-output', 'resume-output', 'detach-output', 'recover-output', 'pause'].includes(message.action)) return null;
   if (state.output && !devices.has(state.output) && ['start', 'play', 'transfer'].includes(message.action)) return null;
   switch (message.action) {
     case 'start': {
@@ -90,6 +90,18 @@ export function applyCommand(state, message, sender, devices, now) {
       else if (Number.isFinite(message.position) && message.position >= 0) {
         next.position = Math.min(current?.duration || MAX_POSITION, message.position);
       }
+      break;
+    }
+    case 'resume-output': {
+      // Only the same interrupted device can reclaim its existing output.
+      if (sender !== state.output || !state.handoff?.interrupted || state.handoff.device !== null ||
+          !indexIn(state.queue, message.index) || state.queue[message.index].id !== message.id ||
+          typeof message.playing !== 'boolean' || !Number.isFinite(message.position) ||
+          message.position < 0 || message.position > MAX_POSITION) return null;
+      next.index = message.index;
+      next.position = Math.min(state.queue[next.index].duration || MAX_POSITION, message.position);
+      next.playing = state.handoff.playing && message.playing;
+      next.handoff = null;
       break;
     }
     case 'recover-output': {

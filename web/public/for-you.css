@@ -1,0 +1,20 @@
+#for-you{margin:24px 0}
+.taste-bar,.taste-controls,.taste-cards{display:flex;align-items:center;gap:12px}
+.taste-bar{justify-content:space-between;margin:10px 0}
+.taste-bar h2{margin:0;font-size:1.24rem}
+.taste-cards{overflow-x:auto;scroll-snap-type:x proximity;padding:6px 0 12px;align-items:stretch}
+.taste-btn,.taste-card,.taste-song{border:0;color:inherit;text-align:left;cursor:pointer;background:transparent;font:inherit}
+.taste-btn{padding:9px 14px;border-radius:22px;background:#8882;font-size:.84rem;flex-shrink:0}
+.taste-card{flex:0 0 clamp(146px,38vw,192px);display:grid;align-content:start;gap:6px;padding:0;scroll-snap-align:start}
+.taste-cover{position:relative;isolation:isolate;display:flex;align-items:flex-end;aspect-ratio:1;border-radius:16px;overflow:hidden;background:linear-gradient(140deg,#127c86,#171933);padding:14px;color:white}
+.taste-card:nth-child(3n+2) .taste-cover{background:linear-gradient(140deg,#9471ac,#15192b)}
+.taste-card:nth-child(3n) .taste-cover{background:linear-gradient(140deg,#b47448,#2b142a)}
+.taste-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.65;z-index:-1;mask-image:linear-gradient(black,transparent)}
+.taste-cover strong{font-size:1.3rem;line-height:1.05;overflow-wrap:anywhere;letter-spacing:-.03em}
+.taste-card small{opacity:.7}
+#taste-dialog{width:min(510px,94vw);max-height:80dvh;overflow:auto;padding:20px;border-radius:20px}
+#taste-dialog label{display:block;margin:14px 0}
+#taste-dialog input:not([type=checkbox]){width:100%;margin-top:5px}
+.taste-controls{flex-wrap:wrap}
+.taste-song{min-height:44px;overflow-wrap:anywhere}
+.taste-song:hover,.taste-btn:hover{color:var(--accent,#16dcbc)}

@@ -28,6 +28,8 @@
    });
   },
   expectTrack:id=>{expectedTrack=id;},
+  snapshot:()=>({...state}),
+  refresh:()=>send('state'),
   loadQueue(tracks,index,paused,position,shuffle,repeat,order=tracks.map((_,i)=>i)){
    if(tracks.length>10000||!supported(tracks[index]))throw Error('This recording is unavailable to native audio.');
    pendingSync=null;deferredSync=null;

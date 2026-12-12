@@ -116,7 +116,10 @@ export class DeviceSession extends DurableObject {
   }
 
   broadcast() {
-    const devices = [...this.devices().values()].map(({ id, name }) => ({ id, name }));
+    const peers = this.devices();
+    const devices = [...peers.values()].map(({ id, name }) => ({ id, name }));
+    const output = peers.get(this.session.output);
+    const outputSeenAt = output?.resumeOutput ? output.lastSeen : undefined;
     const now = Date.now();
     const version = this.session.queueVersion ?? 0;
     let full, compact;
@@ -127,11 +130,11 @@ export class DeviceSession extends DurableObject {
         if (peer.compact && peer.queueVersion === version) {
           if (!compact) {
             const state = { ...this.session, queue: undefined };
-            compact = JSON.stringify({ type: 'session', state, devices, now });
+            compact = JSON.stringify({ type: 'session', state, devices, now, outputSeenAt });
           }
           socket.send(compact);
         } else {
-          full ??= JSON.stringify({ type: 'session', state: this.session, devices, now });
+          full ??= JSON.stringify({ type: 'session', state: this.session, devices, now, outputSeenAt });
           socket.send(full);
           if (peer.compact) socket.serializeAttachment({ ...peer, queueVersion: version });
         }
@@ -157,14 +160,28 @@ export class DeviceSession extends DurableObject {
       const name = typeof message.name === 'string' ? message.name.slice(0, 60) : 'Vibefy';
       const localTracks = Array.isArray(message.localTracks) ? message.localTracks.slice(0, 500)
         .filter(id => typeof id === 'string' && /^local:[a-f0-9]{64}$/.test(id)) : [];
-      socket.serializeAttachment({ id: message.id, name, localTracks, compact: message.compact === true, window: Date.now(), messages: 0 });
+      socket.serializeAttachment({ id: message.id, name, localTracks, compact: message.compact === true, resumeOutput: message.resumeOutput === true, window: Date.now(), lastSeen: Date.now(), messages: 0 });
+      // The room may have restarted without receiving the old socket's close event.
+      const state = this.session;
+      if (state.output && !this.devices().has(state.output) && (state.playing || state.handoff?.device !== null)) {
+        const now = Date.now();
+        this.session = { ...state, revision: state.revision + 1,
+          position: sessionPosition(state, now), updatedAt: now,
+          playing: false, handoff: { device: null, playing: false } };
+        await this.ctx.storage.put('session', this.session);
+      }
       return this.broadcast();
     }
     const now = Date.now();
     if (now - peer.window >= 1000) { peer.window = now; peer.messages = 0; }
     if (++peer.messages > 30) return socket.close(1008, 'Too many commands');
+    peer.lastSeen = now;
     socket.serializeAttachment(peer);
-    if (message?.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' })); return; }
+    if (message?.type === 'ping') {
+      socket.send(JSON.stringify({ type: 'pong' }));
+      if (peer.resumeOutput && peer.id === this.session.output && this.devices().size > 1) this.broadcast();
+      return;
+    }
     const next = applyCommand(this.session, message, peer.id, this.devices(), now);
     if (!next) {
       socket.send(JSON.stringify({ type: 'command_rejected',
@@ -185,7 +202,9 @@ export class DeviceSession extends DurableObject {
       this.session = { ...this.session, revision: this.session.revision + 1,
         position: sessionPosition(this.session, now), updatedAt: now, playing: false,
         output: paused ? null : this.session.output,
-        handoff: paused ? null : { device: null, playing: false } };
+        handoff: paused ? null : peer.resumeOutput && (!this.session.handoff || this.session.handoff.interrupted)
+          ? { device: null, playing: this.session.handoff?.playing ?? this.session.playing, interrupted: true }
+          : { device: null, playing: false } };
       await this.ctx.storage.put('session', this.session);
     }
     try { socket.close(code === 1006 ? 1011 : code); } catch {}

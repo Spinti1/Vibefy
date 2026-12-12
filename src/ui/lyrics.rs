@@ -11,6 +11,16 @@ use super::widgets;
 
 const LINE_SIZE: f32 = 19.0;
 const LINE_GAP: f32 = 10.0;
+// Keep egui's wheel easing, with shorter steps for dense lyric lines.
+pub(super) const LYRICS_WHEEL_SCALE: f32 = 0.6;
+
+pub(super) fn manually_scrolling(ui: &egui::Ui, viewport: Rect) -> bool {
+    ui.rect_contains_pointer(viewport)
+        && ui.input(|input| {
+            input.smooth_scroll_delta.y != 0.0
+                || (input.pointer.primary_down() && input.pointer.delta().y != 0.0)
+        })
+}
 /// Where the line being sung sits, as a fraction of the visible lyrics from
 /// the top: high up, so the lines to come fill most of the view.
 const SUNG_LINE_AT: f32 = 0.2;
@@ -208,6 +218,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     };
 
     let active = lyrics.active_line(now.position_ms);
+    if manually_scrolling(ui, ui.available_rect_before_wrap()) {
+        app.lyrics_following = false;
+    }
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(active);
     // The line being sung is bold and in the accent colour; every other
     // line is quiet, regular text, the same before and after it has been
@@ -217,6 +230,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         ui,
         egui::ScrollArea::vertical()
             .id_salt("lyrics-scroll")
+            .wheel_scroll_multiplier(egui::Vec2::splat(LYRICS_WHEEL_SCALE))
             .auto_shrink([false, false]),
         egui::Vec2b::new(false, true),
         |ui| {
@@ -305,13 +319,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     crate::autoscroll::lyrics(ui, scroll.id);
-    // Scrolling by hand means the reader wants to look elsewhere; the
-    // Follow button in the header picks the song back up.
-    if ui.rect_contains_pointer(scroll.inner_rect)
-        && ui.input(|input| input.smooth_scroll_delta.y != 0.0 || (input.pointer.primary_down() && input.pointer.delta().y != 0.0))
-    {
-        app.lyrics_following = false;
-    }
     app.lyrics_line_shown = Some(active);
 }
 
@@ -738,11 +745,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::LyricsLineShown(active));
     }
     let viewport = ui.available_rect_before_wrap();
-    let manual_scroll = ui.rect_contains_pointer(viewport)
-        && ui.input(|input| {
-            input.smooth_scroll_delta.y != 0.0
-                || (input.pointer.primary_down() && input.pointer.delta().y != 0.0)
-        });
+    let manual_scroll = manually_scrolling(ui, viewport);
     let following = app.lyrics_following && !manual_scroll;
     let follow = following && app.lyrics_line_shown != Some(active);
     let animation = crate::motion::scroll(ui.ctx(), 0.45);
@@ -754,6 +757,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().scroll.fade.strength = 0.0;
     egui::ScrollArea::vertical()
         .id_salt(("fullscreen-lyrics-scroll", &now.uri))
+        .wheel_scroll_multiplier(egui::Vec2::splat(LYRICS_WHEEL_SCALE))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // Before the first line there is nothing to highlight, so the

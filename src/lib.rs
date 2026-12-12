@@ -26,6 +26,7 @@ pub mod eq;
 pub mod google_youtube;
 pub mod history;
 mod listening_stats;
+mod recommendations;
 pub mod nearby;
 pub mod http;
 pub mod i18n;

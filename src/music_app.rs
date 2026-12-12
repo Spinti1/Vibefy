@@ -194,15 +194,17 @@ impl App {
         if !crate::music::valid_browse_id(&id) {
             return;
         }
-        let title = self
-            .search
-            .music
-            .results
-            .entries
-            .iter()
-            .find(|e| e.browse_id.as_deref() == Some(id.as_str()))
-            .map(|e| e.title.clone())
-            .unwrap_or_else(|| id.clone());
+        let entry = self.search.music.results.entries.iter()
+            .find(|e| e.browse_id.as_deref() == Some(id.as_str()));
+        let title = entry.map_or_else(|| id.clone(), |entry| entry.title.clone());
+        self.search.music.album_preview = entry
+            .filter(|entry| entry.kind == crate::music::Kind::Album)
+            .map(|entry| (id.clone(), crate::music::Profile {
+                title: title.clone(),
+                subtitle: crate::music::album_credit(&entry.subtitle).to_owned(),
+                image: entry.image.clone().filter(|image| crate::music::is_album_art(image)),
+                ..Default::default()
+            }));
         self.search
             .music
             .pages
@@ -252,7 +254,42 @@ impl App {
         self.search.music.loading = false;
         self.search.music.loading_more = false;
         match result {
-            Ok(results) => {
+            Ok(mut results) => {
+                if id.starts_with("MPRE") {
+                    let preview = self.search.music.album_preview.as_ref()
+                        .filter(|(album, _)| album == &id)
+                        .map(|(_, profile)| profile);
+                    let fallback = if more {
+                        self.search.music.results.profile.as_ref().or(preview)
+                    } else {
+                        preview
+                    };
+                    if let Some(fallback) = fallback {
+                        let profile = results.profile.get_or_insert_with(|| fallback.clone());
+                        if profile.image.is_none() {
+                            profile.image.clone_from(&fallback.image);
+                        }
+                        if profile.subtitle.is_empty() {
+                            profile.subtitle.clone_from(&fallback.subtitle);
+                        }
+                        let image = profile.image.clone();
+                        let credit = profile.subtitle.clone();
+                        crate::music::fill_missing_album_art(&mut results, image.as_deref());
+                        if !credit.is_empty() {
+                            for entry in &mut results.entries {
+                                if let Some(track) = &mut entry.track
+                                    && track.artists.iter().all(|artist| artist.name.trim().is_empty())
+                                {
+                                    track.artists = vec![crate::api::models::ArtistRef {
+                                        name: credit.clone(),
+                                        ..Default::default()
+                                    }];
+                                    entry.subtitle.clone_from(&credit);
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(profile) = &results.profile {
                     self.search.music.page_title = profile.title.clone();
                 }

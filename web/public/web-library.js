@@ -10,7 +10,6 @@
   const c=bridge.selected();
   if(!c||c.id==='likes')return;
   const items=[
-   [window.vibefyLikes?.has(track)?'Remove from Liked Songs':'Save to Liked Songs','heart',()=>window.vibefyLikes?.toggle(track)],
    ['Edit name and cover','pencil',showPlaylistDetails],
    [c.hidden?'Show playlist':'Hide playlist','eye',()=>$('hide-playlist').click()],
    [c.youtubeId?'Update YouTube copy':'Save a YouTube copy','youtube',()=>$('copy-to-youtube').click()],
@@ -56,7 +55,7 @@
  $('toggle-hidden').onclick=()=>{$('hidden-collections').hidden=!$('hidden-collections').hidden;window.vibefyUI.labelIcon($('toggle-hidden'),$('hidden-collections').hidden?'eye':'eye-off',$('hidden-collections').hidden?'Show hidden playlists':'Hide hidden playlists');};
  $('copy-to-youtube').onclick=async()=>{const c=bridge.selected();if(!c)return;$('copy-to-youtube').disabled=true;try{if(!window.vibefyYouTube.connected)throw Error('Connect YouTube from Home first.');$('edit-status').textContent='Syncing your YouTube copy…';await window.vibefyYouTube.save(c);$('edit-status').textContent='YouTube copy synced.';bridge.toast('YouTube copy synced.');}catch(e){$('edit-status').textContent=e.message+' Your complete local playlist is safe. Retry to check the YouTube copy and continue.';bridge.toast(e.message);}finally{$('copy-to-youtube').disabled=false;}};
  document.addEventListener('vibefy-song-options',e=>{actionTrack=e.detail;if(window.vibefyJam?.active){window.vibefyJamRoom?.songOptions(actionTrack);return;}$('track-action-title').textContent=actionTrack.title;$('track-action-artist').textContent=actionTrack.artist;$('track-action-status').textContent='';const select=$('target-playlist');select.replaceChildren();for(const c of bridge.collections().filter(c=>!c.shared?.follow)){const option=document.createElement('option');option.value=c.id;option.textContent=c.title;select.append(option);}$('add-to-playlist').disabled=!select.options.length;$('remove-from-playlist').hidden=true;$('track-actions-dialog').showModal();});
- $('add-to-playlist').onclick=async()=>{if(window.vibefyJam?.active)return bridge.toast('Use the shared Jam queue during this session.');const c=bridge.collections().find(c=>c.id===$('target-playlist').value);if(!c||!actionTrack)return;$('add-to-playlist').disabled=true;try{if(c.tracks.length>=10000)throw Error('This playlist is full.');if(!c.tracks.some(t=>t.id===actionTrack.id)){c.tracks.push(actionTrack);bridge.save(c);if(c.youtubeId){$('track-action-status').textContent='Saved locally. Updating YouTube…';await window.vibefyYouTube.add(c.youtubeId,actionTrack);}}$('track-action-status').textContent='Song saved to '+c.title+'.';}catch(e){$('track-action-status').textContent=e.message+' Your local change is preserved.';}finally{$('add-to-playlist').disabled=false;}};
+ $('add-to-playlist').onclick=async()=>{if(window.vibefyJam?.active)return bridge.toast('Use the shared Jam queue during this session.');const c=bridge.collections().find(c=>c.id===$('target-playlist').value);if(!c||!actionTrack)return;$('add-to-playlist').disabled=true;try{if(c.tracks.length>=10000)throw Error('This playlist is full.');if(!c.tracks.some(t=>t.id===actionTrack.id)){c.tracks.push(actionTrack);bridge.save(c);window.vibefyTaste?.signal(actionTrack,"add",true);if(c.youtubeId){$('track-action-status').textContent='Saved locally. Updating YouTube…';await window.vibefyYouTube.add(c.youtubeId,actionTrack);}}$('track-action-status').textContent='Song saved to '+c.title+'.';}catch(e){$('track-action-status').textContent=e.message+' Your local change is preserved.';}finally{$('add-to-playlist').disabled=false;}};
  const menu=$('direct-actions');
  const removing=new Set();
  function closeMenu(){if(menu.matches(':popover-open'))menu.hidePopover();}
@@ -158,6 +157,99 @@
   }
   if(removeOnly && items.length===firstRemoval){bridge.toast("This playlist cannot be edited.");return;}
   showMenu(anchor,removeOnly?items.slice(firstRemoval):items,gesture);
+ });
+ const publicPlaylistId=/^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$/;
+ const albumId=/^MPREb_[A-Za-z0-9_-]{5,100}$/;
+ const savedPublicPlaylist=id=>bridge.collections().find(p=>p.id==='public-youtube:'+id||p.id==='youtube:'+id||p.youtubeId===id);
+ const savingPublicPlaylists=new Map();
+ async function loadCatalogue(kind,id,signal=AbortSignal.timeout(30000)){
+  const playlist=kind==='playlists';
+  if(!(playlist?publicPlaylistId:albumId).test(id))throw Error('Invalid collection.');
+  const response=await fetch('/api/'+(playlist?'playlist':'album')+'?id='+encodeURIComponent(id),{signal});
+  const data=await response.json();
+  if(!response.ok)throw Error(data.detail||'This collection could not be loaded.');
+  if(!Array.isArray(data.tracks))throw Error('The catalogue returned an invalid track list.');
+  return data;
+ }
+ async function savePublicPlaylist(item,preview){
+  const existing=savedPublicPlaylist(item.id);
+  if(existing)return existing;
+  if(savingPublicPlaylists.has(item.id))return savingPublicPlaylists.get(item.id);
+  const pending=(async()=>{
+   const data=preview||await loadCatalogue('playlists',item.id);
+   if(!data.tracks.length)throw Error('This playlist has no available songs.');
+   const existing=savedPublicPlaylist(item.id);
+   if(existing)return existing;
+   const playlist={id:'public-youtube:'+item.id,title:data.title||item.title,tracks:data.tracks,created:Date.now()};
+   bridge.save(playlist);
+   document.dispatchEvent(new CustomEvent('vibefy-public-playlist-saved',{detail:item.id}));
+   bridge.toast('Saved to your library · '+data.tracks.length+' songs'+(data.limited?' · First 500 loaded':''));
+   return playlist;
+  })();
+  savingPublicPlaylists.set(item.id,pending);
+  try{return await pending;}finally{savingPublicPlaylists.delete(item.id);}
+ }
+ document.addEventListener('vibefy-save-public-playlist',async event=>{
+  const {item,button}=event.detail;
+  if(!publicPlaylistId.test(item.id))return;
+  const existing=savedPublicPlaylist(item.id);
+  if(existing){bridge.open(existing.id);return;}
+  button.disabled=true;button.textContent='Saving…';
+  try{await savePublicPlaylist(item);}
+  catch(error){bridge.toast(error.message);}
+  finally{
+   const saved=Boolean(savedPublicPlaylist(item.id));
+   button.disabled=false;button.textContent=saved?'Open saved':'Save playlist';
+   button.setAttribute('aria-label',(saved?'Open saved ':'Save ')+item.title);
+  }
+ });
+ const catalogue=$('catalogue-dialog');
+ let catalogueRequest;
+ document.addEventListener('close',event=>{if(event.target===catalogue&&!catalogue?.open)catalogueRequest?.abort();},true);
+ document.addEventListener('vibefy-open-catalogue',async event=>{
+  const {kind,item}=event.detail;
+  const playlist=kind==='playlists';
+  if(!catalogue||!(playlist?publicPlaylistId:albumId).test(item.id))return;
+  catalogueRequest?.abort();
+  const controller=new AbortController();catalogueRequest=controller;
+  const timeout=setTimeout(()=>controller.abort(),30000);
+  const status=$('catalogue-status'),tracks=$('catalogue-tracks'),save=$('catalogue-save'),play=$('catalogue-play');
+  const updateSave=()=>{
+   save.disabled=false;
+   save.textContent=savedPublicPlaylist(item.id)?'Open saved playlist':'Save playlist';
+  };
+  $('catalogue-title').textContent=item.title;
+  $('catalogue-credit').textContent=item.subtitle||(playlist?'YouTube Music playlist':'Album');
+  $('catalogue-cover').src=bridge.art(item.image);
+  tracks.replaceChildren();play.hidden=true;save.hidden=true;
+  status.textContent='Loading songs…';
+  if(!catalogue.open)catalogue.showModal();
+  try{
+   const data=await loadCatalogue(kind,item.id,controller.signal);
+   if(catalogueRequest!==controller||!catalogue.open)return;
+   $('catalogue-title').textContent=data.title||item.title;
+   $('catalogue-cover').src=bridge.art(data.image||item.image);
+   if(data.artist)$('catalogue-credit').textContent=data.artist;
+   const songs=data.tracks;
+   status.textContent=songs.length?songs.length+' songs'+(data.limited?' · First 500 loaded':'')+(data.omitted?' · '+data.omitted+' unavailable':''):'No songs are available.';
+   if(!songs.length)return;
+   const start=index=>{bridge.play(songs,index);catalogue.close();};
+   bridge.renderTracks(tracks,songs,start,null);
+   play.hidden=false;play.onclick=()=>start(0);
+   if(playlist){
+    save.hidden=false;updateSave();
+    save.onclick=async()=>{
+     const existing=savedPublicPlaylist(item.id);
+     if(existing){catalogue.close();bridge.open(existing.id);return;}
+     save.disabled=true;save.textContent='Saving…';
+     try{await savePublicPlaylist(item,data);}
+     catch(error){bridge.toast(error.message);}
+     finally{if(catalogueRequest===controller)updateSave();}
+    };
+   }
+  }catch(error){
+   if(catalogueRequest===controller&&catalogue.open)status.textContent=error.name==='AbortError'?'Loading timed out. Try again.':error.message;
+  }finally{clearTimeout(timeout);}
  });
  function showImportIssues(issues){
   const dialog=document.createElement('dialog'), title=document.createElement('h2'), list=document.createElement('ol'), done=document.createElement('button');

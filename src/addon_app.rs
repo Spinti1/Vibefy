@@ -45,22 +45,30 @@ impl App {
         })))
     }
 
+    /// A remote queue can be active even when it has no neighbour in this direction.
+    pub fn connected_queue_neighbour(&self, next: bool) -> Option<Option<crate::player::LocalTrack>> {
+        self.device_sync.as_ref()?.remote_neighbour(next)
+    }
+
     pub(super) fn shared_device_now(&self) -> Option<NowPlaying> {
         let session = self.device_sync.as_ref()?;
         let snapshot = session.snapshot()?;
         let state = &snapshot.state;
-        if state.output.as_deref() == Some(&session.id) { return None; }
-        let track = state.queue.get(usize::try_from(state.index).ok()?)?.playback()?;
+        let output = state.output.as_deref()?;
+        if output == session.id { return None; }
+        let device = snapshot.devices.iter().find(|device| device.id == output);
+        let track = state.queue.get(usize::try_from(state.index).ok()?)?.display();
         let cover = track.cover_url.clone().or_else(|| self.local_art(&track.uri));
         let position_ms = session.displayed_position(&snapshot);
         Some(NowPlaying {
-            local: false, device_name: snapshot.devices.into_iter().find(|device| Some(&device.id)==state.output.as_ref()).map(|device|device.name),
+            local: false, device_name: Some(device.map_or_else(|| "Device offline".into(), |device| device.name.clone())),
             device_kind: None, uri: track.uri, id: None, title: track.title, subtitle: String::new(),
             artists: track.artists, album_name: track.album_name, album_id: None, show_id: None,
             art_url: cover.clone(), art_small: cover, duration_ms: track.duration_ms,
-            position_ms, playing: state.playing, loading: state.handoff.is_some(), shuffle: state.shuffle,
+            position_ms, playing: device.is_some() && state.playing && snapshot.output_responsive(),
+            loading: device.is_some() && (state.handoff.is_some() || !snapshot.output_responsive()), shuffle: state.shuffle,
             repeat: if state.repeat { crate::player::RepeatMode::Context } else { crate::player::RepeatMode::Off },
-            volume_percent: session.displayed_volume(state), can_control: true, can_set_volume: true, is_episode: false, resuming: false,
+            volume_percent: session.displayed_volume(state), can_control: device.is_some(), can_set_volume: device.is_some(), is_episode: false, resuming: false,
         })
     }
 
