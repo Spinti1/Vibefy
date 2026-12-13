@@ -81,6 +81,54 @@
     return true;
   }
 
+  const phoneOutput = document.getElementById('phone-output');
+  const toggle = document.getElementById('phone-output-switch');
+  const detail = document.getElementById('phone-output-detail');
+  const choices = document.getElementById('phone-output-choices');
+  let lastRemote, requested, transferTimer;
+  function clearTransfer() {
+    clearTimeout(transferTimer);
+    requested = transferTimer = undefined;
+  }
+  function transferTo(target) {
+    if (!target || requested || !wanted || !outputOnline() || state.handoff ||
+        !peers.some(p => p.id === target) || target === state.output) return;
+    requested = target;
+    transferTimer = setTimeout(() => { clearTransfer(); renderOutput(); }, 8000);
+    renderOutput();
+    command('transfer', {device: target});
+  }
+  function renderOutput() {
+    if (!phoneOutput || !toggle) return;
+    choices.hidden = true;
+    phoneOutput.hidden = !wanted || !state?.output || state.index < 0;
+    if (phoneOutput.hidden) return;
+    const here = state.output === id;
+    const active = peers.find(p => p.id === state.output);
+    if (!here && active) lastRemote = active.id;
+    const others = peers.filter(p => p.id !== id);
+    const back = others.find(p => p.id === lastRemote) || (others.length === 1 ? others[0] : null);
+    const busy = Boolean(state.handoff || requested);
+    toggle.setAttribute('aria-checked', String(here));
+    toggle.disabled = busy || !outputOnline() || (here && !others.length);
+    const label = !outputOnline() ? 'Waiting for connection' : busy ? 'Switching devices…' :
+      !here ? 'Audio on ' + active.name : back ? 'Off · Move to ' + back.name :
+      others.length ? 'Off · Choose a device' : 'Only this phone is connected';
+    if (detail.textContent !== label) detail.textContent = label;
+    toggle.onclick = () => {
+      if (toggle.disabled) return;
+      if (!here || back) return transferTo(here ? back.id : id);
+      choices.replaceChildren(...others.map(peer => {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'button small';
+        button.textContent = peer.name;
+        button.onclick = () => transferTo(peer.id);
+        return button;
+      }));
+      choices.hidden = !choices.hidden;
+    };
+  }
+
   function disconnect() {
     wanted = false;
     generation++;
@@ -98,6 +146,9 @@
     pendingSeek = null;
     lastDevices = '';
     peers = [];
+    lastRemote = undefined;
+    clearTransfer();
+    renderOutput();
     outputSeen = undefined;
     outputs.replaceChildren();
     status.textContent = window.vibefyYouTube?.connected ? 'Vibefy Connect is paused during Jam.' :
@@ -110,7 +161,7 @@
       if (!wanted || generation !== ticket) return;
       const ws = new WebSocket(origin.replace('https:', 'wss:') + '/devices/session', ['vibefy-device', credential]);
       socket = ws;
-      let firstSnapshot = true;
+      let firstSnapshot = true, firstOutput = true, shownOutput;
       ws.onopen = () => {
         if (ws !== socket) return;
         heartbeat = setInterval(() => probeConnection(ws), 10000);
@@ -128,6 +179,8 @@
         }
         if (packet.type === 'pong') return;
         if(packet.type==='command_rejected'){
+          clearTransfer();
+          renderOutput();
           status.textContent=packet.reason==='waiting-for-output'?'The previous device must reconnect and confirm it stopped.':
             packet.reason==='stale'?'The session changed on another device. Try again.':'That action is unavailable.';
           if (detach) detach.finish(false);
@@ -172,6 +225,7 @@
             const button = document.createElement('button');
             button.className = 'button small';
             button.type = 'button';
+            if (device.id === id && toggle) button.className += ' switch-local';
             button.textContent = device.id === id ? 'Switch to this device' : 'Switch to ' + device.name;
             button.disabled = offlineOutput || Boolean(state.handoff);
             button.onclick = () => command('transfer', { device: device.id });
@@ -190,6 +244,13 @@
             buttons.push(recover);
           }
           outputs.replaceChildren(...buttons);
+        }
+        if (requested && (state.handoff || state.output === requested || !peers.some(p => p.id === requested))) clearTransfer();
+        const outputKey = JSON.stringify([devices,state.index >= 0,requested]);
+        if (firstOutput || outputKey !== shownOutput) {
+          firstOutput = false;
+          shownOutput = outputKey;
+          renderOutput();
         }
         if (state.handoff && state.output === id) {
           if (previous?.revision === state.revision) return;
@@ -222,6 +283,8 @@
         clearTimeout(probe);
         probe = null;
         socket = null;
+        clearTransfer();
+        renderOutput();
         keepAndroidController(false);
         if (state?.output === id) {
           if (mayResume() && !detach && !jamPending && (!state.handoff || state.handoff.interrupted)) {

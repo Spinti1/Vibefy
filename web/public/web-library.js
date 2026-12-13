@@ -150,7 +150,7 @@
   const c=source && bridge.collections().find(item=>item.id===source);
   const items=[
    ['Add to playlist','list-plus',()=>requestSongOptions(track)],
-   ['Add to queue','list-music',()=>window.vibefyPlayerBridge.addQueue(track)],
+   ['Add to queue','list-music',()=>window.vibefyPlayerBridge.addQueue(track,c?.youtubeRecordings)],
   ];
   if(c)items.push(['Reload song','refresh-cw',()=>bridge.reloadSong(c,track)]);
   if(track.artistId || /^[A-Za-z0-9_-]{11}$/.test(track.id)){

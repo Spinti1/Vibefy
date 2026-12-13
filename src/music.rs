@@ -259,6 +259,14 @@ impl Client {
             .context("YouTube Music lyrics timed out")?
     }
 
+    // Playback needs just the songs shelf, not video, channel or artwork enrichment.
+    pub(crate) async fn playback_songs(&self, query: &str) -> Result<Vec<crate::player::LocalTrack>> {
+        ensure!(!query.trim().is_empty() && query.len() <= 500, "Invalid song query");
+        let body = json!({"query":query,"params":Filter::Songs.params()});
+        let page = parse(&self.request("search",body).await?, Filter::Songs)?;
+        Ok(page.entries.into_iter().filter_map(|entry| entry.track).collect())
+    }
+
     pub async fn search(
         &self,
         query: &str,

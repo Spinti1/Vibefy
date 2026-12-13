@@ -14,6 +14,10 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
   const sockets = [], events = {}, calls = [], timers = new Map();
   let clock = 10000, nextTimer = 0;
   const nodes = {
+    'phone-output': {},
+    'phone-output-detail': {},
+    'phone-output-switch': { setAttribute(key,value){this[key]=value;} },
+    'phone-output-choices': { replaceChildren(...buttons){this.buttons=buttons;} },
     'device-sync-status': {},
     'device-sync-outputs': { replaceChildren(...buttons) { this.buttons = buttons; } }
   };
@@ -48,8 +52,40 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
     window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => clock },
     setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}
   });
-  return { window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
+  return { nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
 }
+
+test('player switch confirms the output, blocks double taps and returns to the previous device',async()=>{
+ const {nodes,sockets}=player();await settle();
+ const ws=sockets[0],toggle=nodes['phone-output-switch'];
+ ws.onopen();ws.snapshot(pc);
+ assert.equal(toggle['aria-checked'],'false');
+ toggle.onclick();toggle.onclick();
+ assert.equal(ws.sent.filter(m=>m.action==='transfer').length,1);
+ assert.equal(ws.sent.at(-1).device,phone);
+ assert.equal(toggle['aria-checked'],'false');
+ ws.snapshot(pc,2,0,{handoff:{device:phone}});
+ assert.equal(toggle.disabled,true);
+ ws.snapshot(phone,3);
+ assert.equal(toggle['aria-checked'],'true');
+ toggle.onclick();
+ assert.equal(ws.sent.at(-1).device,pc);
+ ws.snapshot(phone,4,0,{},[{id:phone,name:'Phone'}]);
+ assert.equal(toggle.disabled,true);
+ ws.close();ws.onclose();
+ assert.equal(toggle.disabled,true);
+});
+test('with multiple possible destinations the switch waits for a choice',async()=>{
+ const {nodes,sockets}=player();await settle();
+ const ws=sockets[0];ws.onopen();
+ ws.snapshot(phone,1,0,{},[{id:phone,name:'Phone'},{id:pc,name:'PC'},{id:'tablet',name:'Tablet'}]);
+ nodes['phone-output-switch'].onclick();
+ const choices=nodes['phone-output-choices'];
+ assert.equal(choices.hidden,false);
+ assert.equal(choices.buttons.length,2);
+ choices.buttons[1].onclick();
+ assert.equal(ws.sent.at(-1).device,'tablet');
+});
 
 test('opening a signed-in device joins the current output without starting local audio', async () => {
   for (const [first, second] of [[pc, phone], [phone, pc]]) {

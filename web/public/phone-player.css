@@ -1,3 +1,20 @@
+#phone-output{display:none}
+@media (max-width:900px), (max-width:1024px) and (pointer:coarse){
+ #now-dialog #phone-output:not([hidden]){display:block;min-width:0;margin:6px 0 10px}
+ #phone-output-switch{display:flex;align-items:center;width:100%;gap:12px;padding:9px 14px;text-align:left;background:color-mix(in srgb,var(--panel) 76%,transparent);border:1px solid var(--line);border-radius:16px;color:var(--ink);font:600 14px/1.35 system-ui}
+ #phone-output-switch span{min-width:0;flex:1}
+ #phone-output-switch small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font:400 12px/1.4 system-ui}
+ #phone-output-switch i{flex:none;width:44px;height:26px;border-radius:20px;background:#80889488;transition:background .18s}
+ #phone-output-switch i::after{content:"";display:block;width:20px;height:20px;border-radius:50%;margin:3px;background:white;box-shadow:0 1px 4px #0005;transition:transform .18s}
+ #phone-output-switch[aria-checked=true] i{background:var(--mint)}
+ #phone-output-switch[aria-checked=true] i::after{transform:translateX(18px);background:#10242a}
+ #phone-output-switch[aria-checked=true] svg{color:var(--mint)}
+ #phone-output-switch:disabled{opacity:.72}
+ #phone-output-choices:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;padding-top:6px}
+ #phone-output-choices button{min-height:44px}
+ #device-sync-outputs .switch-local{display:none}
+}
+@media(prefers-reduced-motion:reduce){#phone-output-switch i,#phone-output-switch i::after{transition:none}}
 /* Handheld shell. Desktop continues to use the regular player layout. */
 #phone-dock,#phone-launch,.phone-only,.phone-option,.phone-section-toggle { display:none }
 @media (max-width:900px) {
@@ -140,8 +157,9 @@
   #now-dialog .timestamps {grid-area:4/2;margin:0}
   #now-dialog .transport {grid-area:5/2;margin:2px 0 4px}
   .player-app #now-dialog #now-play {width:52px;height:52px;min-width:52px;min-height:52px;border-radius:20px}
-  #now-dialog #phone-track-details {grid-area:6/2}
-  #now-dialog .now-tools {grid-area:7/2;margin:6px 0 0}
+  #now-dialog #phone-output {grid-area:6/2}
+  #now-dialog #phone-track-details {grid-area:7/2}
+  #now-dialog .now-tools {grid-area:8/2;margin:6px 0 0}
 }
 @keyframes phone-theme-band {from{clip-path:polygon(59% 0,59% 0,41% 100%,41% 100%)}to{clip-path:polygon(-20% 0,120% 0,120% 100%,-20% 100%)}}
 @keyframes phone-rise {from{transform:translateY(9px);opacity:.2}to{transform:none;opacity:1}}

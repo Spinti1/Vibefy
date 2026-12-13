@@ -1051,11 +1051,15 @@ impl Resolution {
     }
 }
 
+type QuickLookup = Arc<tokio::sync::OnceCell<Option<Recording>>>;
+
 #[derive(Clone)]
 pub struct MatchCache {
+    recent_lookups: Arc<Mutex<HashMap<String,(Instant,QuickLookup)>>>,
     json_path: PathBuf,
     audio_dir: PathBuf,
     entries: Arc<Mutex<HashMap<String, CachedMatch>>>,
+    catalogue: Arc<std::sync::OnceLock<crate::music::Client>>,
     resolving: Arc<Mutex<HashMap<String, std::sync::Weak<Resolution>>>>,
     audio_writes: Arc<Mutex<()>>,
     match_writes: Arc<Mutex<()>>,
@@ -1082,6 +1086,8 @@ impl MatchCache {
             json_path,
             audio_dir,
             entries: Arc::new(Mutex::new(entries)),
+            catalogue: Default::default(),
+            recent_lookups: Default::default(),
             resolving: Default::default(),
             audio_writes: Default::default(),
             match_writes: Default::default(),
@@ -1098,6 +1104,25 @@ impl MatchCache {
     pub fn get_match(&self, spotify_id: &str) -> Option<CachedMatch> {
         let entries = self.entries.lock().ok()?;
         entries.get(spotify_id).cloned()
+    }
+
+    fn quick_slot(&self, track: &LocalTrack) -> QuickLookup {
+        let key = recording_reference_key(track);
+        let mut slots = self.recent_lookups.lock().unwrap_or_else(|e|e.into_inner());
+        slots.retain(|_,(time,_)|time.elapsed() < Duration::from_secs(90));
+        if let Some((_,cell)) = slots.get(&key) {return cell.clone();}
+        if slots.len() >= 16 {
+            if let Some(oldest)=slots.iter().min_by_key(|(_, (time,_))| *time).map(|(key,_)|key.clone()){
+                slots.remove(&oldest);
+            }
+        }
+        let cell=QuickLookup::default();
+        slots.insert(key,(Instant::now(),cell.clone()));
+        cell
+    }
+
+    fn forget_quick(&self,track:&LocalTrack) {
+        self.recent_lookups.lock().unwrap_or_else(|e|e.into_inner()).remove(&recording_reference_key(track));
     }
 
     pub fn remove_match(&self, spotify_id: &str) {
@@ -1666,6 +1691,40 @@ pub fn fast_catalog_match(
             .is_some_and(|duration| (duration - f64::from(reference.duration_secs)).abs() <= 3.0)
 }
 
+fn quick_recording(track: &LocalTrack, songs: &[LocalTrack]) -> Option<Recording> {
+    let song = crate::playlist_tools::choose_recording(track, songs)?;
+    if song.duration_ms.abs_diff(track.duration_ms) > 3000 { return None; }
+    Some(Recording {
+        id: song.uri.strip_prefix("vibefy:youtube:")?.to_owned(),
+        title: Some(song.title),
+        duration: Some(f64::from(song.duration_ms) / 1000.0),
+        artists: Some(song.artists.into_iter().map(|a| a.name).collect()),
+        album: Some(song.album),
+        ..Default::default()
+    })
+}
+
+async fn quick_catalogue_lookup(cache: &MatchCache, track: &LocalTrack, proxy: &crate::settings::ProxyConfig) -> Option<Recording> {
+    if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0 {return None;}
+    if cache.catalogue.get().is_none() {
+        let http = crate::http::Http::from_proxy(proxy).ok()?;
+        let _ = cache.catalogue.set(crate::music::Client::new(http));
+    }
+    let cell=cache.quick_slot(track);
+    let result=cell.get_or_init(|| async {
+        let query = format!("{} {}", track.title, track.artist_names());
+        let songs = tokio::time::timeout(Duration::from_millis(1100),
+            cache.catalogue.get()?.playback_songs(&query)).await.ok()?.ok()?;
+        quick_recording(track,&songs)
+    }).await.clone();
+    if result.is_none() {
+        let mut slots=cache.recent_lookups.lock().unwrap_or_else(|e|e.into_inner());
+        let key=recording_reference_key(track);
+        if slots.get(&key).is_some_and(|(_,existing)|Arc::ptr_eq(existing,&cell)){slots.remove(&key);}
+    }
+    result
+}
+
 /// Resolve against all Spotify artists, title, album and duration. Flat search
 /// is only a shortlist; watch-page credits and publisher identity authorize play.
 pub async fn resolve_track_audio(
@@ -1856,7 +1915,21 @@ async fn prepare_track_audio(
             }
         }
     }
-    let playback = RecordingPlayback { cache, track, failed_id, last_error: None };
+    // A cold Spotify track can use the same validated music catalogue as imports.
+    // Only persist it after checking the actual audio. Never retry a failed ID.
+    let mut playback = RecordingPlayback { cache, track, failed_id, last_error: None };
+    let lookup = Instant::now();
+    let quick = if preferred.is_none() { quick_catalogue_lookup(cache,track,proxy).await } else { None };
+    if let Some(recording) = quick.as_ref() {
+        log::info!("Catalogue match after {} ms", lookup.elapsed().as_millis());
+        if let Some(VerifiedRecording::Audio(audio)) = accept_verified_recording(
+            yt_dlp,proxy,recording,SourceKind::MetadataMatch,None,Some(&mut playback),&mut early
+        ).await? {
+            return Ok(audio);
+        }
+        cache.forget_quick(track);
+        playback.failed_id = Some(&recording.id);
+    }
     match visit_verified_recordings(yt_dlp, &reference, proxy, Some(playback), early).await? {
         Some(VerifiedRecording::Audio(bytes)) => Ok(bytes),
         Some(VerifiedRecording::VideoId(_)) => unreachable!("playback requests audio"),
@@ -2812,6 +2885,7 @@ impl Engine {
 
     /// Runs on a backend blocking worker: cache IO never blocks drawing.
     pub async fn reload_song(&self,track:LocalTrack,video:Option<String>) {
+        self.cache.forget_quick(&track);
         let key=extract_spotify_id(&track.uri);
         let lock=self.cache.resolution_lock(&track);
         {
@@ -2850,6 +2924,7 @@ impl Engine {
     pub fn rematch_current_audio(&self) {
         let track = self.state.lock().unwrap().track.clone();
         if let Some(track) = track {
+            self.cache.forget_quick(&track);
             self.cache.remove_match(&extract_spotify_id(&track.uri));
             Self::start_track(
                 Arc::clone(&self.state),
@@ -3079,6 +3154,15 @@ impl Engine {
                 prefetch_order(&q, planned.as_ref(), limit)
             };
 
+            // Resolve the second song's metadata while preparing the first. Audio
+            // downloads stay sequential and an early Next shares the pending lookup.
+            if count >= 2 && let Some(second)=tracks.get(1)
+                && second.uri.starts_with("spotify:track:") && second.has_recording_metadata()
+                && cache.get_match(&extract_spotify_id(&second.uri)).is_none_or(|m|!m.matches_track(second))
+            {
+                let (cache,second,proxy)=(cache.clone(),second.clone(),proxy_cfg.clone());
+                tokio::spawn(async move {quick_catalogue_lookup(&cache,&second,&proxy).await;});
+            }
             let mut uncached = 0;
             for (slot, track) in tracks.into_iter().enumerate() {
                 if state.lock().unwrap().track_sequence != expected {
@@ -3278,7 +3362,7 @@ impl Engine {
         (self.notify)(EngineEvent::State(state.clone()));
     }
     pub fn command(&self, command: PlayerCommand) -> Result<()> {
-        log::info!("YoutubePlayer command received: {command:?}");
+        log::debug!("Player command received: {:?}", std::mem::discriminant(&command));
         match command {
             PlayerCommand::UpdateMetadata(track) => {
                 let (restart, position) = {
@@ -3978,6 +4062,17 @@ mod playback_regression_tests {
         let mut candidate = original.clone();
         candidate.uri = "vibefy:youtube:abcdefghijk".into();
         candidate.title = "Inside Fire".into();
+        let pending=cache.quick_slot(&original);
+        assert!(Arc::ptr_eq(&pending,&cache.quick_slot(&original)));
+        let mut other=original.clone();
+        other.duration_ms+=1;
+        assert!(!Arc::ptr_eq(&pending,&cache.quick_slot(&other)));
+        cache.forget_quick(&original);
+        assert!(!Arc::ptr_eq(&pending,&cache.quick_slot(&original)));
+        assert_eq!(quick_recording(&original,std::slice::from_ref(&candidate)).unwrap().id,"abcdefghijk");
+        let mut too_long=candidate.clone();
+        too_long.duration_ms+=4000;
+        assert!(quick_recording(&original,&[too_long]).is_none());
         for wrong in [
             LocalTrack { title: "Inside Fire (Live)".into(), ..candidate.clone() },
             LocalTrack { duration_ms: 320000, ..candidate.clone() },
