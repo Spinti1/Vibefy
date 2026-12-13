@@ -21,3 +21,5 @@ uvicorn==0.54.0
 websockets==17.4
 yt-dlp==2026.10.26
 ytmusicapi==1.12.3
+
+Pillow==13.0.0

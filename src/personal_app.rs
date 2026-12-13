@@ -130,7 +130,52 @@ impl App {
         );
         self.backend.send(Command::Personal { request, task });
     }
+    fn sync_library_covers(&mut self) {
+        let Some(scope) = self.personal.scope.clone() else { return };
+        if !self.personal.stats_google_ready || self.addons.collections.is_empty() { return; }
+        let now = std::time::Instant::now();
+        if self.personal.cover_due.is_none_or(|due| now >= due)
+            && !self.personal.tasks.values().any(|task| task.fingerprint == "covers")
+        {
+            self.personal.cover_due = Some(now + std::time::Duration::from_secs(300));
+            self.personal_request(Task::Covers(scope.clone(), None), None, true, "covers".into(), "");
+        }
+        let Some(index) = &self.personal.cover_index else { return };
+        if self.personal.cover_revision == Some(self.addons.collections_revision) { return; }
+        let mut binding = None;
+        let mut changed = false;
+        for list in &mut self.addons.collections {
+            let remote = self.personal.backups.get(&list.source).map(|r| r.remote.as_str());
+            let key = crate::library_covers::key(&list.source, &scope, remote);
+            let local = crate::library_covers::key(&list.source, &scope, None);
+            if let Some(id) = remote.filter(|id| !id.is_empty())
+                && index.contains_key(&local) && !index.contains_key(&format!("youtube:{id}"))
+            {
+                binding = Some((local.clone(), format!("youtube:{id}")));
+            }
+            let url = index.get(&local).or_else(|| index.get(&key));
+            if url != list.image.as_ref() && (url.is_some() || list.image.as_deref().is_some_and(crate::library_covers::valid)) {
+                list.image = url.cloned();
+                if let Some(library::Dialog::Rename { source, cover, .. }) = &mut self.personal.dialog
+                    && *source == list.source
+                {
+                    *cover = list.image.clone().unwrap_or_default();
+                }
+                changed = true;
+            }
+        }
+        if let Some((local,remote)) = binding
+            && !self.personal.tasks.values().any(|task| task.fingerprint == "covers")
+        {
+            self.personal_request(Task::BindCover(scope, local, remote), None, true, "covers".into(), "");
+        }
+        if changed { self.personal_changed(); }
+        self.personal.cover_revision = Some(self.addons.collections_revision);
+    }
     pub(super) fn tick_personal_library(&mut self) {
+        if self.personal.observed == Some(self.music_accounts_serial[0]) && self.music_accounts[0].connected {
+            self.sync_library_covers();
+        }
 
         let revision=self.addons.collections_revision;
         if self.settings.phone_playlist_sharing && self.personal.phone_revision!=Some(revision){self.personal.phone_revision=Some(revision);self.personal.phone_due=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));}
@@ -178,6 +223,9 @@ impl App {
             self.personal.stats_sample = None;
             self.personal.stats_cloud = None;
             self.personal.stats_google_ready = false;
+            self.personal.cover_due = None;
+            self.personal.cover_index = None;
+            self.personal.cover_revision = None;
             self.personal.stats_sync_due = None;
             self.personal.stats_uploaded_ms = None;
             self.personal.stats_status = None;
@@ -230,6 +278,23 @@ impl App {
     pub(super) fn apply_personal(&mut self, action: Edit) {
         let recreate_missing = matches!(&action, Edit::SaveBackup(_));
         match action {
+            Edit::Cover(source, remove) => {
+                let Some(scope) = self.personal.scope.clone().filter(|_| self.personal.stats_google_ready) else {
+                    self.toast("Connect Google to sync playlist covers.");
+                    return;
+                };
+                if self.personal.tasks.values().any(|task| task.fingerprint == "covers") {
+                    self.toast("Syncing covers. Try again in a moment.");
+                    return;
+                }
+                let remote = self.personal.backups.get(&source).map(|r| r.remote.as_str());
+                let local = crate::library_covers::key(&source, &scope, None);
+                let alias = crate::library_covers::key(&source, &scope, remote);
+                let key = if self.personal.cover_index.as_ref().is_some_and(|index| !index.contains_key(&local) && index.contains_key(&alias)) {
+                    alias
+                } else { local };
+                self.personal_request(Task::Covers(scope, Some((key,remove))), Some(source), true, "covers".into(), "Updating playlist cover…");
+            }
             Edit::StopBackup(source) => {
                 if self.personal.scope.as_ref().is_some_and(|scope|self.settings.playlist_backups.get(&source)==Some(scope)) {
                     self.settings.playlist_backups.remove(&source);
@@ -587,11 +652,28 @@ impl App {
                     })
                     .cloned()
                 {
+                    let before = list.tracks.len();
+                    let mut seen: std::collections::HashSet<_> = list.tracks.iter().map(|t| t.uri.clone()).collect();
+                    let tracks: Vec<_> = tracks.into_iter().filter(|t| library::valid_track(t) && seen.insert(t.uri.clone())).collect();
+                    if tracks.is_empty() { self.toast("No new songs to add"); return; }
+                    if before + tracks.len() > library::MAX_TRACKS { self.toast("Not enough room in this playlist"); return; }
                     library::append(&mut list, tracks.clone());
                     if self.save_source_collection(list) {
                         for track in &tracks {self.personal.recommendations.signal(track,"add",true);}
                         self.toast("Added to your Vibefy playlist");
                     }
+                }
+            }
+            Edit::ReloadSong(source,uri) => {
+                if self.personal.tasks.values().any(|p|p.source.as_ref()==Some(&source)) {
+                    self.toast("Playlist is updating. Try again shortly.");
+                    return;
+                }
+                if let Some(track)=self.source_collection(&source)
+                    .and_then(|list|list.tracks.iter().find(|t|t.uri==uri)).cloned() {
+                    self.personal_request(Task::ReloadSong(Box::new(track)),Some(source),false,
+                        "song-reload".into(),"Reloading song…");
+                    self.toast("Reloading song…");
                 }
             }
             Edit::MoveSong { source, uri, down } => {
@@ -765,6 +847,19 @@ impl App {
         {
             return;
         }
+        if pending.fingerprint == "covers" {
+            match result {
+                Ok(Output::Covers(Some(index))) => {
+                    self.personal.cover_index = Some(index);
+                    self.personal.cover_revision = None;
+                    self.sync_library_covers();
+                    if pending.source.is_some() { self.toast("Playlist cover updated"); }
+                }
+                Err(message) if pending.source.is_some() => self.toast(message),
+                _ => {}
+            }
+            return;
+        }
         if pending.fingerprint.starts_with("stats-") {
             self.receive_stats(result);
             return;
@@ -799,6 +894,20 @@ impl App {
             _ => None,
         };
         match result {
+            Ok(Output::Reloaded(track,video)) => {
+                if pending.epoch!=self.music_accounts_serial[0] {return;}
+                let Some(row)=self.addons.collections.iter_mut()
+                    .find(|c|pending.source.as_ref()==Some(&c.source))
+                    .and_then(|c|c.tracks.iter_mut().find(|t|t.uri==track.uri)) else {return};
+                *row=(*track).clone();
+                self.personal_changed();
+                self.personal.reload_lyrics.insert(track.uri.clone());
+                if self.now_playing().is_some_and(|t|t.uri==track.uri) {
+                    self.request_spicy_lyrics(true);
+                }
+                self.backend.send(Command::ReloadSong(track,video));
+                self.toast("Song refreshed");
+            }
             Ok(Output::SongMoved { from,to,song,anchor }) => {
                 if pending.epoch==self.music_accounts_serial[0]
                     && let Some(list)=self.addons.collections.iter_mut().find(|c|pending.source.as_deref()==Some(c.source.as_str()))
@@ -825,7 +934,7 @@ impl App {
                 self.toast(message);
             }
             Ok(Output::OfflineRemoved) => self.toast("Offline download removed"),
-            Ok(Output::PhoneShared(_) | Output::PhoneSynced) => {},
+            Ok(Output::Covers(_) | Output::PhoneShared(_) | Output::PhoneSynced) => {},
             Ok(Output::SpotifyMatches{serial,tracks}) => {
                 if serial==self.personal.spotify_search_serial {
                     if let Some(library::Dialog::SpotifyAdd{results,..})=&mut self.personal.dialog {*results=crate::model::Loadable::Loaded(tracks);}
@@ -977,9 +1086,10 @@ impl App {
             Ok(Output::Backed{source,report})=>{
                 self.personal.message=Some(if let Some(message)=&report.message {format!("Saved locally. YouTube backup: {message}")} else if report.missing>0 {format!("YouTube copy saved; {} songs could not be matched. Your complete local playlist is kept.",report.missing)} else {"Playlist saved to YouTube".into()});
                 self.personal.backups.insert(source,report);
+                self.personal.cover_revision = None;
             }
             Err(error)=>{
-                if pending.fingerprint.starts_with("offline-") || matches!(pending.fingerprint.as_str(),"song-remove"|"song-move") {
+                if pending.fingerprint=="song-reload" || pending.fingerprint.starts_with("offline-") || matches!(pending.fingerprint.as_str(),"song-remove"|"song-move") {
                     self.toast(error.clone());
                 }
                 if pending.fingerprint.starts_with("spotify-watch") {

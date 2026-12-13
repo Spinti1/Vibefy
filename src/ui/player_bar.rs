@@ -543,10 +543,12 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         if now.artists.is_empty() {
             let response = theme::link(ui, &now.subtitle, theme::regular(12.0), palette.secondary)
                 .interact(drag_sense);
-            if response.clicked()
-                && let Some(id) = &now.show_id
-            {
-                app.actions.push(Action::Open(Page::Show(id.clone())));
+            if response.clicked() {
+                if let Some(id) = &now.show_id {
+                    app.actions.push(Action::Open(Page::Show(id.clone())));
+                } else if !now.subtitle.trim().is_empty() {
+                    app.actions.push(crate::music_lookup::artist_action(None, &now.subtitle));
+                }
             }
             responses.push(response);
         } else {
@@ -555,16 +557,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 if index > 0 {
                     theme::text(ui, ", ", theme::regular(12.0), palette.secondary);
                 }
-                let response = if artist.id.is_some() {
-                    theme::link(ui, &artist.name, theme::regular(12.0), palette.secondary)
-                } else {
-                    theme::text(ui, &artist.name, theme::regular(12.0), palette.secondary)
-                }
-                .interact(drag_sense);
-                if response.clicked()
-                    && let Some(id) = &artist.id
-                {
-                    app.actions.push(Action::Open(Page::Artist(id.clone())));
+                let response = theme::link(ui, &artist.name, theme::regular(12.0), palette.secondary)
+                    .interact(drag_sense);
+                if response.clicked() {
+                    if now.uri.starts_with("spotify:") && let Some(id) = &artist.id {
+                        app.actions.push(Action::Open(Page::Artist(id.clone())));
+                    } else {
+                        app.actions.push(crate::music_lookup::artist_action(artist.id.as_deref(), &artist.name));
+                    }
                 }
                 responses.push(response);
             }

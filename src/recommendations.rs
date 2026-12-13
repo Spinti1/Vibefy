@@ -20,10 +20,12 @@ pub(crate) struct State {
     request: Option<mpsc::Receiver<Option<Value>>>,
     retry: Option<Instant>,
     refresh: Option<Instant>,
+    check_at: Option<Instant>,
+    allowed_at: Option<Instant>,
+    visible: bool,
+    dirty: bool,
     selected: Option<usize>,
     options: bool,
-    artists: String,
-    genres: String,
     warning: bool,
     confirm: bool,
 }
@@ -168,7 +170,8 @@ async fn send(config: &std::path::Path, scope: &str, body: &Value) -> anyhow::Re
         .await?)
 }
 
-pub(crate) fn tick(app: &mut App) {
+pub(crate) fn tick(app: &mut App, focused: bool) {
+    let home = focused && matches!(app.page(), crate::model::Page::Home);
     let ready = app.stats_profile_ready() && app.personal.stats_google_ready;
     let scope = app.personal.scope.as_ref().filter(|_| ready);
     let state = &mut app.personal.recommendations;
@@ -180,6 +183,10 @@ pub(crate) fn tick(app: &mut App) {
     }
     let Some(scope) = scope else { return };
     let now = Instant::now();
+    if home && !state.visible {
+        state.dirty = true;
+    }
+    state.visible = home;
     if let Some(rx) = &state.request {
         let result = match rx.try_recv() {
             Ok(v) => v,
@@ -189,15 +196,54 @@ pub(crate) fn tick(app: &mut App) {
         state.request = None;
         if let Some(data) = result.filter(|v| v["limited"] != true) {
             let cmd = state.pending.pop_front().unwrap_or_default();
+            let meaningful = cmd["events"].as_array().is_some_and(|events| {
+                events.iter().any(|e| {
+                    e["kind"] != "listen"
+                        || e["skip"] == true
+                        || e["seconds"].as_u64().unwrap_or_default() >= 30
+                })
+            });
+            if cmd["cmd"] != "read" && (cmd["cmd"] != "events" || meaningful) {
+                if let Some(sync) = &app.device_sync {
+                    sync.notify_taste();
+                }
+                if meaningful {
+                    state.dirty = true;
+                }
+            }
             if cmd["cmd"] != "events" {
-                state.artists = names(&data["prefs"]["artists"]);
-                state.genres = names(&data["prefs"]["genres"]);
+                state.check_at = Some(now + Duration::from_secs(300));
+                state.allowed_at = Some(
+                    now + Duration::from_secs(
+                        data["retryAfter"]
+                            .as_u64()
+                            .unwrap_or_default()
+                            .clamp(60, 21600),
+                    ),
+                );
+            }
+            if cmd["cmd"] != "events" && data["unchanged"] != true {
+                if data["prefs"]["disabled"] == true || data["prefs"]["private"] == true {
+                    state.current = None;
+                    state.pending.retain(|entry| entry["cmd"] != "events");
+                }
                 state.data = data;
                 state.selected = None;
                 state.refresh = Some(now + Duration::from_secs(21600));
             }
             state.warning = false;
         } else {
+            // A failed automatic probe must not block listening events.
+            if state
+                .pending
+                .front()
+                .is_some_and(|entry| entry["known"].is_number())
+            {
+                state.pending.pop_front();
+                state.allowed_at = Some(now + Duration::from_secs(300));
+                state.dirty = true;
+                return;
+            }
             state.warning = true;
             state.retry = Some(now + Duration::from_secs(300));
             return;
@@ -206,8 +252,25 @@ pub(crate) fn tick(app: &mut App) {
     if !app.network_reachable || state.retry.is_some_and(|t| t > now) {
         return;
     }
-    if state.pending.is_empty() && state.refresh.is_none_or(|t| t <= now) {
-        state.schedule(json!({"cmd":"read"}))
+    if state.pending.is_empty()
+        && (state.refresh.is_none() || home && !state.options && state.selected.is_none())
+    {
+        let force = state.refresh.is_none_or(|due| due <= now);
+        if force || state.allowed_at.is_none_or(|at| at <= now) {
+            state.allowed_at = Some(now + Duration::from_secs(2));
+            let hinted = app
+                .device_sync
+                .as_ref()
+                .is_some_and(|s| s.take_taste_change());
+            if force || hinted || state.dirty || state.check_at.is_none_or(|at| at <= now) {
+                state.dirty = false;
+                let mut read = json!({"cmd":"read"});
+                if !force {
+                    read["known"] = json!(state.data["revision"].as_u64().unwrap_or_default());
+                }
+                state.schedule(read);
+            }
+        }
     }
     let Some(body) = state.pending.front().cloned() else {
         return;
@@ -226,34 +289,16 @@ pub(crate) fn tick(app: &mut App) {
     });
 }
 
-fn names(value: &Value) -> String {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-fn split(s: &str) -> Vec<&str> {
-    s.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .take(6)
-        .collect()
+pub(crate) fn available(app: &App) -> bool {
+    app.stats_profile_ready() && app.personal.stats_google_ready
+        && app.personal.scope == app.personal.recommendations.scope
 }
 
 pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
-    if !app.stats_profile_ready()
-        || !app.personal.stats_google_ready
-        || app.personal.scope != app.personal.recommendations.scope
-    {
-        return;
-    }
     let s = &mut app.personal.recommendations;
-    ui.horizontal(|ui| {
-        ui.heading("Made For You");
-        if s.data.is_object() && ui.button("Tune mixes").clicked() {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Made For You").font(crate::theme::semibold(20.)).color(app.palette.text));
+        if s.data.is_object() && ui.small_button("Privacy").clicked() {
             s.options = !s.options;
         }
         if s.request.is_some() {
@@ -264,17 +309,15 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     if s.options {
-        ui.label("Favourite artists, separated by commas");
-        ui.text_edit_singleline(&mut s.artists);
-        ui.label("Genres");
-        ui.text_edit_singleline(&mut s.genres);
+        let mut open=true;
+        egui::Window::new("Recommendation privacy").open(&mut open).vscroll(true).show(ui.ctx(),|ui| {
         let mut private = s.data["prefs"]["private"] == true;
         let mut disabled = s.data["prefs"]["disabled"] == true;
         let changed = ui.checkbox(&mut private, "Private listening").changed()
             | ui.checkbox(&mut disabled, "Disable recommendations")
                 .changed();
         if ui.button("Save preferences").clicked() || changed {
-            let prefs = json!({"artists":split(&s.artists),"genres":split(&s.genres),"private":private,"disabled":disabled});
+            let prefs = json!({"private":private,"disabled":disabled});
             s.current = None;
             s.data["prefs"] = prefs.clone();
             s.schedule(json!({"cmd":"prefs","prefs":prefs}));
@@ -307,47 +350,35 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(item["title"].as_str().unwrap_or_default());
             });
         }
+        });
+        s.options=open;
     }
     if s.data["prefs"]["disabled"] == true {
+        ui.small("Recommendations paused");
         return;
     }
     let Some(mixes) = s.data["mixes"].as_array().filter(|a| !a.is_empty()) else {
         if s.data.is_object() {
-            ui.label("Add favourite artists or listen to music to start your mixes.");
+            ui.label("Your mixes will appear as you listen.");
         }
         return;
     };
-    egui::ScrollArea::horizontal()
-        .id_salt("taste-cards")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (i, m) in mixes.iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.set_width(170.);
-                        let rect = crate::ui::widgets::cover(
-                            ui,
-                            &app.palette,
-                            m["tracks"][0]["image"].as_str().filter(|v| !v.is_empty()),
-                            138.,
-                            12.,
-                            Icon::Music,
-                        );
-                        let click = ui
-                            .interact(rect, ui.id().with(i), egui::Sense::click())
-                            .clicked();
-                        if ui.button(m["name"].as_str().unwrap_or_default()).clicked() || click {
-                            s.selected = Some(i);
-                        }
-                        ui.small(m["description"].as_str().unwrap_or_default());
-                        ui.small(format!(
-                            "{} songs · {}",
-                            m["ids"].as_array().map_or(0, Vec::len),
-                            m["updated"].as_str().unwrap_or_default()
-                        ));
-                    });
-                }
-            });
-        });
+    ui.add_space(6.);
+    egui::ScrollArea::vertical().id_salt("taste-cards").max_height(136.).show(ui, |ui| {
+        for (i,m) in mixes.iter().enumerate() {
+            let name=m["name"].as_str().unwrap_or_default();
+            let response=ui.horizontal(|ui| {
+                crate::ui::widgets::cover(ui,&app.palette,
+                    m["tracks"][0]["image"].as_str().filter(|v| !v.is_empty()),38.,9.,Icon::Music);
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate().selectable(false));
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{} songs · {}",m["tracks"].as_array().map_or(0,Vec::len),
+                        m["updated"].as_str().unwrap_or_default())).size(11.).color(app.palette.secondary)).truncate().selectable(false));
+                });
+            }).response.interact(egui::Sense::click()).on_hover_text(m["description"].as_str().unwrap_or_default());
+            if response.clicked(){s.selected=Some(i);}
+        }
+    });
     let Some(mix) = s.selected.and_then(|i| mixes.get(i)).cloned() else {
         return;
     };

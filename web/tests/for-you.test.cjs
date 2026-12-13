@@ -13,13 +13,13 @@ function setup(){
  }
  const document={getElementById:id=>dom[id]??=node(),createElement:node,addEventListener:(k,fn)=>handlers[k]=fn};
  const account={connected:true,sessionVersion:1,forYou:async(body,version)=>{
-  requests.push({body,version});return {prefs:{},mixes:[]};
+  requests.push({body,version});return {revision:42,prefs:{},mixes:[]};
  }};
  let time=0;
  const window={vibefyYouTube:account,vibefyWebLibrary:{},addEventListener:(k,fn)=>handlers[k]=fn};
- vm.runInNewContext(source,{window,document,location:{hash:"#search"},crypto:require("node:crypto"),performance:{now:()=>time},setInterval:fn=>handlers.tick=fn});
+ vm.runInNewContext(source,{window,document,Date:{now:()=>time},location:{hash:"#search"},crypto:require("node:crypto"),performance:{now:()=>time},setInterval:fn=>handlers.tick=fn});
  const track={id:"abcdefghijk",title:"Song",artist:"Artist"};
- return {window,handlers,requests,account,dom,track,step(pos){time+=1000;window.vibefyTaste.record(track,0,pos,false,200)}};
+ return {window,handlers,requests,account,dom,track,advance(ms){time+=ms},step(pos){time+=1000;window.vibefyTaste.record(track,0,pos,false,200)}};
 }
 
 test("seek is not listening time and a manual skip reports the actual timestamp",async()=>{
@@ -54,4 +54,60 @@ test("private listening suppresses track reports",async()=>{
  x.handlers['vibefy-account']();await next();
  for(let i=0;i<20;i++)x.step(i);
  x.window.vibefyTaste.skip();x.handlers.tick();await next();assert.equal(x.requests.length,1);
+});
+
+test('peer notifications are coalesced and only refresh a visible home',async()=>{
+ const x=setup();await next();
+ const calls=[];
+ x.account.forYou=async body=>{calls.push(body);return {unchanged:true}};
+ const first=x.dom['for-you'].children[0];
+ for(let i=0;i<10;i++)x.window.vibefyTaste.changed();
+ assert.equal(calls.length,0);
+ x.advance(61000);x.handlers.tick();await next();
+ assert.equal(calls.length,1);assert.equal(calls[0].known,42);
+ assert.equal(first,x.dom['for-you'].children[0]);
+ x.dom['home-view'].hidden=true;x.advance(400000);
+ x.window.vibefyTaste.changed();x.handlers.tick();await next();
+ assert.equal(calls.length,1);
+ x.dom['home-view'].hidden=false;x.window.vibefyTaste.refresh();await next();
+ assert.equal(calls.length,2);
+});
+test('a budget delay pauses fast sync but keeps the six hour refresh',async()=>{
+ const x=setup();await next();const calls=[];
+ x.account.forYou=async body=>{calls.push(body);return {unchanged:true,retryAfter:21600}};
+ x.advance(65000);x.window.vibefyTaste.changed();await next();
+ x.advance(900000);x.window.vibefyTaste.changed();await next();
+ assert.equal(calls.length,1);
+ x.advance(21600000);x.handlers.tick();await next();
+ assert.equal(calls.length,2);assert.equal(calls[1].known,undefined);
+});
+
+test('a saved like signals the peer, which reads its own account revision',async()=>{
+ const pc=setup(), phone=setup();await next();
+ pc.advance(65000);phone.advance(65000);
+ pc.window.vibefyDeviceSync={notifyTaste:()=>phone.window.vibefyTaste.changed()};
+ pc.window.vibefyTaste.signal(pc.track,'like',true);
+ await next();await next();
+ assert.equal(pc.requests[1].body.cmd,'events');
+ assert.equal(phone.requests[1].body.known,42);
+ assert.equal(phone.requests[1].body.events,undefined);
+});
+test('a failed revision check preserves existing cards and backs off',async()=>{
+ const x=setup();await next();const first=x.dom['for-you'].children[0];
+ let count=0;x.account.forYou=async()=>{count++;throw Error('offline')};
+ x.advance(65000);x.window.vibefyTaste.changed();await next();
+ x.advance(90000);x.window.vibefyTaste.changed();await next();
+ assert.equal(count,1);assert.equal(x.dom['for-you'].children[0],first);
+});
+
+test('Made For You lives next to accounts with automatic mixes and privacy checkboxes only',async()=>{
+ const html=fs.readFileSync(path.resolve(__dirname,'../public/app.html'),'utf8');
+ assert.match(html,/class="home-accounts"[^]*?<\/section><section id="for-you" hidden><\/section><section class="welcome-card"/);
+ assert.equal(html.split('id="for-you"').length,2);
+ const x=setup();await next();
+ const bar=x.dom['for-you'].children[0];
+ bar.children[1].onclick();
+ const fields=x.dom['taste-dialog'].children.filter(n=>n.children?.[0]?.type);
+ assert.deepEqual(fields.map(n=>n.children[0].type),['checkbox','checkbox']);
+ assert.doesNotMatch(source,/Favourite artists|Choose favourite/);
 });

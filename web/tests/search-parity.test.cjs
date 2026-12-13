@@ -51,12 +51,15 @@ test('album and public playlist results open the right detail and expose a direc
  assert.deepEqual(p.events.map(e=>e.type),['vibefy-open-catalogue','vibefy-open-catalogue','vibefy-save-public-playlist']);
  assert.equal(p.events[0].detail.kind,'albums');
  assert.equal(p.events[2].detail.item.id,playlist.id);
+ albumRow.children[0].oncontextmenu({preventDefault(){}});
+ assert.equal(p.events[3].type,'vibefy-album-menu');
+ assert.equal(p.events[3].detail.album.id,album.id);
 });
 test('public playlist save shares an in-flight request, preserves existing copies, and permits retry',async()=>{
  const library=fs.readFileSync(path.join(__dirname,'../public/web-library.js'),'utf8');
  const playlists=[],requests=[],messages=[];
  const bridge={collections:()=>playlists,save:playlist=>playlists.push(playlist),toast:message=>messages.push(message)};
- const context={bridge,AbortSignal,document:{dispatchEvent(){}},CustomEvent:class{},
+ const context={bridge,AbortSignal,document:{dispatchEvent(){},addEventListener(){}},CustomEvent:class{},
   fetch:async url=>{
    requests.push(url);
    if(requests.length===1)return {ok:false,json:async()=>({detail:'Try again.'})};
@@ -76,4 +79,24 @@ test('public playlist save shares an in-flight request, preserves existing copie
  playlists.push({id:'local:existing',youtubeId:'PLexisting123456'});
  assert.equal((await context.savePublicPlaylist({id:'PLexisting123456'})).id,'local:existing');
  assert.equal(requests.length,2);
+});
+
+test('adding an album keeps order, skips duplicates and leaves incomplete albums unsaved',async()=>{
+ const library=fs.readFileSync(path.join(__dirname,'../public/web-library.js'),'utf8');
+ let list={id:'local:test',title:'Test',tracks:[{id:'abcdefghijk'}]},writes=0,limited=false;
+ const bridge={collections:()=>[list],save:value=>{writes++;list=value;},toast(){}};
+ const context={bridge,AbortSignal,document:{addEventListener(){}},fetch:async()=>({ok:true,json:async()=>({
+  limited,tracks:['abcdefghijk','bcdefghijkl','bcdefghijkl','cdefghijklm'].map(id=>({id}))
+ })})};
+ vm.createContext(context);
+ vm.runInContext(library.slice(library.indexOf(' const publicPlaylistId='),library.indexOf(" document.addEventListener('vibefy-save-public-playlist'")),context);
+ const album={id:'MPREb_example',title:'Album'};
+ limited=true;
+ await context.addAlbum(album,list.id);
+ assert.equal(writes,0);
+ limited=false;
+ await Promise.all([context.addAlbum(album,list.id),context.addAlbum(album,list.id)]);
+ await context.addAlbum(album,list.id);
+ assert.equal(writes,1);
+ assert.deepEqual(Array.from(list.tracks,t=>t.id),['abcdefghijk','bcdefghijkl','cdefghijklm']);
 });

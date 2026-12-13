@@ -182,6 +182,7 @@ impl Snapshot {
 
 #[derive(Default)]
 struct Shared {
+    taste_changed: bool,
     snapshot: Option<Snapshot>,
     status: String,
     needs_google: bool,
@@ -291,6 +292,14 @@ impl Session {
             .and_then(|index| state.queue.get(index))
             .map(Track::display))
     }
+    pub fn notify_taste(&self) {
+        let has_peer = self.shared.lock().unwrap().snapshot.as_ref()
+            .is_some_and(|s| s.devices.len() > 1);
+        if has_peer { let _ = self.sender.try_send(json!({"type":"taste-changed"})); }
+    }
+    pub fn take_taste_change(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().unwrap().taste_changed)
+    }
     pub fn status(&self) -> String { self.shared.lock().unwrap().status.clone() }
     pub fn needs_google(&self) -> bool { self.shared.lock().unwrap().needs_google }
     pub fn displayed_volume(&self, state: &State) -> u8 {
@@ -366,6 +375,7 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
                         state.snapshot = Some(next);
                         state.status = "Connected".into();
                     }
+                    Some("taste-changed") => state.taste_changed = true,
                     Some("command_rejected") => state.status = "Session changed or action unavailable. Try again.".into(),
                     _ => {}
                 }

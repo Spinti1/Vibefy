@@ -69,3 +69,21 @@ class Recommendations(unittest.TestCase):
             r=client.post("/api/for-you",json={"cmd":"reset","owner":"fake"},headers={"Authorization":"Bearer test1234"})
             self.assertEqual(r.status_code,200)
             self.assertEqual(db.await_args.args[2]["account"],"real")
+
+    def test_revision_and_budget(self):
+        app=FastAPI()
+        for_you.register(app,None,None,None)
+        client=TestClient(app)
+        now=for_you.datetime.now(for_you.timezone.utc)
+        marker=dict(rev=7,month=now.date().replace(day=1).isoformat(),bytes_sent=1)
+        with patch.object(for_you,"verified_account",AsyncMock(return_value="real")), patch.object(for_you,"taste_revision",AsyncMock(return_value=marker)) as probe, patch.object(for_you,"stats_store",AsyncMock(return_value={"prefs":{"disabled":True}})) as db:
+            def read():
+                return client.post("/api/for-you",json={"known":7,"owner":"foreign"},headers={"Authorization":"Bearer test1234"}).json()
+            self.assertTrue(read()["unchanged"])
+            self.assertEqual(probe.await_args.args[1],"real")
+            marker.update(rev=8,bytes_sent=30000000)
+            self.assertEqual(read()["retryAfter"],21600)
+            db.assert_not_awaited()
+            marker["month"]="2020-01-01"
+            self.assertTrue(read()["prefs"]["disabled"])
+            db.assert_awaited_once()

@@ -121,7 +121,20 @@ def recording_score(source, candidate):
         return 0
     if {word for word in a if word.isnumeric()} != {word for word in b if word.isnumeric()}:
         return 0
-    if len(a) == 1 and a != b:
+    # A typo is weaker evidence than an exact title. Only allow one differing
+    # word, with a matching lead artist and a measured duration on both sides.
+    left, right = a - b, b - a
+    spelling = False
+    if (len(left) == len(right) == 1 and artist == 1 and source.get("duration")
+            and candidate.get("duration") and duration <= 4):
+        from difflib import SequenceMatcher
+        x, y = next(iter(left)), next(iter(right))
+        if (min(len(x), len(y)) >= (5 if a & b else 8) and max(len(x), len(y)) <= 100
+                and re.findall(r"\d+", x) == re.findall(r"\d+", y)
+                and SequenceMatcher(None, x, y, autojunk=False).ratio() >= .87):
+            title = max(title, .84)
+            spelling = True
+    if len(a) == 1 and a != b and not spelling:
         return 0
     if title < .65 or artist < .65 or (source.get("duration") and candidate.get("duration") and duration > max(15, source["duration"] * .08)):
         return 0

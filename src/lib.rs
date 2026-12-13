@@ -51,7 +51,10 @@ pub mod mod_packages;
 pub mod mod_tempo;
 pub mod model;
 pub mod motion;
+pub mod library_covers;
 pub mod music;
+#[path = "music/lookup.rs"]
+pub mod music_lookup;
 pub mod music_accounts;
 pub mod music_session;
 pub mod new_releases;

@@ -138,7 +138,7 @@
      const tracks=await playlistTracks(p.id);
      if(ticket!==generation)return;
      const id='youtube:'+p.id, previous=window.vibefyWebLibrary.collections().find(c=>c.id===id);
-     window.vibefyWebLibrary.save({...previous,id,title:p.snippet?.title||'YouTube playlist',cover:p.snippet?.thumbnails?.medium?.url,tracks,youtubeId:p.id},{deferRender:true});
+     window.vibefyWebLibrary.save({...previous,id,title:p.snippet?.title||'YouTube playlist',cover:p.snippet?.thumbnails?.medium?.url,tracks,youtubeId:p.id},{deferRender:true});window.vibefyCovers?.updated();
      saved++;
     }catch(error){failed.push((p.snippet?.title||p.id)+': '+error.message);}
    }
@@ -207,27 +207,43 @@
     if(!created.id)throw Error('YouTube did not confirm playlist creation. Retry to check the existing copy.');id=created.id;
    }
    if(ticket!==generation)throw Error('YouTube account changed. Retry sync.');
-   collection.youtubeId=id;delete collection.youtubeCreating;window.vibefyWebLibrary.save(collection);
+   collection.youtubeId=id;delete collection.youtubeCreating;window.vibefyWebLibrary.save(collection);window.vibefyCovers?.updated();
   }
   const present=new Set();let page='';const pages=new Set();
   do{const data=await api('playlistItems',{part:'contentDetails',playlistId:id,maxResults:50,...(page?{pageToken:page}:{})});for(const item of data.items||[])if(item.contentDetails?.videoId)present.add(item.contentDetails.videoId);page=data.nextPageToken||'';if(page&&pages.has(page))throw Error('YouTube repeated a playlist page. Retry sync.');pages.add(page);}while(page);
   let missing=0;
   const recordings={...collection.youtubeRecordings};
+  let dirty=false;
+  const checkpoint=()=>{
+   if(!dirty||ticket!==generation)return;
+   collection.youtubeRecordings=recordings;
+   const library=window.vibefyWebLibrary;
+   const latest=library.collections?.().find(c=>c.id===collection.id);
+   if(latest)library.save({...latest,youtubeRecordings:recordings},{deferRender:true});
+   dirty=false;
+  };
+  try{
   for(let offset=0;offset<collection.tracks.length;offset+=3){
    const tracks=collection.tracks.slice(offset,offset+3);
-   const pending=tracks.filter(track=>track.id.startsWith('spotify:'));
+   const pending=tracks.filter(track=>track.id.startsWith('spotify:')&&!/^[A-Za-z0-9_-]{11}$/.test(recordings[track.id]||''));
    const matched=pending.length?await window.vibefyMatchBatch(pending):[];
-   let matchIndex=0;
+   if(ticket!==generation)throw Error('YouTube account changed. Retry sync.');
+   pending.forEach((track,i)=>{
+    const video=matched[i]?.id;
+    if(/^[A-Za-z0-9_-]{11}$/.test(video||'')){recordings[track.id]=video;dirty=true;}
+   });
+   if(offset%48===45)checkpoint();
    for(const track of tracks){
    if(ticket!==generation)throw Error('YouTube account changed. Retry sync.');
-   const video=track.id.startsWith('spotify:')?matched[matchIndex++]?.id:track.id;
+   const video=track.id.startsWith('spotify:')?recordings[track.id]:track.id;
    if(!/^[A-Za-z0-9_-]{11}$/.test(video||'')){missing++;continue;}
-   if(track.id.startsWith('spotify:'))recordings[track.id]=video;
+
    if(present.has(video))continue;
    // On an uncertain write, stop. The next sync reads YouTube before retrying.
    await api('playlistItems',{part:'snippet'},'POST',{snippet:{playlistId:id,resourceId:{kind:'youtube#video',videoId:video}}});present.add(video);
   }
   }
+  }catch(error){checkpoint();throw error;}
   collection.youtubeRecordings=recordings;
   collection.youtubeSync={missing,completed:missing===0};window.vibefyWebLibrary.save(collection);
   if(missing)throw Error(`${missing} songs could not be matched to YouTube. The other songs were saved; retry sync to check the remaining songs.`);
@@ -302,6 +318,14 @@
    await api('playlists',{id},'DELETE');
    accountPlaylists=accountPlaylists.filter(p=>p.id!==id);renderPicker();
   },get sessionVersion(){return generation;},
+ async covers(body,version=generation){
+   await ensureAccess();
+   if(version!==generation)throw Error('Account changed');
+   const r=await fetch('/api/playlist-covers',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+   const data=await r.json();
+   if(!r.ok||version!==generation)throw Error(data.detail||'Could not sync playlist covers.');
+   return data;
+ },
  async forYou(body,version=generation){
    await ensureAccess();
    if(version!==generation)throw Error('Account changed');

@@ -569,7 +569,9 @@ pub fn search_queries(reference: &Reference) -> Vec<String> {
         queries.push(format!("{primary} {title} {}", reference.album));
     }
     queries.push(format!("{all} {title}"));
-    queries.dedup();
+    // Identical primary/all-artist searches can be separated by the album query.
+    let mut seen = std::collections::HashSet::new();
+    queries.retain(|q| seen.insert(q.to_lowercase()));
     queries
 }
 

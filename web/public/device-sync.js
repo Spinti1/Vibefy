@@ -122,6 +122,10 @@
         clearTimeout(probe); probe = null;
         let packet;
         try { packet = JSON.parse(event.data); } catch { return; }
+        if (packet.type === 'taste-changed') {
+          window.vibefyTaste?.changed();
+          return;
+        }
         if (packet.type === 'pong') return;
         if(packet.type==='command_rejected'){
           status.textContent=packet.reason==='waiting-for-output'?'The previous device must reconnect and confirm it stopped.':
@@ -293,6 +297,11 @@
       if (window.vibefyNativeInfo?.platform !== 'android' || jamPending || state?.output !== id ||
           state.handoff || state.index < 0 || peers.length !== 2 || socket?.readyState !== WebSocket.OPEN) return;
       command('leave-output');
+    },
+    notifyTaste() {
+      if (peers.length > 1 && socket?.readyState === WebSocket.OPEN) {
+        try { socket.send('{"type":"taste-changed"}'); } catch { /* reconnect will refresh */ }
+      }
     },
     active: () => wanted && Boolean(state),
     isOutput: () => !state || state.output === id,

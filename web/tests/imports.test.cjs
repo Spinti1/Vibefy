@@ -1,12 +1,30 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const read=name=>fs.readFileSync(path.join(__dirname,'../public',name),'utf8');
+test('reload keeps source ID and does not restart a different song',async()=>{
+ const code=read('player.js'),track={id:'abcdefghijk',artist:'Original',title:'Song'};
+ const list={id:'local:test',tracks:[track]},saved=[],queue=[track,{id:'12345678901'}];
+ const env={state:{collections:[list]},window:{vibefyWebLibrary:{save:c=>saved.push(c)}},
+   toast(){},lyricRequests:new Map(),lyricKey:t=>t.id,lyricData:async()=>{},
+   lookupPlaybackTrack:async()=>({...track,id:'lmnopqrstuv',artist:'Corrected'}),
+   playingCollection:list,normalizeTrack:t=>({...t}),queue,current:()=>queue[1],
+   renderQueue(){},loadCurrent(){env.restarted=true;}};
+ vm.runInNewContext(code.slice(code.indexOf('function applyReload('),code.indexOf('async function lookupPlaybackTrack(')),env);
+ await env.reloadSong(list,track);
+ assert.equal(saved[0].tracks[0].id,track.id);
+ assert.equal(saved[0].tracks[0].artist,'Corrected');
+ assert.equal(queue[0].id,'lmnopqrstuv');
+ assert.equal(env.restarted,undefined);
+ env.lookupPlaybackTrack=async()=>{list.tracks=[];return track;};
+ await env.reloadSong(list,track);
+ assert.equal(saved.length,1);
+});
 function importer(){
  const nodes=new Map(),calls=[],saved=[];
  const node=id=>{if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',disabled:false,close(){}});return nodes.get(id);};
  const track={id:'abcdefghijk',title:'Demo track',artist:'Demo artist'};
  const bridge={save:c=>saved.push(c),toast(){},open(){},collections:()=>[]};
- vm.runInNewContext(read('web-library.js'),{document:{getElementById:node,addEventListener(){}},window:{vibefyWebLibrary:bridge,vibefyMatchBatch:async()=>{calls.push('/api/match/batch');return [track];},addEventListener(){}},crypto:{},URL,AbortSignal,fetch:async(url)=>{calls.push(url);return {ok:true,json:async()=>String(url).startsWith('/api/import/spotify')?{title:'Spotify demo',tracks:[track],next:null}:String(url)==='/api/match'?{track}:{title:'YouTube demo',tracks:[track]}};}});
+ vm.runInNewContext(read('web-library.js'),{document:{getElementById:node,addEventListener(){}},window:{vibefyWebLibrary:bridge,vibefyMatchBatch:async()=>{calls.push('/api/match/batch');return [track];},addEventListener(){}},crypto:{},URL,AbortSignal,fetch:async(url)=>{calls.push(url);return {ok:true,json:async()=>String(url).startsWith('/api/import/spotify')?{title:'Spotify demo',tracks:[{...track,id:'spotify:1234567890123456789012'}],next:null}:String(url)==='/api/match'?{track}:{title:'YouTube demo',tracks:[track]}};}});
  return {node,calls,saved,async submit(platform,url){node(platform+'-playlist-url').value=url;const button={disabled:false};await node('import-'+platform+'-form').onsubmit({preventDefault(){},submitter:button});assert.equal(button.disabled,false);}};
 }
 test('each import accepts only its own platform and rejects unsupported URLs before network requests',async()=>{
@@ -24,6 +42,7 @@ test('Spotify import matches recordings while YouTube import preserves source ID
  await p.submit('youtube','https://music.youtube.com/playlist?list=PLabcdefghijklmnop');
  assert.deepEqual(p.saved.map(c=>c.id),['spotify:1234567890123456789012','youtube:PLabcdefghijklmnop']);
  assert.ok(p.calls.includes('/api/match/batch'));assert.equal(p.saved[0].tracks[0].id,'abcdefghijk');
+ assert.equal(p.saved[0].youtubeRecordings['spotify:1234567890123456789012'],'abcdefghijk');
 });
 test('Home uses a single account entry and dedicated import dialogs without a provider switch',()=>{
  const html=read('app.html');
@@ -33,4 +52,27 @@ test('Home uses a single account entry and dedicated import dialogs without a pr
  assert.doesNotMatch(read('player.js'),/title:'Liked songs'|function toggleLike|function liked/);
  // The old backup schema remains readable, including previously saved likes.
  assert.match(read('player.js'),/clean\.likes=value\.likes\.map\(normalizeTrack\)/);
+});
+
+test('YouTube retry reuses saved IDs including matches from a partial failure',async()=>{
+ const code=read('youtube-account.js');
+ const id='spotify:1234567890123456789012', other='spotify:abcdefghijklmnopqrstuv';
+ let list={id:'local:test',youtubeId:'PLexisting',tracks:[{id},{id:other}],youtubeRecordings:{[id]:'abcdefghijk'}};
+ let searches=0,fail=true;
+ const library={collections:()=>[list],save:c=>{list=structuredClone(c)}};
+ const context={generation:1,writable:true,connected:()=>true,window:{
+  vibefyWebLibrary:library,vibefyMatchBatch:async songs=>{
+   searches++;assert.equal(songs.length,1);assert.equal(songs[0].id,other);return [{id:'12345678901'}];
+  }
+ },api:async(path,q,method)=>{
+  if(path==='playlists')return {items:[{id:list.youtubeId}]};
+  if(method==='POST'&&fail)throw Error('offline');
+  return {items:[{contentDetails:{videoId:'abcdefghijk'}}]};
+ }};
+ vm.runInNewContext(code.slice(code.indexOf(' async function saveCopy('),code.indexOf(' async function removeVideo(')),context);
+ await assert.rejects(context.saveCopy(list),/offline/);
+ assert.equal(list.youtubeRecordings[other],'12345678901');
+ fail=false;
+ await context.saveCopy(list);
+ assert.equal(searches,1);
 });

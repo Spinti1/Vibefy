@@ -9,7 +9,9 @@ export function cleanPlaylist(value){
   let image='';try{const u=new URL(t.image);if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.href.length<=600&&(['i.ytimg.com','i.scdn.co','mosaic.scdn.co','api.juicevault.xyz'].includes(u.hostname)||['.googleusercontent.com','.ggpht.com','.sndcdn.com'].some(s=>u.hostname.endsWith(s))))image=u.href;}catch{}
   return {id:t.id,title:t.title,artist:t.artist,duration:Number.isFinite(t.duration)?Math.max(0,Math.min(86400,t.duration)):0,...(image?{image}:{})};
  });
- const result={title:value.title.trim(),tracks};if(new TextEncoder().encode(JSON.stringify(result)).length>MAX_BYTES)throw Error('Playlist metadata exceeds 2 MiB.');return result;
+ const result={title:value.title.trim(),tracks};
+ if(typeof value.cover==='string' && /^https:\/\/vibefy-neon\.vercel\.app\/api\/playlist-covers\/[a-f0-9]{48}$/.test(value.cover))result.cover=value.cover;
+ if(new TextEncoder().encode(JSON.stringify(result)).length>MAX_BYTES)throw Error('Playlist metadata exceeds 2 MiB.');return result;
 }
 const json=(data,status=200,headers={})=>Response.json(data,{status,headers:{'Cache-Control':'no-store',...headers}});
 export async function shareRequest(ctx,env,request){

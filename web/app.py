@@ -23,12 +23,14 @@ from pydantic import BaseModel, Field
 from jam_gateway import router as jam_router
 from google_session import router as google_router, configured as google_renewal_configured
 from listening_stats import router as stats_router
+from playlist_covers import router as covers_router
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Vibefy", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(jam_router)
 app.include_router(google_router)
 app.include_router(stats_router)
+app.include_router(covers_router)
 VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST = re.compile(r"^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$")
 CACHE = OrderedDict()
@@ -212,6 +214,8 @@ class MatchCandidate(MatchSong):
 
 
 class RecordingMatch(MatchSong):
+    refresh: bool = False
+    previous: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
     candidates: list[MatchCandidate] | None = Field(default=None, max_length=8)
 
 
@@ -232,6 +236,8 @@ def find_recording(song):
         music = YTMusic(requests_session=False)
         query = f"{song.title} {song.primary_artist or song.artist}".strip()[:160]
         best = (0, None)
+        original = (0, None)
+        previous = getattr(song, "previous", None) if getattr(song, "refresh", False) else None
         failed = False
         queries = dict.fromkeys(((query, "songs"), (query, None), (query, "videos"),
                                  (song.title.strip()[:160], "videos")))
@@ -241,18 +247,26 @@ def find_recording(song):
             except Exception:
                 failed = True
                 continue
-            result = best_recording(source, (item for row in rows if (item := track(row))))
+            matches = [item for row in rows if (item := track(row))]
+            if previous:
+                same = next((t for t in matches if t["id"] == previous), None)
+                if same:
+                    original = (1, same)
+                matches = [t for t in matches if t["id"] != previous]
+            result = best_recording(source, matches)
             if result[0] > best[0]:
                 best = result
             if best[0] >= .96 and (source.get("explicit") is not True or best[1]["explicit"] is True):
                 break
         if best[0] >= .7:
             return best[1]
+        if original[0] >= .7:
+            return original[1]
         if failed:
             raise HTTPException(503, "Recording lookup is temporarily unavailable.")
         return None
 
-    return cached(key, 900, load)
+    return load() if getattr(song, "refresh", False) else cached(key, 900, load)
 
 
 @app.post("/api/match/batch")
@@ -596,7 +610,7 @@ async def more_lyrics(title, artist, duration):
         return None
 
 @app.get("/api/lyrics")
-async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str = Query(max_length=300), duration: int = Query(default=0, ge=0, le=86400), id: str = Query(default="", max_length=11)):
+async def lyrics(refresh: bool = False, title: str = Query(min_length=1, max_length=300), artist: str = Query(max_length=300), duration: int = Query(default=0, ge=0, le=86400), id: str = Query(default="", max_length=11)):
     if id and not VIDEO.fullmatch(id):
         raise HTTPException(400, "Invalid recording.")
     params = {"track_name": title, "artist_name": artist}
@@ -628,7 +642,7 @@ async def lyrics(title: str = Query(min_length=1, max_length=300), artist: str =
             return {"plain": "", "synced": synced[:100000], "source": "YouTube Music · " + str(data.get("source") or "lyrics")[:100]}
         return {"plain": str(data.get("lyrics") or "")[:100000], "synced": "", "source": "YouTube Music · " + str(data.get("source") or "lyrics")[:100]}
     try:
-        extra = await worker(lambda: cached(("lyrics", id), 3600, music_lyrics))
+        extra = await worker(lambda: music_lyrics() if refresh else cached(("lyrics", id), 3600, music_lyrics))
         result["complete"] = True
         if extra and (extra["synced"] or not result["plain"]):
             result = {**extra, "complete": True}

@@ -753,6 +753,7 @@ pub enum Command {
         filter: crate::music::Filter,
         continuation: Option<String>,
     },
+    MusicLookup(crate::music_lookup::Lookup),
     MusicBrowse {
         serial: u64,
         id: String,
@@ -906,6 +907,7 @@ pub enum Command {
     },
     /// The words of a track, from LRCLIB.
     Lyrics(Box<LyricsRequest>),
+    ReloadSong(Box<crate::player::LocalTrack>, Option<String>),
     RematchSpicyAudio,
     AutoSync {
         key: String,
@@ -1076,6 +1078,7 @@ pub enum Event {
         more: bool,
         result: Result<crate::music::Results, String>,
     },
+    MusicFound(Result<crate::music_lookup::Found, String>),
     MusicBrowsed {
         serial: u64,
         id: String,
@@ -2206,6 +2209,8 @@ impl Worker {
             task,
             crate::personal_library::Task::MoveSong { .. } | crate::personal_library::Task::Backup { .. }
                 | crate::personal_library::Task::Account
+                | crate::personal_library::Task::BindCover(..)
+                | crate::personal_library::Task::Covers(..)
                 | crate::personal_library::Task::StatsCloud { .. }
         );
         let spotify = matches!(
@@ -2423,6 +2428,18 @@ impl Worker {
                         });
                         waker.wake();
                     }));
+                }
+                Command::MusicLookup(request) => {
+                    let client = self.music.clone();
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::time::timeout(std::time::Duration::from_secs(45), client.lookup(request))
+                            .await.map_err(|_| "Music lookup timed out".to_string())
+                            .and_then(|r| r.map_err(|e| e.to_string()));
+                        let _ = events.send(Event::MusicFound(result));
+                        waker.wake();
+                    });
                 }
                 Command::MusicBrowse {
                     serial,
@@ -3263,6 +3280,11 @@ impl Worker {
                         });
                         waker.wake();
                     }));
+                }
+                Command::ReloadSong(track,video) => {
+                    if let Some(engine)=self.engine.clone() {
+                        tokio::spawn(async move { engine.reload_song(*track,video).await; });
+                    }
                 }
                 Command::RematchSpicyAudio => {
                     if let Some(engine) = self.engine.clone() {

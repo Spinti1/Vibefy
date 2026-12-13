@@ -56,7 +56,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         quick_access(app, ui, &tiles);
         ui.add_space(20.0);
     }
-    crate::recommendations::home(app,ui);
     youtube_playlists(app, ui, &all);
     if app.settings.addons.active(crate::addons::Id::JuiceVault) {
         juice_playlists(app, ui, &all);

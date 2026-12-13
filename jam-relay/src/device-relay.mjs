@@ -177,6 +177,18 @@ export class DeviceSession extends DurableObject {
     if (++peer.messages > 30) return socket.close(1008, 'Too many commands');
     peer.lastSeen = now;
     socket.serializeAttachment(peer);
+    if (message?.type === 'taste-changed') {
+      // Only a hint within this account. Never forward a user-supplied payload.
+      if (peer.lastTaste && now - peer.lastTaste < 5000) return;
+      peer.lastTaste = now;
+      socket.serializeAttachment(peer);
+      for (const other of this.ctx.getWebSockets()) {
+        if (other !== socket && other.deserializeAttachment()?.id) {
+          try { other.send('{"type":"taste-changed"}'); } catch { /* disconnected */ }
+        }
+      }
+      return;
+    }
     if (message?.type === 'ping') {
       socket.send(JSON.stringify({ type: 'pong' }));
       if (peer.resumeOutput && peer.id === this.session.output && this.devices().size > 1) this.broadcast();

@@ -76,6 +76,9 @@ fn payload(c: &Collection, matches: &BTreeMap<String, String>) -> Result<serde_j
     }
     let title: String = c.title.chars().take(100).collect();
     let mut value = serde_json::json!({"title":title,"tracks":tracks});
+    if let Some(url) = c.image.as_deref().filter(|url| crate::library_covers::valid(url)) {
+        value["cover"] = url.into();
+    }
     if serde_json::to_vec(&value)?.len() > 2 * 1024 * 1024 {
         if let Some(rows) = value["tracks"].as_array_mut() {
             for row in rows {

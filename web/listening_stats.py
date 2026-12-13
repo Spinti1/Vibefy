@@ -92,7 +92,7 @@ async def youtube_account(client, header, expected_channel=None):
     return identity
 
 
-async def stats_store(client, operation, body, sample=False):
+def stats_connection():
     origin = os.getenv("VIBEFY_STATS_SUPABASE_URL", "").rstrip("/")
     secret = os.getenv("VIBEFY_STATS_SUPABASE_KEY", "")
     if not origin.startswith("https://") or not secret:
@@ -100,6 +100,24 @@ async def stats_store(client, operation, body, sample=False):
     headers = {"apikey": secret}
     if not secret.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + secret
+    return origin, headers
+
+
+async def taste_revision(client, owner):
+    # Only the verified Google subject may be used here.
+    origin, headers = stats_connection()
+    try:
+        response = await client.get(origin + "/rest/v1/vibefy_taste", headers=headers,
+                                    params={"owner": "eq." + owner, "select": "rev,month,bytes_sent", "limit": 1})
+        response.raise_for_status()
+        rows = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "Recommendations could not be refreshed.") from None
+    return rows[0] if rows else None
+
+
+async def stats_store(client, operation, body, sample=False):
+    origin, headers = stats_connection()
     if sample:
         headers["Prefer"] = "resolution=ignore-duplicates,return=minimal"
     try:

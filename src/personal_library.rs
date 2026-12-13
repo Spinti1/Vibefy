@@ -126,6 +126,8 @@ pub enum Dialog {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    ReloadSong(String,String),
+    Cover(String, bool),
     ShowStats,
     CloseStats,
     OfflineEstimate(String),
@@ -200,6 +202,10 @@ pub enum Action {
 }
 #[derive(Default)]
 pub struct State {
+    pub reload_lyrics: HashSet<String>,
+    pub cover_due: Option<std::time::Instant>,
+    pub cover_index: Option<crate::library_covers::Index>,
+    pub cover_revision: Option<u64>,
     pub(crate) recommendations: crate::recommendations::State,
     pub(crate) stats_open: bool,
     pub(crate) stats: Option<(String, Result<crate::listening_stats::Stats, String>)>,
@@ -261,6 +267,8 @@ pub struct Report {
     pub message: Option<String>,
 }
 pub enum Output {
+    Reloaded(Box<LocalTrack>, Option<String>),
+    Covers(Option<crate::library_covers::Index>),
     SongRemoved(String),
     SongMoved { from: usize, to: usize, song: String, anchor: String },
     OfflineEstimate(crate::offline_audio::Plan),
@@ -312,6 +320,9 @@ pub enum Output {
 }
 #[derive(Clone)]
 pub enum Task {
+    ReloadSong(Box<LocalTrack>),
+    Covers(String, Option<(String, bool)>),
+    BindCover(String, String, String),
     MoveSong {
         source: String, playlist: String, scope: String, managed: bool,
         from: usize, to: usize, song: String, anchor: String,
@@ -373,8 +384,49 @@ pub struct ContextData {
     pub recording_cache: Option<crate::player::MatchCache>,
 }
 
+// Keep the playlist identity for remote edits, likes and QR sync.
+fn refreshed_song(mut track: LocalTrack, found: LocalTrack) -> Output {
+    let video=found.uri.strip_prefix("vibefy:youtube:").map(str::to_owned);
+    if let Some(url)=found.cover_url.or(found.art_url).or(found.art_small_url)
+        .filter(|url|crate::addons::safe_art_url(url)) {
+        track.cover_url=Some(url.clone());
+        track.art_url=Some(url.clone());
+        track.art_small_url=Some(url);
+    }
+    if !found.artists.is_empty() { track.artists=found.artists; }
+    if !found.album.is_empty() { track.album_name=found.album.clone(); track.album=found.album; }
+    Output::Reloaded(Box::new(track),video)
+}
+
 pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
     match task {
+        Task::ReloadSong(track) => {
+            if track.uri.starts_with("vibefy:") && !track.uri.starts_with("vibefy:youtube:") {
+                return Ok(Output::Reloaded(track,None));
+            }
+            let search = crate::music::Client::new(context.http);
+            let query = format!("{} {}", track.title, track.artist_names());
+            let old = context.recording_cache.as_ref()
+                .and_then(|c| c.get_video_id(track.uri.strip_prefix("spotify:track:").unwrap_or(&track.uri)))
+                .or_else(||track.uri.strip_prefix("vibefy:youtube:").map(str::to_owned));
+            let mut candidates = Vec::new();
+            for filter in [crate::music::Filter::Songs,crate::music::Filter::All] {
+                if let Ok(page) = search.search(&query,filter,None).await {
+                    candidates.extend(page.entries.into_iter().filter_map(|e|e.track));
+                    let alternatives = candidates.iter().filter(|t|t.uri.strip_prefix("vibefy:youtube:")!=old.as_deref())
+                        .cloned().collect::<Vec<_>>();
+                    if let Some(found)=crate::playlist_tools::choose_recording(&track,&alternatives) {
+                        return Ok(refreshed_song(*track,found));
+                    }
+                }
+            }
+            let found=candidates.iter().find(|t|t.uri==track.uri && t.uri.starts_with("vibefy:youtube:")).cloned()
+                .or_else(||crate::playlist_tools::choose_recording(&track,&candidates))
+                .context("No verified recording found. Original song kept.")?;
+            Ok(refreshed_song(*track,found))
+        }
+        Task::Covers(scope, edit) => crate::library_covers::exchange(&context, scope, edit, None).await,
+        Task::BindCover(scope, key, remote) => crate::library_covers::exchange(&context, scope, None, Some((key,remote))).await,
         Task::MoveSong { source, playlist, scope, managed, from, to, song, anchor } => {
             let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
             let session = music_accounts::youtube_session(&context.config,&context.proxy).await?;
@@ -571,7 +623,7 @@ pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
             let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
             let (account, _) = session.identity(&context.proxy).await?;
             let scope = hash(account.as_bytes());
-            let reports = load_reports(context.root.join(&scope)).await?;
+            let reports = load_reports(context.root.join(&scope), context.recording_cache.clone()).await?;
             let path = crate::listening_stats::Stats::path(
                 context.root.parent().unwrap_or(&context.root), &scope,
             );
@@ -636,12 +688,22 @@ async fn write(path: &Path, journal: &Journal) -> Result<()> {
     })
     .await?
 }
-async fn load_reports(root: PathBuf) -> Result<BTreeMap<String, Report>> {
+async fn load_reports(root: PathBuf, cache: Option<crate::player::MatchCache>) -> Result<BTreeMap<String, Report>> {
     tokio::task::spawn_blocking(move || -> Result<_> {
         let mut result = BTreeMap::new();
-        let Ok(entries) = std::fs::read_dir(root) else {
+        let mut originals = std::collections::HashMap::new();
+        let mut restored = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&root) else {
             return Ok(result);
         };
+        // Load saved playlist metadata only on the background worker, never on the UI thread.
+        if cache.is_some() && let Some(base) = root.parent().and_then(Path::parent) {
+            for list in crate::addons::load_collections(&base.join("library-playlists.json")) {
+                for track in list.tracks.into_iter().filter(|t| t.uri.starts_with("spotify:track:")) {
+                    originals.entry(track.uri.clone()).or_insert(track);
+                }
+            }
+        }
         for entry in entries.take(MAX_LISTS).flatten() {
             if entry.file_type()?.is_symlink() || entry.metadata()?.len() > 20_000_000 {
                 continue;
@@ -649,8 +711,18 @@ async fn load_reports(root: PathBuf) -> Result<BTreeMap<String, Report>> {
             if let Ok(bytes) = std::fs::read(entry.path())
                 && let Ok(saved) = serde_json::from_slice::<Journal>(&bytes)
             {
+                if cache.is_some() {
+                    for (uri, candidate) in saved.matches {
+                        if let Some(track) = originals.remove(&uri) {
+                            restored.push((track, candidate));
+                        }
+                    }
+                }
                 result.insert(saved.source, saved.report);
             }
+        }
+        if let Some(cache) = cache {
+            cache.import_matches(restored.iter().map(|(a,b)| (a,b)));
         }
         Ok(result)
     })
@@ -892,6 +964,7 @@ async fn sync(
     let mut desired = Vec::new();
     let mut missing = 0;
     let mut checked = HashSet::new();
+    let mut imported = Vec::new();
     for (batch, tracks) in collection.tracks.chunks(3).enumerate() {
         (context.progress)(format!(
             "Matching {} · {}/{} songs checked",
@@ -966,10 +1039,22 @@ async fn sync(
         for track in tracks {
             let matched = journal.matches.get(&track.uri).unwrap_or(track);
             if let Some(id) = matched.uri.strip_prefix("vibefy:youtube:") {
+                if context.recording_cache.is_some() && track.uri.starts_with("spotify:track:") {
+                    imported.push((track.clone(), matched.clone()));
+                }
                 desired.push(id.to_owned());
             } else {
                 missing += 1;
             }
+        }
+        if (imported.len() >= 48 || (batch + 1) * 3 >= collection.tracks.len())
+            && !imported.is_empty()
+            && let Some(cache) = context.recording_cache.clone()
+        {
+            let batch = std::mem::take(&mut imported);
+            let _ = tokio::task::spawn_blocking(move || {
+                cache.import_matches(batch.iter().map(|(a,b)| (a,b)));
+            }).await;
         }
     }
     let mut unique = HashSet::new();
@@ -1001,6 +1086,50 @@ pub fn decode_backup(bytes: &[u8]) -> Result<Vec<Collection>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn import_match_restores_an_existing_backup_without_network() {
+        let base = std::env::temp_dir().join(format!("vibefy-journal-{}", rand::random::<u64>()));
+        let root = base.join("personal-backups").join("scope");
+        std::fs::create_dir_all(&root).unwrap();
+        let original = LocalTrack {
+            uri: "spotify:track:abcdefghijklmnopqrstuv".into(), title: "Inside the Fire".into(),
+            duration_ms: 232000,
+            artists: vec![crate::api::models::ArtistRef { name: "Disturbed".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let list = Collection { title: "Import".into(), image: None, owner: None,
+            source: new_source(), tracks: vec![original.clone()] };
+        let mut journal = Journal { source: list.source.clone(), ..Default::default() };
+        journal.matches.insert(original.uri.clone(), LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(), ..original.clone()
+        });
+        std::fs::write(base.join("library-playlists.json"), serde_json::to_vec(&[list]).unwrap()).unwrap();
+        std::fs::write(root.join("previous.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+        let cache = crate::player::MatchCache::new(&base);
+        let reports = load_reports(root, Some(cache.clone())).await.unwrap();
+        assert_eq!(reports.len(), 1);
+        let saved = cache.get_match("abcdefghijklmnopqrstuv").unwrap();
+        assert!(saved.matches_track(&original));
+        assert_eq!(saved.youtube_id, "abcdefghijk");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn reload_song_keeps_playlist_identity_and_valid_art() {
+        let old=LocalTrack {uri:"spotify:track:abcdefghijklmnopqrstuv".into(),
+            cover_url:Some("https://i.scdn.co/old".into()),..Default::default()};
+        let found=LocalTrack {uri:"vibefy:youtube:abcdefghijk".into(),
+            cover_url:Some("https://i.ytimg.com/new".into()),album:"Studio".into(),..Default::default()};
+        let Output::Reloaded(song,id)=refreshed_song(old.clone(),found.clone()) else {panic!()};
+        assert_eq!(song.uri,old.uri);
+        assert_eq!(song.cover_url,found.cover_url);
+        assert_eq!(song.album_name,"Studio");
+        assert_eq!(id.as_deref(),Some("abcdefghijk"));
+        let Output::Reloaded(song,_)=refreshed_song(old.clone(),LocalTrack{
+            cover_url:Some("file:///bad".into()),..found}) else {panic!()};
+        assert_eq!(song.cover_url,old.cover_url);
+    }
+
     #[test]
     fn deleted_copy_reset_is_manual_and_retains_cached_recording_matches() {
         let mut journal = Journal {

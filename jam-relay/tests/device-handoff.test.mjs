@@ -209,3 +209,22 @@ test('leaving Android moves to the sole remaining device after the old output st
     assert.equal(released.queue, queue);
   }
 });
+
+test('taste signal reaches only authenticated peers and never edits playback',async()=>{
+ const source=readFileSync(new URL('../src/device-relay.mjs',import.meta.url),'utf8')
+  .replace(/^import .*$/gm,'').replaceAll('export ','');
+ const Room=vm.runInNewContext(source+';DeviceSession',{...protocol,DurableObject:class{},TextEncoder});
+ const sockets=[];let ready;
+ const room=new Room({storage:{get:async()=>null,put:async()=>assert.fail('unexpected write')},
+  getWebSockets:()=>sockets,blockConcurrencyWhile(fn){ready=fn()}});
+ await ready;
+ for(const id of ['desktop','phone',null]){
+  let peer={id,window:Date.now(),messages:0};
+  sockets.push({inbox:[],serializeAttachment:p=>peer=p,deserializeAttachment:()=>peer,send(data){this.inbox.push(JSON.parse(data))}});
+ }
+ const original=JSON.stringify(room.session);
+ for(let i=0;i<3;i++)await room.webSocketMessage(sockets[0],JSON.stringify({type:'taste-changed',title:'private'}));
+ assert.deepEqual(sockets[1].inbox,[{type:'taste-changed'}]);
+ assert.equal(sockets[0].inbox.length+sockets[2].inbox.length,0);
+ assert.equal(JSON.stringify(room.session),original);
+});

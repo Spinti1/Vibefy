@@ -13,6 +13,17 @@ class SecurityTests(unittest.TestCase):
         module.LIMITS.clear()
         self.client = TestClient(module.app)
 
+    def test_reload_skips_old_recording_and_preserves_it_when_no_alternative(self):
+        song = module.RecordingMatch(title="Inside the Fire", artist="Disturbed", duration=232,
+                                     refresh=True, previous="abcdefghijk")
+        old = dict(id=song.previous, title=song.title, artist=song.artist, duration=232)
+        new = dict(old, id="lmnopqrstuv")
+        with patch.object(module, "YTMusic") as yt, patch.object(module, "track", side_effect=lambda r:r):
+            yt.return_value.search.return_value = [old, new]
+            self.assertEqual(module.find_recording(song)["id"], new["id"])
+            yt.return_value.search.return_value = [old, dict(new, artist="Unrelated Artist")]
+            self.assertEqual(module.find_recording(song)["id"], old["id"])
+
     def test_arbitrary_audio_urls_never_reach_extractor(self):
         with patch.object(module, "audio_url") as extract:
             for path in ["https:evil", "127.0.0.1", "abcdefghij", "abcdefghijkl"]:
@@ -42,6 +53,15 @@ class SecurityTests(unittest.TestCase):
         self.assertGreater(module.recording_score(source, good), .9)
         for change in [{"title": "Original Song Clean"}, {"title": "Original Song Live"}, {"artist": "Someone else"}, {"duration": 280}]:
             self.assertEqual(module.recording_score(source, {**good, **change}), 0)
+
+    def test_import_match_allows_a_typo_only_with_artist_and_duration(self):
+        song = {"title": "Painkiller", "artist": "Artist", "duration": 200}
+        candidate = {**song, "title": "Painkiler"}
+        self.assertGreater(module.recording_score(song, candidate), .7)
+        self.assertLess(module.recording_score(song, candidate), module.recording_score(song, song))
+        for change in ({"duration": 209}, {"artist": "Someone"}, {"title": "Painkiler Remix"},
+                       {"title": "Painkiler 2"}, {"duration": 0}):
+            self.assertEqual(module.recording_score(song, {**candidate, **change}), 0)
 
     def test_explicit_player_routes_are_served(self):
         for route in ["/web", "/phone", "/app"]:

@@ -103,6 +103,7 @@ pub struct Results {
 
 #[derive(Default)]
 pub struct State {
+    pub lookup_pending: bool,
     pub filter: Filter,
     pub results: Results,
     pub loading: bool,
@@ -1218,13 +1219,13 @@ fn row(value: &Value, _filter: Filter, library: bool) -> Option<Entry> {
     })
 }
 pub fn parse(value: &Value, filter: Filter) -> Result<Results> {
-    parse_rows(value, filter, true, false)
+    parse_rows(value, filter, true, false, 100)
 }
 pub fn parse_browse(value: &Value) -> Result<Results> {
-    parse_rows(value, Filter::All, false, false)
+    parse_rows(value, Filter::All, false, false, 100)
 }
 fn parse_album_browse(value: &Value) -> Result<Results> {
-    let mut result = parse_browse(value)?;
+    let mut result = parse_rows(value, Filter::All, false, false, 20_000)?;
     let header = [
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",
@@ -1370,7 +1371,7 @@ pub fn parse_artist(value: &Value) -> Result<Results> {
     }
     let mut page = value.clone();
     prune(&mut page);
-    let mut result = parse_rows(&page, Filter::All, true, false)?;
+    let mut result = parse_rows(&page, Filter::All, true, false, 100)?;
     result
         .entries
         .retain(|entry| matches!(entry.kind, Kind::Song | Kind::Album));
@@ -1393,9 +1394,9 @@ pub fn parse_artist(value: &Value) -> Result<Results> {
 /// Explicit account imports preserve user-added recordings and duplicate rows.
 /// Public search and browse retain the catalogue-only policy.
 pub fn parse_library_browse(value: &Value) -> Result<Results> {
-    parse_rows(value, Filter::All, false, true)
+    parse_rows(value, Filter::All, false, true, 20_000)
 }
-fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -> Result<Results> {
+fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool, limit: usize) -> Result<Results> {
     ensure!(
         value.get("contents").is_some()
             || value.get("continuationContents").is_some()
@@ -1413,6 +1414,7 @@ fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -
         deduplicate: bool,
         artist: Option<&str>,
         library: bool,
+        limit: usize,
     ) {
         if depth > 60 {
             return;
@@ -1440,7 +1442,7 @@ fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -
                         });
                     }
                     if (!deduplicate || seen.insert(entry.id.clone()))
-                        && result.entries.len() < if library { 20_000 } else { 100 }
+                        && result.entries.len() < limit
                     {
                         result.entries.push(entry);
                     }
@@ -1466,6 +1468,7 @@ fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -
                     deduplicate,
                     card_artist.as_deref().or(artist),
                     library,
+                    limit,
                 );
             }
         } else if let Some(list) = value.as_array() {
@@ -1479,6 +1482,7 @@ fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -
                     deduplicate,
                     artist,
                     library,
+                    limit,
                 );
             }
         }
@@ -1492,6 +1496,7 @@ fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool) -
         deduplicate,
         None,
         library,
+        limit,
     );
     // Bring catalogue songs ahead of release and artist shelves.
     // Preserve the service's top result and every browse page's exact order.
@@ -1613,6 +1618,19 @@ pub fn parse_music_lyrics(value: &Value) -> Option<crate::lyrics::Lyrics> {
 #[cfg(test)]
 mod album_metadata_tests {
     use super::*;
+
+    #[test]
+    fn album_import_preserves_tracks_beyond_search_limit() {
+        let songs: Vec<_> = (0..125).map(|i| json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":format!("{i:011}")},
+            "title":{"simpleText":"Song"},
+            "subtitle":{"simpleText":"4:09"}
+        }})).collect();
+        let page = json!({"contents":songs});
+        let album = parse_album_browse(&page).unwrap();
+        assert_eq!(album.entries.len(), 125);
+        assert_eq!(album.entries[124].track.as_ref().unwrap().uri, "vibefy:youtube:00000000124");
+    }
 
     #[test]
     fn album_header_supplies_missing_track_metadata_without_replacing_credits() {

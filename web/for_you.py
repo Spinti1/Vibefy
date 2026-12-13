@@ -7,7 +7,7 @@ import httpx
 from fastapi import Request
 from pydantic import BaseModel, Field
 from ytmusicapi import YTMusic
-from listening_stats import bearer, verified_account, stats_store
+from listening_stats import bearer, verified_account, stats_store, taste_revision
 from search_quality import rank_tracks
 from math import log10
 from taste import Profile, build, key
@@ -46,6 +46,7 @@ class Query(BaseModel):
     prefs: Preferences | None = None
     events: list[Play] = Field(default_factory=list, max_length=24)
     id: UUID | None = None
+    known: int | None = Field(None, ge=0)
 
 
 def catalog(profile, prior, cached, track, step):
@@ -136,11 +137,26 @@ def catalog(profile, prior, cached, track, step):
     return list(existing.values())[-240:]
 
 
+def sync_delay(row, now):
+    # Reserve half of the 60 MB allowance for normal refreshes and explicit edits.
+    if not row or row.get("month") != now.date().replace(day=1).isoformat():
+        return 0
+    used = row.get("bytes_sent", 0)
+    return 21600 if used >= 30_000_000 else 900 if used >= 15_000_000 else 0
+
+
 def register(app, worker, cached, track):
     @app.post("/api/for-you")
     async def for_you(request: Request, query: Query):
         async with httpx.AsyncClient(timeout=8) as client:
             owner = await verified_account(bearer(request), client)
+
+            delay = 0
+            if query.cmd == "read" and query.known is not None:
+                marker = await taste_revision(client, owner)
+                delay = sync_delay(marker, datetime.now(timezone.utc))
+                if delay >= 21600 or (marker and marker["rev"] == query.known):
+                    return {"unchanged": True, "retryAfter": delay}
 
             async def store(cmd, payload):
                 return await stats_store(client, "rpc/vibefy_taste_sync",
@@ -163,8 +179,8 @@ def register(app, worker, cached, track):
             now = datetime.now(timezone.utc)
             cache = data.get("cache") or {}
             if data.get('ready'):
-                return response(data, cache['pool'], cache['mixes'])
-            profile = Profile(data)
+                return response(data, cache["pool"], cache["mixes"], delay)
+            profile = Profile({**data, "prefs": {}})
             step = cache.get("step", 0)
             pool = cache.get("pool", [])
             if now.timestamp() - cache.get("at", 0) >= 21600 or not pool:
@@ -178,10 +194,10 @@ def register(app, worker, cached, track):
             if cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]:
                 cache.update(mixes=mixes, rev=data["rev"])
                 await store("cache", cache)
-            return response(data, pool, mixes)
+            return response(data, pool, mixes, delay)
 
 
-def response(data, pool, mixes):
+def response(data, pool, mixes, delay=0):
     songs = {t["id"]: t for t in pool}
-    return dict(prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
+    return dict(revision=data["rev"], retryAfter=delay, prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
                 mixes=[dict(**m, tracks=[songs[i] for i in m["ids"]]) for m in mixes])

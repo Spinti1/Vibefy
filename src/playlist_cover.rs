@@ -106,7 +106,7 @@ fn bounded_decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
         return Err("Choose an image smaller than 20 MB.".into());
     }
     let format = image::guess_format(bytes).map_err(|_| "Choose a JPEG or PNG image.")?;
-    if !matches!(format, ImageFormat::Jpeg | ImageFormat::Png) {
+    if !matches!(format, ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP) {
         return Err("Choose a JPEG or PNG image.".into());
     }
     let mut limits = image::Limits::default();

@@ -2910,6 +2910,18 @@ impl App {
                     more,
                     result,
                 } => self.receive_music_search(serial, query, filter, more, result),
+                Event::MusicFound(result) => {
+                    use crate::music_lookup::Found;
+                    use crate::personal_library::Action as Edit;
+                    self.search.music.lookup_pending = false;
+                    match result {
+                        Ok(Found::Artist(id)) => self.open_music_page(id),
+                        Ok(Found::Search(name)) => self.actions.push(Action::Search(name)),
+                        Ok(Found::Songs(Some(source), tracks)) => self.apply_personal(Edit::Add {source, tracks}),
+                        Ok(Found::Songs(None, tracks)) => self.apply_personal(Edit::CreateFrom(tracks)),
+                        Err(message) => self.toast(message),
+                    }
+                }
                 Event::MusicBrowsed {
                     serial,
                     id,
@@ -4505,6 +4517,7 @@ impl App {
         let Some(now) = self.now_playing() else {
             return;
         };
+        let refresh=self.personal.reload_lyrics.remove(&now.uri) || refresh;
         if !refresh
             && self.spicy.uri.as_deref() == Some(now.uri.as_str())
             && !matches!(self.spicy.result, Loadable::NotLoaded)
@@ -12747,6 +12760,15 @@ impl App {
                     self.run_music_search(self.search.committed.clone(), true);
                 }
             }
+            Action::MusicLookup(request) => {
+                if self.search.music.lookup_pending {
+                    self.toast("Still loading. Try again in a moment.");
+                } else {
+                    self.search.music.lookup_pending = true;
+                    if matches!(request, crate::music_lookup::Lookup::Album { .. }) { self.toast("Loading album…"); }
+                    self.backend.send(Command::MusicLookup(request));
+                }
+            }
             Action::MusicMore => self.more_music(),
             Action::MusicBrowse(id) => self.open_music_page(id),
             Action::SaveMusicResults => self.save_music_results(),
@@ -13916,7 +13938,8 @@ impl App {
         self.tick_device_sync(ctx);
         self.note_listening();
         self.tick_listening_sync();
-        crate::recommendations::tick(self);
+        let recommendations_focused = self.window_focused;
+        crate::recommendations::tick(self, recommendations_focused);
         self.apply_actions(ctx);
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);

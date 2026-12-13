@@ -379,6 +379,7 @@ pub fn valid_video_id(id: &str) -> bool {
 }
 
 pub fn safe_art_url(text: &str) -> bool {
+    if crate::library_covers::valid(text) { return true; }
     reqwest::Url::parse(text).is_ok_and(|url| {
         url.scheme() == "https"
             && url.username().is_empty()

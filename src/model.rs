@@ -1400,6 +1400,7 @@ pub enum Action {
     PreviewSearch(String),
     MusicFilter(crate::music::Filter),
     MusicMore,
+    MusicLookup(crate::music_lookup::Lookup),
     MusicBrowse(String),
     SaveMusicResults,
     SourceArtwork(String),
