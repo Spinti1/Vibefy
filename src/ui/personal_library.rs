@@ -310,7 +310,7 @@ pub fn song_menu(
             let len=list.tracks.len();
             for (down, label) in [(false,"Move up in playlist"),(true,"Move down in playlist")] {
                 if ((down && index+1<len)||(!down && index>0)) && super::widgets::menu_item(ui,&palette,None,label) {
-                    send(app,Edit::MoveSong{source:source.clone(),uri:song.clone(),down});
+                    send(app,Edit::MoveSong{source:source.clone(),uri:song.clone(),from:index,to:if down {index+1} else {index-1}});
                     ui.close();
                 }
             }

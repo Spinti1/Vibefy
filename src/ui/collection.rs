@@ -818,8 +818,10 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let context = view_context(&table.context, entry.view_uris.as_ref());
     let sorted = sort.is_some();
     // Positional playlist edits require the displayed rows to match server order.
+    let local_playlist = matches!(&table.page, Page::LocalCollection(_));
     let move_playlist = (sort.is_none() && needle.is_empty())
         .then(|| match &table.context {
+            RowContext::Context { uri, .. } if local_playlist => Some(uri.clone()),
             RowContext::Context {
                 editable_playlist: Some((id, _)),
                 ..
@@ -835,6 +837,9 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let list_top = ui.cursor().top();
     let move_slot = move_playlist.as_ref().and_then(|playlist_id| {
         let held = egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
+        if local_playlist && held.from.as_ref().is_none_or(|(id,_)|id!=playlist_id) {
+            return None;
+        }
         // Several rows from this playlist have no single source index to
         // move, and inserting them would add copies, so refuse the drop.
         if held.from.is_none() && held.source_playlist.as_ref() == Some(playlist_id) {
@@ -1042,11 +1047,16 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
                 && *origin == playlist_id
             {
                 if to != *from && to != from.saturating_add(1) {
-                    app.actions.push(Action::MoveInPlaylist {
-                        playlist_id,
-                        from: *from,
-                        to,
-                    });
+                    if let Page::LocalCollection(source) = &table.page {
+                        if let Some(item) = track.items.first() {
+                            app.actions.push(Action::Personal(crate::personal_library::Action::MoveSong {
+                                source:source.clone(), uri:item.uri().to_owned(), from:*from as usize,
+                                to: (if to>*from {to-1} else {to}) as usize,
+                            }));
+                        }
+                    } else {
+                        app.actions.push(Action::MoveInPlaylist { playlist_id, from:*from, to });
+                    }
                 }
             } else {
                 app.actions.push(Action::InsertInPlaylist {

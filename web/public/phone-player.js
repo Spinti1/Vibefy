@@ -1,5 +1,13 @@
 'use strict';
 (() => {
+  if (window.vibefyNativeInfo?.platform === 'android' || window.VibefyMobile) {
+    document.title = 'Vibefy';
+    const edition = document.getElementById('player-edition');
+    const version = window.vibefyNativeInfo?.version;
+    if (edition) edition.textContent = 'Vibefy for Android' + (version ? ' · ' + version : '');
+    const clear = document.querySelector('#clear-data-dialog h2');
+    if (clear) clear.textContent = 'Clear app data?';
+  }
   // Colour roles follow src/theme.rs and the bundled fastframe-theme palettes.
   const palettes = {
     "Dark": ["dark", "#0f1114", "#15181c", "#1d2127", "#2a3038", "#f2f4f6", "#a9b1bc", "#13f3cf", "#061716"],

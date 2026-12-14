@@ -15104,6 +15104,25 @@ mod tests {
         assert!(app.library_access(), "Spotify alone opens the library");
     }
     #[test]
+    fn personal_library_playlist_order_moves_without_swapping_or_losing_tracks() {
+        use crate::personal_library::Action as Edit;
+        let mut app=test_app("playlist-order");
+        app.backend.set_offline(true);
+        app.offline=true;
+        let tracks:Vec<_>=["abcdefghijk","lmnopqrstuv","01234567890","ABCDEFGHIJK"].into_iter()
+            .map(|id|crate::player::LocalTrack{uri:format!("vibefy:youtube:{id}"),title:id.into(),name:id.into(),..Default::default()}).collect();
+        app.apply_personal(Edit::CreateFrom(tracks.clone()));
+        app.apply_personal(Edit::Create{name:"Order".into(),backup:false});
+        let source=app.addons.collections.last().unwrap().source.clone();
+        let change=|from,to|Edit::MoveSong{source:source.clone(),uri:tracks[0].uri.clone(),from,to};
+        app.apply_personal(change(0,3));
+        assert_eq!(app.source_collection(&source).unwrap().tracks,[tracks[1].clone(),tracks[2].clone(),tracks[3].clone(),tracks[0].clone()]);
+        app.apply_personal(change(0,1)); // stale row
+        app.apply_personal(change(3,0));
+        assert_eq!(app.source_collection(&source).unwrap().tracks,tracks);
+    }
+
+    #[test]
     fn personal_library_create_edit_and_metadata_restore_keep_source_identity() {
         use crate::personal_library::Action as Edit;
         let mut app = test_app("personal-edit");

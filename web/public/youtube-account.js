@@ -303,6 +303,7 @@
    const position=down?adjacent+Number(from>adjacent):adjacent-Number(from<adjacent);
    if(position===from)return;
    const result=await api('playlistItems',{part:'snippet'},'PUT',{id:row.id,snippet:{playlistId,position,resourceId:{kind:'youtube#video',videoId:song}}});
+   if(ticket!==generation)throw Error('YouTube account changed. Refresh the playlist.');
    if(result.id!==row.id||result.snippet?.position!==position)throw Error('YouTube did not confirm the new song position.');
   },
   async removePlaylist(id){

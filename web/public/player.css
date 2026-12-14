@@ -9,6 +9,13 @@ button{color:inherit;cursor:pointer}button:disabled{opacity:.4;cursor:default}bu
 @media(max-width:760px){.app-shell{margin-left:0}.desktop-rail{display:none}.app-header{height:74px;padding:14px 6%;gap:8px}.header-search{display:none}.app-header>.brand{font-size:23px;gap:7px;letter-spacing:-1px}.app-header>.brand img{width:27px;height:27px}.header-actions{gap:2px}.github-link{display:none}.download-link{font-size:9px;padding:5px 8px}.header-actions .icon-button{min-width:32px;font-size:22px}#view{padding:26px 6% 35px}#view h1{font-size:27px;margin:0 0 10px}.intro{font-size:11px;max-width:none;margin-bottom:22px}.home-search{display:flex;border-radius:22px;margin-bottom:27px}.home-search input{font-size:12px}.section-label h2{font-size:20px}.collection-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.collection-tile{padding:10px}.collection-tile strong{font-size:12px}.collection-tile small{font-size:10px}.mini-player{left:9px;right:9px;padding:9px;background:#1d2b37}.track-row{padding:9px 0}.track-copy strong{font-size:12px}.track-play img{width:43px;height:43px}.track-copy small{font-size:11px}.now-dialog{background:linear-gradient(#22424f,#111820 75%)}.search-form{padding-top:4px;padding-bottom:4px}}
 
 #queue-tracks{max-height:min(58dvh,34rem);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#collection-tracks .track-row{position:relative}
+#collection-tracks .queue-handle{touch-action:none;user-select:none;cursor:grab;color:var(--muted);flex:none;width:32px;min-height:44px}
+#collection-tracks .queue-handle:active{cursor:grabbing}
+#collection-tracks .queue-dragging{opacity:.55}
+#collection-tracks .queue-insert-above{box-shadow:inset 0 2px var(--mint)}
+#collection-tracks .queue-insert-below{box-shadow:inset 0 -2px var(--mint)}
+@media(max-width:900px){#collection-tracks .track-row:has(.queue-handle){grid-template-columns:38px minmax(0,1fr) 44px}}
 #queue-tracks .track-row{position:relative}
 #queue-tracks .queue-handle{touch-action:none;user-select:none;cursor:grab;color:var(--muted);min-width:40px;min-height:44px}
 #queue-tracks .queue-handle:active{cursor:grabbing}

@@ -123,8 +123,10 @@
   }catch(error){bridge.toast(error.message+' The Vibefy copy was kept.');}
   finally{removing.delete(source);}
  }
+ bridge.moveSong=moveSong;
  async function moveSong(source,track,step){
-  if(removing.has(source))return;
+  if(removing.has(source)){bridge.toast('Wait for the playlist update to finish.');return;}
+  if(!Number.isInteger(step)||step===0)return;
   const c=bridge.collections().find(item=>item.id===source),from=c?.tracks.indexOf(track)??-1,to=from+step;
   if(!c||c.shared?.follow||from<0||to<0||to>=c.tracks.length)return;
   const anchor=c.tracks[to], youtubeId=c.youtubeId||(source.startsWith('youtube:')?source.slice(8):'');
@@ -134,14 +136,18 @@
     const video=t=>/^[A-Za-z0-9_-]{11}$/.test(t.id)?t.id:c.youtubeRecordings?.[t.id];
     const song=video(track),neighbor=video(anchor);
     if(!song||!neighbor)throw Error('Both songs must be available in the YouTube copy.');
+    bridge.toast('Updating playlist order on YouTube…');
     await window.vibefyYouTube.moveVideo(youtubeId,song,neighbor,step>0);
    }
    const latest=bridge.collections().find(item=>item.id===source);
    if(latest?.tracks[from]!==track||latest?.tracks[to]!==anchor)throw Error('The playlist changed. Reopen it to check the order.');
    const tracks=[...latest.tracks];
-   [tracks[from],tracks[to]]=[tracks[to],tracks[from]];
+   tracks.splice(to,0,tracks.splice(from,1)[0]);
+   const list=$('collection-tracks');
+   if(list&&bridge.selected?.()?.id===source)list.keepRows=list.children.length;
    bridge.save({...latest,tracks});
    bridge.toast(youtubeId?'Playlist order updated on YouTube.':'Playlist order updated.');
+   return true;
   }catch(error){bridge.toast(error.message);}
   finally{removing.delete(source);}
  }

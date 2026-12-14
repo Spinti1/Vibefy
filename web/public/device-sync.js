@@ -5,7 +5,7 @@
   const id = (() => {
     const fresh = crypto.randomUUID();
     try {
-      const storage = window.vibefyNativeInfo?.platform ? localStorage : sessionStorage;
+      const storage = (window.vibefyNativeInfo?.platform || window.VibefyMobile) ? localStorage : sessionStorage;
       const key = 'vibefy-connect-id';
       const saved = storage.getItem(key);
       if (/^[a-f0-9-]{36}$/.test(saved || '')) return saved;
@@ -129,7 +129,31 @@
     };
   }
 
+  const mobile = () => Boolean(window.vibefyPhone || window.vibefyNativeInfo?.platform || window.VibefyMobile);
+  let recoveryTimer, recoveryKey;
+  function cancelRecovery() {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = recoveryKey = undefined;
+  }
+  function watchOfflineOutput(ws, offline) {
+    // Let brief Wi-Fi drops heal. The relay checks membership and revision again
+    // and only releases a paused output. Never issue play or transfer here.
+    if (!mobile() || !offline || state.output === id || state.playing ||
+        state.handoff?.device !== null || !peers.some(p => p.id === id)) return cancelRecovery();
+    const key = state.output + ':' + state.revision;
+    if (recoveryKey === key) return;
+    cancelRecovery();
+    recoveryKey = key;
+    recoveryTimer = setTimeout(() => {
+      if (ws !== socket || ws.readyState !== WebSocket.OPEN || recoveryKey !== key ||
+          !state || state.playing || state.handoff?.device !== null || outputOnline() ||
+          state.output + ':' + state.revision !== key || jamPending || detach) return;
+      command('recover-output', { confirmedStopped: true });
+    }, 15000);
+  }
+
   function disconnect() {
+    cancelRecovery();
     wanted = false;
     generation++;
     clearTimeout(retry);
@@ -165,7 +189,7 @@
       ws.onopen = () => {
         if (ws !== socket) return;
         heartbeat = setInterval(() => probeConnection(ws), 10000);
-        ws.send(JSON.stringify({ type: 'hello', id, compact: true, resumeOutput: mayResume(), name: window.vibefyNativeInfo?.platform === 'android' ? 'Android' :
+        ws.send(JSON.stringify({ type: 'hello', id, compact: true, resumeOutput: mayResume(), name: (window.vibefyNativeInfo?.platform === 'android' || window.VibefyMobile) ? 'Vibefy Android' :
           window.vibefyPhone ? 'Phone browser' : 'Desktop browser' }));
       };
       ws.onmessage = event => {
@@ -212,6 +236,7 @@
         keepAndroidController(state.output === id && state.playing && !state.handoff);
         const activeDevice = peers.find(device => device.id === state.output);
         const offlineOutput = Boolean(state.output && !activeDevice);
+        watchOfflineOutput(ws, offlineOutput);
         const destination = peers.find(device => device.id === state.handoff?.device);
         const activeName = activeDevice?.id === id ? 'this device' : activeDevice?.name || 'another device';
         status.textContent = offlineOutput ? 'The last playback device went offline.' :
@@ -231,7 +256,7 @@
             button.onclick = () => command('transfer', { device: device.id });
             return button;
           });
-          if (offlineOutput && state.handoff?.device === null) {
+          if (!mobile() && offlineOutput && state.handoff?.device === null) {
             const recover = document.createElement('button');
             recover.type = 'button';
             recover.className = 'button small';

@@ -1647,6 +1647,9 @@ fn track_row_contents(
                     editable_playlist: Some((id, _)),
                     ..
                 } => Some((id.clone(), row.index as u32)),
+                RowContext::Context {uri, ..} | RowContext::View {context_uri:uri, ..}
+                    if uri.starts_with("local-collection:") =>
+                    row.number.map(|n| (uri.clone(), n.saturating_sub(1) as u32)),
                 RowContext::Queue
                     if row.index < app.queued_rows_len() && app.queue_locally_reorderable() =>
                 {

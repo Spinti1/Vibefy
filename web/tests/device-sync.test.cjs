@@ -10,7 +10,7 @@ const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const queue = [{ id: 'abcdefghijk', duration: 180 }];
 const settle = () => new Promise(setImmediate);
 
-function player({ connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
+function player({ desktop = false, connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
   const sockets = [], events = {}, calls = [], timers = new Map();
   let clock = 10000, nextTimer = 0;
   const nodes = {
@@ -37,7 +37,7 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
   const account = { connected, sessionRevision: 0,
     async deviceTicket() { calls.push('ticket'); return 'fixture-ticket'; } };
   const window = {
-    confirm, vibefyYouTube: account, vibefyNativeInfo: { platform: 'android', backgroundAudio: Boolean(checkpoint) },
+    confirm, vibefyYouTube: account, vibefyNativeInfo: desktop ? undefined : { platform: 'android', backgroundAudio: Boolean(checkpoint) },
     vibefyPlayerBridge: {
       deviceOutputCheckpoint: () => checkpoint,
       deviceQueue: () => ({ queue, index: 0, position: 37, paused: !playingLocally }),
@@ -52,7 +52,7 @@ function player({ connected = true, id = phone, playingLocally = false, confirm 
     window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => clock },
     setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}
   });
-  return { nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
+  return { timers, nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
 }
 
 test('player switch confirms the output, blocks double taps and returns to the previous device',async()=>{
@@ -161,7 +161,7 @@ test('both controllers preview a seek while compact volume updates arrive', asyn
 
 test('recovering an offline output never starts or releases it without confirmation', async () => {
   let confirmed = false;
-  const client = player({ confirm: () => confirmed });
+  const client = player({ desktop: true, confirm: () => confirmed });
   await settle();
   const [ws] = client.sockets;
   ws.onopen();
@@ -245,4 +245,32 @@ test('a missing output heartbeat stops the controller timer instead of playing i
   assert.equal(stale.position, 62);
   client.setClock(42000);
   assert.equal(client.window.vibefyDeviceSync.remoteTransport().position, stale.position);
+});
+
+test('phone releases a paused offline output once, preserving queue without autoplay', async () => {
+  const {sockets, timers, outputs} = player();
+  await settle();
+  const ws = sockets[0];
+  ws.onopen();
+  assert.equal(ws.sent[0].name, 'Vibefy Android');
+  const gone = () => ws.snapshot(pc, 2, 0, {playing:false, handoff:{device:null, interrupted:true}}, [{id:phone}]);
+  gone();
+  gone();
+  assert.equal(timers.size, 1);
+  assert.ok(!outputs.buttons.some(b => b.textContent === 'Release offline device'));
+  assert.equal(ws.sent.length, 1);
+  [...timers.values()][0]();
+  assert.deepEqual(ws.sent.slice(1), [{action:'recover-output', confirmedStopped:true, revision:2}]);
+});
+test('a returning output cancels phone recovery even when the revision stays the same', async () => {
+  const {sockets, timers} = player();
+  await settle();
+  const ws = sockets[0], patch = {playing:false, handoff:{device:null}};
+  ws.onopen();
+  ws.snapshot(pc, 2, 0, patch, [{id:phone}]);
+  const stale = [...timers.values()][0];
+  ws.snapshot(pc, 2, 0, patch);
+  stale();
+  assert.equal(ws.sent.length, 1);
+  assert.equal(timers.size, 0);
 });

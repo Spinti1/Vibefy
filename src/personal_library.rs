@@ -183,7 +183,7 @@ pub enum Action {
         source: String,
         tracks: Vec<LocalTrack>,
     },
-    MoveSong { source: String, uri: String, down: bool },
+    MoveSong { source: String, uri: String, from: usize, to: usize },
     Remove {
         source: String,
         uri: String,

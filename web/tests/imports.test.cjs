@@ -19,6 +19,31 @@ test('reload keeps source ID and does not restart a different song',async()=>{
  await env.reloadSong(list,track);
  assert.equal(saved.length,1);
 });
+test('playlist drag waits for YouTube and moves only the chosen song in the saved copy', async()=>{
+ const code=read('web-library.js');
+ const tracks=['aaaaaaaaaaa','bbbbbbbbbbb','ccccccccccc','spotify:1234567890123456789012'].map(id=>({id}));
+ let list={id:'local:test',youtubeId:'PLtest',tracks,youtubeRecordings:{[tracks[3].id]:'ddddddddddd'}};
+ const calls=[],messages=[];
+ const bridge={collections:()=>[list],save:c=>{list=c;},toast:t=>messages.push(t)};
+ let confirm;
+ const youtube={moveVideo(...args){calls.push(args);return new Promise(resolve=>{confirm=resolve;});}};
+ const ctx={bridge,window:{vibefyYouTube:youtube},removing:new Set(),$:()=>null};
+ vm.runInNewContext(code.slice(code.indexOf(' bridge.moveSong='),code.indexOf(" document.addEventListener('vibefy-track-menu'")),ctx);
+ const pending=bridge.moveSong(list.id,tracks[3],-3);
+ await bridge.moveSong(list.id,tracks[1],1);
+ assert.equal(list.tracks,tracks);
+ assert.deepEqual(calls,[['PLtest','ddddddddddd','aaaaaaaaaaa',false]]);
+ confirm();await pending;
+ assert.deepEqual([...list.tracks],[tracks[3],tracks[0],tracks[1],tracks[2]]);
+ const saved=list;
+ youtube.moveVideo=async()=>{throw Error('Not confirmed');};
+ await bridge.moveSong(list.id,tracks[3],3);
+ assert.equal(list,saved);
+ assert.equal(messages.at(-1),'Not confirmed');
+ list={...list,youtubeId:undefined};
+ await bridge.moveSong(list.id,tracks[3],3);
+ assert.deepEqual([...list.tracks],tracks);
+});
 function importer(){
  const nodes=new Map(),calls=[],saved=[];
  const node=id=>{if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',disabled:false,close(){}});return nodes.get(id);};

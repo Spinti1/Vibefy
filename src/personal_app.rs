@@ -676,13 +676,12 @@ impl App {
                     self.toast("Reloading song…");
                 }
             }
-            Edit::MoveSong { source, uri, down } => {
-                if self.personal.tasks.values().any(|task| task.source.as_deref()==Some(&source)) { return; }
+            Edit::MoveSong { source, uri, from, to } => {
+                if self.personal.tasks.values().any(|task| task.source.as_deref()==Some(&source)) {
+                    self.toast("Wait for the current playlist update to finish."); return;
+                }
                 let Some(list)=self.source_collection(&source) else { return };
-                let mut occurrences=list.tracks.iter().enumerate().filter(|(_, track)|track.uri==uri);
-                let Some((from,_))=occurrences.next() else { return };
-                if occurrences.next().is_some(){self.toast("This song appears more than once in the playlist.");return;}
-                let Some(to)=from.checked_add_signed(if down {1} else {-1}).filter(|&index|index<list.tracks.len()) else {return};
+                if from==to || to>=list.tracks.len() || !list.tracks.get(from).is_some_and(|t|t.uri==uri) {return;}
                 let anchor=list.tracks[to].uri.clone();
                 let youtube=crate::addons::playlist_url(&source).ok().and_then(|url|url.split_once("?list=").map(|(_,id)|id.to_owned()));
                 let managed=youtube.is_none();
@@ -694,7 +693,8 @@ impl App {
                     self.personal_request(Task::MoveSong {source:source.clone(),playlist,scope,managed,from,to,song:uri,anchor},
                         Some(source),false,"song-move".into(),"Updating playlist order on YouTube…");
                 } else if let Some(list)=self.addons.collections.iter_mut().find(|c|c.source==source) {
-                    list.tracks.swap(from,to);
+                    let moved=list.tracks.remove(from);
+                    list.tracks.insert(to,moved);
                     self.personal_changed();
                 }
             }
@@ -914,9 +914,12 @@ impl App {
                     && list.tracks.get(from).is_some_and(|t|t.uri==song)
                     && list.tracks.get(to).is_some_and(|t|t.uri==anchor)
                 {
-                    list.tracks.swap(from,to);
+                    let moved=list.tracks.remove(from);
+                    list.tracks.insert(to,moved);
                     self.personal_changed();
                     self.toast("Playlist order updated on YouTube");
+                } else if pending.epoch==self.music_accounts_serial[0] {
+                    self.toast("YouTube updated. Refresh the playlist to see its new order.");
                 }
             }
             Ok(Output::SongRemoved(uri)) => {
