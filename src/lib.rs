@@ -112,4 +112,5 @@ pub mod visualizers;
 
 pub mod backgrounds;
 
+mod audio_health;
 mod device_sync;

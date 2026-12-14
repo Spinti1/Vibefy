@@ -16,6 +16,10 @@ import androidx.media3.session.MediaSessionService;
 @androidx.media3.common.util.UnstableApi
 public final class HybridPlaybackService extends MediaSessionService {
  private MediaSession session;
+ private final android.os.Handler health = new android.os.Handler(android.os.Looper.getMainLooper());
+ private final PlaybackLevel level = new PlaybackLevel();
+ private final android.content.SharedPreferences.OnSharedPreferenceChangeListener preferenceChanged =
+     (prefs,key) -> level.enabled = prefs.getBoolean("normalize",false);
  private final java.util.concurrent.ExecutorService preloader = java.util.concurrent.Executors.newSingleThreadExecutor();
  private java.util.concurrent.Future<?> pendingPreload;
  @Override public void onCreate(){
@@ -32,20 +36,75 @@ public final class HybridPlaybackService extends MediaSessionService {
    if(NativeMediaPolicy.juiceUrl(uri.toString()))return spec;
    throw new java.io.IOException("Unsupported audio source");
   });
-  ExoPlayer player=new ExoPlayer.Builder(this)
+  var prefs=getSharedPreferences("native-audio-preferences",0);
+  level.enabled=prefs.getBoolean("normalize",false);
+  prefs.registerOnSharedPreferenceChangeListener(preferenceChanged);
+  var renderers = new androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+   @Override protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(android.content.Context context,
+       boolean floating, boolean parameters) {
+    return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+        .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{level}).build();
+   }
+  };
+  ExoPlayer player=new ExoPlayer.Builder(this,renderers)
    .setMediaSourceFactory(new DefaultMediaSourceFactory(sources))
    .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
    .build();
   player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
   player.addListener(new androidx.media3.common.Player.Listener() {
+   private boolean retried;
+   private long previous = -1;
+   private int stuck;
+   private boolean retry() {
+    var item = player.getCurrentMediaItem();
+    if (retried || item == null || !player.getPlayWhenReady() || player.isPlayingAd()
+        || player.getPlaybackSuppressionReason() != 0 || item.localConfiguration == null
+        || !"audio".equals(item.localConfiguration.uri.getHost())) return false;
+    retried = true;
+    resolver.invalidate(item.mediaId);
+    long at = player.getCurrentPosition();
+    player.stop();
+    player.seekTo(at);
+    player.prepare();
+    return true;
+   }
+   private final Runnable monitor = new Runnable() {
+    @Override public void run() {
+     if (!player.getPlayWhenReady() || player.getPlaybackSuppressionReason()!=0 ||
+         player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED ||
+         player.getPlaybackState()==androidx.media3.common.Player.STATE_IDLE) return;
+     long at = player.getCurrentPosition();
+     stuck = previous == at ? stuck+1 : 0;
+     previous = at;
+     if (stuck >= 10 || (level.silent && player.getDuration()-at > 15000)) {
+      if (retry()) return;
+     }
+     health.postDelayed(this,2000);
+    }
+   };
+   @Override public void onMediaItemTransition(androidx.media3.common.MediaItem item,int reason) {
+    retried=false;
+    previous=-1;
+    stuck=0;
+   }
    private java.util.List<String> prepared = java.util.List.of();
    @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
+    if (error.errorCode >= 2000 && error.errorCode < 3000 && retry()) return;
     int next = player.getCurrentMediaItemIndex() + 1;
     if (!player.getPlayWhenReady() || player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) return;
     player.seekToDefaultPosition(next);
     player.prepare();
    }
    @Override public void onEvents(androidx.media3.common.Player p, androidx.media3.common.Player.Events events) {
+    if (events.containsAny(androidx.media3.common.Player.EVENT_PLAYBACK_STATE_CHANGED,
+        androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED,
+        androidx.media3.common.Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+        androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY)) {
+     health.removeCallbacks(monitor);
+     stuck=0;
+     previous=-1;
+     if(p.getPlayWhenReady())health.postDelayed(monitor,2000);
+    }
     boolean newQueue = events.contains(androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)
         || events.contains(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED);
     if (!newQueue && !events.contains(androidx.media3.common.Player.EVENT_PLAYBACK_STATE_CHANGED)) return;
@@ -57,9 +116,13 @@ public final class HybridPlaybackService extends MediaSessionService {
      }
      return;
     }
-    java.util.List<String> upcoming = new java.util.ArrayList<>(2);
+    int ahead=2;
+    android.net.ConnectivityManager net=getSystemService(android.net.ConnectivityManager.class);
+    if(net!=null && !net.isActiveNetworkMetered() && p.getDuration()-p.getCurrentPosition()>90000) ahead=3;
+    if(net!=null && net.isActiveNetworkMetered() && net.getRestrictBackgroundStatus()==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) ahead=0;
+    java.util.List<String> upcoming = new java.util.ArrayList<>(ahead);
     int current = p.getCurrentMediaItemIndex();
-    for (int i = current + 1; i < Math.min(current + 3, p.getMediaItemCount()); i++) {
+    for (int i = current + 1; i < Math.min(current + 1 + ahead, p.getMediaItemCount()); i++) {
      var source = p.getMediaItemAt(i).localConfiguration;
      if (source != null && "vibefy".equals(source.uri.getScheme()) && "audio".equals(source.uri.getHost())) {
       upcoming.add(source.uri.getLastPathSegment());
@@ -99,5 +162,5 @@ public final class HybridPlaybackService extends MediaSessionService {
  }
  @Override public MediaSession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}
- @Override public void onDestroy(){preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
+ @Override public void onDestroy(){health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
 }

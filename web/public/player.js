@@ -351,9 +351,12 @@ function refreshEmbeddedQueue(){
   });
 }
 function beginJuiceAudio(t,paused,position,sourceUrl){const ticket=++directAudioSequence;audioStarted=false;playbackError=false;clearTimeout(playbackTimer);if(embedded.active)embedded.pause();embedded.active=false;if(soundcloud.active)soundcloud.pause();soundcloud.active=false;pendingAudioSeek={id:t.id,position,paused};const src=(sourceUrl&&window.vibefyMobileMedia?.prepared(sourceUrl))||sourceUrl||'https://api.juicevault.xyz/music/stream/'+t.id.slice(3);if(paused)audio.pause();audio.preload='metadata';audio.src=src;if(!paused)audio.play().catch(error=>{if(ticket===directAudioSequence&&current()?.id===t.id&&audio.getAttribute('src')===src)audioPlayFailed(error);});}
+const recoveredTracks=new WeakSet(), recoveringTracks=new WeakSet();
 const playbackMatches = new Map();
 async function resolvePlaybackTrack(track){
   const key=JSON.stringify([track.id,track.title,track.artist,track.duration,track.explicit]);
+  const now=Date.now();
+  for(const [id,value] of playbackMatches)if(value.until<=now)playbackMatches.delete(id);
   const previous=playbackMatches.get(key);
   if(previous && previous.until>Date.now())return {...await previous.promise};
   const entry={until:Date.now()+15*60*1000,promise:lookupPlaybackTrack(track)};
@@ -559,12 +562,17 @@ for(const id of ['mini-play','now-play'])$(id).onclick=playPause;for(const id of
  }else openDialog('now');
 };$('now-add').onclick=()=>{if(current()&&!window.vibefyJam?.active)document.dispatchEvent(new CustomEvent('vibefy-song-options',{detail:current()}));};$('clear-queue').onclick=clearUpcoming;$('shuffle').onclick=()=>{const order=queue.map((_,i)=>i);if(!shuffle){for(let i=order.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[order[i],order[j]]=[order[j],order[i]];}}if(window.vibefyDeviceSync?.command('modes',{shuffle:!shuffle,repeat,order}))return;shuffle=!shuffle;resetQueueOrder();$('shuffle').setAttribute('aria-pressed',shuffle);audio.modes?.(false,repeat);refreshEmbeddedQueue();renderQueue();};$('repeat').onclick=()=>{if(window.vibefyDeviceSync?.command('modes',{shuffle,repeat:!repeat,order:playOrder()}))return;repeat=!repeat;$('repeat').setAttribute('aria-pressed',repeat);audio.modes?.(false,repeat);embedded.setRepeat?.(repeat);};
 const nativePreparation=new WeakSet();
+function preloadDepth(connection){
+ if(connection?.saveData)return 0;
+ if(['slow-2g','2g'].includes(connection?.effectiveType))return 1;
+ return connection?.effectiveType==='4g' && connection.downlink>=8 ? 3 : 2;
+}
 async function prepareNativeUpcoming(){
- if(window.vibefyJam?.active||navigator.connection?.saveData)return;
+ if(window.vibefyJam?.active||navigator.connection?.saveData||window.vibefyPreferences?.autoNext===false)return;
  const preparing=queue;
  const order=playOrder(),at=order.indexOf(index);
  if(at<0)return;
- const pending=order.slice(at+1,at+3).filter(n=>/^(spotify|scurl):/.test(queue[n]?.id)&&!audio.canMoveTo(n));
+ const pending=order.slice(at+1,at+1+preloadDepth(navigator.connection)).filter(n=>/^(spotify|scurl):/.test(queue[n]?.id)&&!audio.canMoveTo(n));
  await Promise.allSettled(pending.map(async n=>{
   const original=preparing[n];
   if(nativePreparation.has(original))return;
@@ -584,7 +592,7 @@ function prepareNextAudio(){
  const urls=[];
  if(!window.vibefyJam?.active && window.vibefyPreferences?.autoNext!==false){
   const order=playOrder(),at=order.indexOf(index);
-  for(const n of order.slice(at+1,at+3)){
+  for(const n of order.slice(at+1,at+1+preloadDepth(navigator.connection))){
    const t=queue[n],url=window.vibefyAudioCatalog?.mediaUrl(t);
    if(url && !window.vibefyOfflineUrl?.(t))urls.push(url);
    if(/^(spotify|scurl):/.test(t.id) && !url && !document.hidden && !navigator.connection?.saveData){
@@ -648,6 +656,30 @@ function updatePosition(){
  document.dispatchEvent(new Event('vibefy-playback'));
 }
 audio.addEventListener('timeupdate',updatePosition);
+// Only native HTML audio exposes a reliable clock here. Leave device and Jam
+// ownership, OS audio focus and embedded-player permissions untouched.
+if(!window.vibefyNativePlayback){
+ let check, retried=-1;
+ const stopCheck=()=>clearTimeout(check);
+ function watchAudio(){
+  stopCheck();
+  const ticket=lookupSequence, t=current(), at=audio.currentTime;
+  if(!t||audio.paused||audio.ended||embedded.active||soundcloud.active)return;
+  check=setTimeout(()=>{
+   if(ticket!==lookupSequence||current()!==t||audio.paused||audio.ended||embedded.active||soundcloud.active)return;
+   if(document.hidden||audio.seeking||audio.currentTime!==at||navigator.onLine===false||
+      window.vibefyJam?.active||window.vibefyDeviceSync?.active())return watchAudio();
+   if(retried===ticket)return playbackFailed('Playback stopped responding.');
+   retried=ticket;
+   window.vibefyDiagnostics?.record('Buffering',t.id);
+   pendingAudioSeek={id:t.id,position:at,paused:false};
+   audio.load();
+   watchAudio();
+  },20000);
+ }
+ for(const event of ['playing','waiting','seeked'])audio.addEventListener(event,watchAudio);
+ for(const event of ['pause','ended','error'])audio.addEventListener(event,stopCheck);
+}
 function seekTo(seconds){
  if(window.vibefyDeviceSync?.command('seek',{position:seconds})){updatePosition();return;}
   const track = current();
@@ -781,7 +813,26 @@ window.addEventListener('vibefy-preferences',()=>{
 });
 embedded.onUpdate=()=>{if(embedded.active){$('duration').textContent=time(media.duration);$('seek').max=media.duration||100;if(media.duration>0&&!playbackError)$('playback-status').textContent=embedded.paused?'Paused':'';updatePlay();updatePosition();}};
 embedded.onBlocked=()=>{$('playback-status').textContent='Tap Play to start playback in this device.';updatePlay();};
-embedded.onEnded=()=>{if(window.vibefyPreferences?.autoNext!==false)advance(1,true);else updatePlay();};embedded.onError=playbackFailed;
+embedded.onEnded=()=>{if(window.vibefyPreferences?.autoNext!==false)advance(1,true);else updatePlay();};embedded.onError=async message=>{
+ const t=current(), ticket=lookupSequence, slot=index, list=queue;
+ if(recoveringTracks.has(t))return;
+ if(!t?.spotifyId||!embedded.active||window.vibefyJam?.active||window.vibefyDeviceSync?.active()||
+    message?.includes('verify')||recoveredTracks.has(t))return playbackFailed(message);
+ recoveringTracks.add(t);
+ recoveredTracks.add(t);
+ const position=Number(media.currentTime)||0;
+ const valid=()=>ticket===lookupSequence&&list===queue&&index===slot&&current()===t&&embedded.active;
+ try{
+  const alternative=await lookupPlaybackTrack(t,true,t.id);
+  if(!valid())return;
+  if(window.vibefyJam?.active||window.vibefyDeviceSync?.active()||alternative.id===t.id)return playbackFailed(message);
+  const replacement={...t,id:alternative.id};
+  recoveredTracks.add(replacement);
+  queue[index]=replacement;
+  loadCurrent(!embedded.wantsPlayback,position);
+ }catch{if(valid())playbackFailed(message);}
+ finally{recoveringTracks.delete(t);}
+};
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && current()) {
     updatePlay();
@@ -791,7 +842,28 @@ document.addEventListener('visibilitychange', () => {
 $('now-dialog').addEventListener('close',()=>{if(embedded.active&&!phoneLayout()&&!window.vibefyJam?.active)embedded.pause();});
 for(const name of ['lyrics','queue','equalizer','jam'])$(name+'-dialog').addEventListener('close',()=>{if(embedded.active&&!phoneLayout()&&!window.vibefyJam?.active)openDialog('now');});
 document.querySelectorAll('[data-dialog]').forEach(b=>b.addEventListener('click',()=>{if(embedded.active&&b.dataset.dialog==='equalizer')embedded.pause();}));
-setInterval(()=>{if((embedded.active||soundcloud.active||window.vibefyDeviceSync?.remoteTransport())&&!document.hidden)updatePosition();},500);
+let progressSample;
+function checkEmbeddedProgress(now){
+ if(document.hidden||!embedded.active||!embedded.wantsPlayback||embedded.paused||
+    navigator.onLine===false||window.vibefyJam?.active||window.vibefyDeviceSync?.active()){
+  progressSample=null;
+  return;
+ }
+ const song=current(), at=embedded.currentTime;
+ if(!song||song!==progressSample?.song||progressSample?.at!==at||now-progressSample.last>2500){
+  progressSample={song,at,start:now,last:now};
+  return;
+ }
+ progressSample.last=now;
+ if(now-progressSample.start>20000 && song.spotifyId && !recoveredTracks.has(song)){
+  progressSample=null;
+  embedded.onError('Playback stopped responding.');
+ }
+}
+setInterval(()=>{
+ checkEmbeddedProgress(performance.now());
+ if((embedded.active||soundcloud.active||window.vibefyDeviceSync?.remoteTransport())&&!document.hidden)updatePosition();
+},500);
 
 if(useEmbedded){$('eq-enabled').disabled=true;document.querySelectorAll('.eq-band input').forEach(b=>b.disabled=true);$('eq-reset').disabled=true;$('equalizer-dialog').append(text('p','The official YouTube player controls its own audio. EQ is available in the native Vibefy app.','fine-print'));}
 

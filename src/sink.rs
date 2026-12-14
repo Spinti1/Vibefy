@@ -925,6 +925,12 @@ impl Sink for RodioSink {
         let samples = packet
             .samples()
             .map_err(|error| SinkError::OnWrite(error.to_string()))?;
+        self.write_samples(samples, converter)
+    }
+}
+
+impl RodioSink {
+    pub(crate) fn write_samples(&mut self, samples: &[f64], converter: &mut Converter) -> SinkResult<()> {
         if self.control.waiting_for_track() {
             // Muting must not remove decoder backpressure. Otherwise cached
             // audio races to EndOfTrack while Connect is still handling the

@@ -242,10 +242,20 @@ impl App {
         }
         let Some(session) = self.device_sync.as_mut() else { return; };
         let was_output = session.applied.as_ref().is_some_and(|state| state.output.as_deref() == Some(&session.id));
-        let Some(snapshot) = session.snapshot() else {
+        let (snapshot, dropped_at) = session.poll_connection();
+        if let Some(since) = dropped_at
+            && was_output && !session.needs_snapshot
+            && self.local.playback == Playback::Playing && !self.local.loading
+            && session.disconnecting.is_none()
+        {
+            session.interrupted_at = Some(since);
+        }
+        let Some(snapshot) = snapshot else {
             if was_output && !session.needs_snapshot {
+                log::info!("Connect: pausing local output until ownership is confirmed");
                 self.backend.player(PlayerCommand::SetPlaying(false));
             }
+            session.released = None;
             session.needs_snapshot = true;
             session.clear_output_pause();
             session.seeded_empty_revision = None;
@@ -292,6 +302,26 @@ impl App {
             return;
         }
         if output && state.handoff.is_some() {
+            if session.released == Some(state.revision) && !session.needs_snapshot { return; }
+            if let Some(since) = session.interrupted_at
+                && let Some(old) = &session.applied
+                && let Some(track) = &self.local.track
+                && state.resume_after_drop(old, &session.id, &track.uri, since.elapsed())
+            {
+                if session.send_at(state.revision, json!({"action":"resume-output",
+                    "id":state.queue[state.index as usize].id, "index":state.index,
+                    "position":release_position(), "playing":true})) {
+                    log::info!("Connect: requesting previous output after brief interruption");
+                    session.released = Some(state.revision);
+                    session.interrupted_at = None;
+                    session.needs_snapshot = false;
+                    session.applied = Some(state);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                return;
+            }
+            session.interrupted_at = None;
             if self.local.playback == Playback::Playing || self.local.loading {
                 ctx.request_repaint_after(Duration::from_millis(500));
                 if session.should_pause_output(Instant::now()) {
@@ -306,6 +336,7 @@ impl App {
             return;
         }
         session.clear_output_pause();
+        session.interrupted_at = None;
         let first = std::mem::take(&mut session.needs_snapshot);
         if state.index < 0 && state.output.is_none()
             && session.seeded_empty_revision != Some(state.revision)
@@ -385,6 +416,7 @@ impl App {
                 self.backend.player(PlayerCommand::Seek(position_ms));
             }
             if session.applied.as_ref().is_none_or(|old| old.playing != state.playing) {
+                log::info!("Connect: applying confirmed playing={}", state.playing);
                 self.backend.player(PlayerCommand::SetPlaying(state.playing));
             }
             if self.local.repeat != repeat { self.backend.player(PlayerCommand::Repeat(repeat)); }

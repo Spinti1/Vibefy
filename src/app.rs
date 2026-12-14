@@ -5090,7 +5090,10 @@ impl App {
             let playing = self.now_playing().is_some_and(|now| now.playing);
             let action = match command {
                 MediaCommand::Play => (!playing).then_some(Action::TogglePlay),
-                MediaCommand::Pause | MediaCommand::Stop => playing.then_some(Action::TogglePlay),
+                MediaCommand::Pause | MediaCommand::Stop => {
+                    log::info!("Windows media controls: pause/stop, playing={playing}");
+                    playing.then_some(Action::TogglePlay)
+                }
                 MediaCommand::PlayPause => Some(Action::TogglePlay),
                 MediaCommand::Next => Some(Action::Next),
                 MediaCommand::Previous => Some(Action::Previous),
@@ -22251,6 +22254,44 @@ mod tests {
         );
         app.reveal_theme_changes = false;
         app
+    }
+
+    #[test]
+    fn device_connect_recovers_only_the_same_interrupted_windows_output() {
+        let mut app = test_app("connect-drop");
+        let ctx = egui::Context::default();
+        let (mut session, commands) = crate::device_sync::Session::empty_fixture();
+        let mut snapshot = session.snapshot().unwrap();
+        snapshot.state = serde_json::from_value(serde_json::json!({
+            "revision": 8, "index": 0, "position": 36.0, "updatedAt": 1000, "output":session.id,
+            "playing": true, "shuffle": false, "repeat": false, "volume": 80,
+            "queue":[{"id":"abcdefghijk","title":"Test","artist":"Test","duration":120.0}]
+        })).unwrap();
+        session.applied = Some(snapshot.state.clone());
+        session.needs_snapshot = false;
+        session.simulate_connection(None);
+        app.device_sync = Some(session);
+        app.device_sync_account_ready = true;
+        app.music_accounts[0].connected = true;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(), ..Default::default()
+        });
+        app.local.playback = crate::player::Playback::Playing;
+        app.tick_device_sync(&ctx);
+        assert!(commands.try_recv().is_err());
+        app.local.playback = crate::player::Playback::Paused;
+        app.local.position_ms = 36_944;
+        snapshot.state.playing = false;
+        snapshot.state.revision += 1;
+        snapshot.state.handoff = Some(serde_json::json!({"device":null,"interrupted":true,"playing":true}));
+        app.device_sync.as_ref().unwrap().simulate_connection(Some(snapshot));
+        app.tick_device_sync(&ctx);
+        app.tick_device_sync(&ctx);
+        let resume = commands.try_recv().unwrap();
+        assert_eq!(resume["action"], "resume-output");
+        assert_eq!(resume["position"], 36.944);
+        assert_eq!(resume["revision"], 9);
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

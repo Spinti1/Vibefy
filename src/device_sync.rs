@@ -97,6 +97,22 @@ fn decode_queue<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Arc<[Track]
 }
 
 impl State {
+    // Reclaim only a brief, involuntary interruption of this exact queue entry.
+    // The relay must still accept the revision before the audio can start.
+    pub fn resume_after_drop(&self, old: &Self, id: &str, uri: &str, elapsed: Duration) -> bool {
+        let Some(handoff) = &self.handoff else { return false; };
+        elapsed < Duration::from_secs(15)
+            && old.playing && old.handoff.is_none() && !self.playing
+            && self.output.as_deref() == Some(id) && old.output == self.output
+            && handoff["interrupted"] == true && handoff["playing"] == true
+            && handoff.get("device").is_some_and(Value::is_null)
+            && old.revision.checked_add(1) == Some(self.revision)
+            && old.queue_version == self.queue_version && old.seek_version == self.seek_version
+            && self.index == old.index && usize::try_from(self.index).is_ok_and(|at| {
+                self.recording_index(uri) == Some(at) && old.recording_index(uri) == Some(at)
+            })
+    }
+
     pub fn playback_position(&self, now: u64) -> u32 {
         let age_ms = if self.playing { now.saturating_sub(self.updated_at) } else { 0 };
         let duration = usize::try_from(self.index).ok().and_then(|index| self.queue.get(index))
@@ -182,6 +198,7 @@ impl Snapshot {
 
 #[derive(Default)]
 struct Shared {
+    dropped_at: Option<Instant>,
     taste_changed: bool,
     snapshot: Option<Snapshot>,
     status: String,
@@ -199,6 +216,7 @@ pub(crate) struct Session {
     pub applied_at: Instant,
     pub disconnecting: Option<Instant>,
     pub needs_snapshot: bool,
+    pub interrupted_at: Option<Instant>,
     pub seeded_empty_revision: Option<u64>,
     pub pending_seek: Option<(u64, u64, i32, u32, Instant)>,
     pub pending_volume: Option<(u8, Instant)>,
@@ -221,7 +239,7 @@ impl Session {
             id: Self::new_id(), shared: Arc::new(Mutex::new(Shared {
                 snapshot: Some(snapshot), ..Shared::default()
             })), sender, stop: Arc::new(AtomicBool::new(false)), applied: None, released: None, pause_requested: None,
-            applied_at: Instant::now(), disconnecting: None, needs_snapshot: true,
+            applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, interrupted_at: None,
             seeded_empty_revision: None, pending_seek: None, pending_volume: None,
         };
         (session, receiver)
@@ -247,9 +265,14 @@ impl Session {
                 let needs_google = matches!(&ticket, Ok(None));
                 if let Ok(Some(ticket)) = ticket {
                     background.lock().unwrap().needs_google = false;
-                    let _ = run(&identity, &ticket, &background, &receiver, &cancelled, &waker);
+                    if run(&identity, &ticket, &background, &receiver, &cancelled, &waker).is_err()
+                        && !cancelled.load(Ordering::Relaxed) {
+                        log::warn!("Connect transport interrupted");
+                    }
                 }
                 let mut status = background.lock().unwrap();
+                let established = status.snapshot.is_some();
+                if established { status.dropped_at.get_or_insert_with(Instant::now); }
                 status.snapshot = None;
                 status.needs_google = needs_google;
                 status.status = if needs_google {
@@ -260,13 +283,13 @@ impl Session {
                 drop(status);
                 waker.wake();
                 while receiver.try_recv().is_ok() {}
-                for _ in 0..150 {
+                for _ in 0..(if established { 8 } else { 150 }) {
                     if cancelled.load(Ordering::Relaxed) { return; }
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
         });
-        Self { id, shared, sender, stop, applied: None, released: None, pause_requested: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
+        Self { id, shared, sender, stop, applied: None, released: None, pause_requested: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, interrupted_at: None, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
     }
 
     pub fn should_pause_output(&mut self, now: Instant) -> bool {
@@ -279,6 +302,19 @@ impl Session {
 
     pub fn clear_output_pause(&mut self) {
         self.pause_requested = None;
+    }
+
+    // A minimized window may miss the entire gap between two snapshots.
+    pub fn poll_connection(&self) -> (Option<Snapshot>, Option<Instant>) {
+        let mut shared = self.shared.lock().unwrap();
+        (shared.snapshot.clone(), shared.dropped_at.take())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_connection(&self, snapshot: Option<Snapshot>) {
+        let mut shared = self.shared.lock().unwrap();
+        if snapshot.is_none() { shared.dropped_at = Some(Instant::now()); }
+        shared.snapshot = snapshot;
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> { self.shared.lock().unwrap().snapshot.clone() }
@@ -346,7 +382,7 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
         stream.sock.set_read_timeout(Some(Duration::from_millis(40)))?;
         stream.sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     }
-    socket.send(Message::Text(json!({"type":"hello","id":id,"name":"Vibefy Windows","compact":true}).to_string().into()))?;
+    socket.send(Message::Text(json!({"type":"hello","id":id,"name":"Vibefy Windows","compact":true,"resumeOutput":true}).to_string().into()))?;
     let mut last_ping = Instant::now();
     let mut last_response = Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -354,13 +390,14 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
             socket.send(Message::Text(command.to_string().into()))?;
         }
         if last_ping.elapsed() >= Duration::from_secs(10) {
-            socket.send(Message::Ping(Vec::new().into()))?;
+            socket.send(Message::Text(json!({"type":"ping"}).to_string().into()))?;
             last_ping = Instant::now();
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
                 last_response = Instant::now();
                 let packet: Value = serde_json::from_str(&text)?;
+                if packet["type"] == "pong" { continue; }
                 let mut state = shared.lock().unwrap();
                 match packet["type"].as_str() {
                     Some("session") => {
@@ -397,6 +434,34 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
 #[cfg(test)]
 mod connect_preview_tests {
     use super::*;
+
+    #[test]
+    fn resume_requires_same_active_output_and_uninterrupted_intent() {
+        let old: State = serde_json::from_value(json!({
+            "revision": 8, "index": 0, "position": 36.0, "updatedAt": 1000, "output":"pc",
+            "playing": true, "shuffle": false, "repeat": false, "volume": 80,
+            "queue":[{"id":"abcdefghijk","title":"Test","artist":"Test","duration":120.0}]
+        })).unwrap();
+        let mut next = old.clone();
+        let uri = "vibefy:youtube:abcdefghijk";
+        let brief = Duration::from_secs(2);
+        let allowed = |s: &State| s.resume_after_drop(&old, "pc", uri, brief);
+        assert!(!allowed(&next));
+        next.playing = false;
+        next.revision += 1;
+        next.handoff = Some(json!({"device":null,"playing":true,"interrupted":true}));
+        assert!(allowed(&next));
+        assert!(!next.resume_after_drop(&old, "pc", uri, Duration::from_secs(15)));
+        assert!(!next.resume_after_drop(&old, "phone", uri, brief));
+        assert!(!next.resume_after_drop(&old, "pc", "vibefy:youtube:bcdefghijkl", brief));
+        next.queue_version += 1;
+        assert!(!allowed(&next));
+        next.queue_version -= 1;
+        next.handoff.as_mut().unwrap()["playing"] = json!(false);
+        assert!(!allowed(&next));
+        next.handoff = Some(json!({"device":"phone","playing":true}));
+        assert!(!allowed(&next));
+    }
 
     #[test]
     fn track_peek_uses_shared_play_order_and_repeat() {

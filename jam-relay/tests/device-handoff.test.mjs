@@ -120,6 +120,28 @@ test('network loss never grants a second output before the original device confi
   assert.equal(room.session.position, 39);
   assert.equal(room.session.playing, true);
   assert.equal(room.session.handoff, null);
+
+  // The phone is only a controller while Windows plays. Rejoining or closing
+  // its replaced socket must not interrupt playback or change the revision.
+  await resumed.command('transfer', { device: joined.id });
+  await resumed.command('release-output', { position: 42 });
+  const windows = await connect(joined.id, true, true);
+  const revision = room.session.revision;
+  await room.webSocketClose(resumed.socket, 1006);
+  const controller = await connect(phone.id, true, true);
+  assert.equal(room.session.revision, revision);
+  assert.equal(room.session.output, windows.id);
+  assert.equal(room.session.playing, true);
+  await room.webSocketClose(windows.socket, 1006);
+  const reconnect = await connect(windows.id, true, true);
+  await reconnect.command('resume-output', { id: 'bcdefghijkl', index: 0, position: 44, playing: true });
+  assert.equal(room.session.playing, true);
+  assert.equal(room.session.position, 44);
+  await room.webSocketClose(reconnect.socket, 1006);
+  await controller.command('pause');
+  const again = await connect(windows.id, true, true);
+  await again.command('resume-output', { id: 'bcdefghijkl', index: 0, position: 45, playing: true });
+  assert.equal(room.session.playing, false);
 });
 
 test('transport changes retain artwork and a seek survives a concurrent volume update', () => {

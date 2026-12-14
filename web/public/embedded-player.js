@@ -68,6 +68,7 @@ window.vibefyEmbedded = (() => {
     active: false,
     prepare,
     onUpdate: () => {}, onEnded: () => {}, onError: () => {}, onBlocked: () => {}, onTrack: () => {},
+    get wantsPlayback(){return wantsPlay;},
     get paused(){const state=player?.getPlayerState?.();return state===3 ? !wantsPlay : state!==1;},
     get currentTime(){return player?.getCurrentTime?.()||0;},
     set currentTime(value){player?.seekTo?.(value,true);},

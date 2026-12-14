@@ -178,7 +178,9 @@ fn search_title(title: &str) -> String {
 /// Remove presentation and an identifiable artist prefix, never arbitrary song
 /// words. In particular, "Love" != "Love Story" and "Song 2" != "Song".
 pub fn title_key(title: &str, artists: &[String]) -> String {
-    let mut title = search_title(title);
+    // A leading "Artist feat. Guest - Title" must lose its prefix before
+    // clean_title removes trailing guest credits.
+    let mut title = title.trim().to_owned();
     for (index, character) in title.char_indices() {
         if matches!(character, '-' | '–' | '—' | ':') {
             let prefix = &title[..index];
@@ -297,11 +299,114 @@ fn publisher_credits(reference: &Reference, recording: &Recording) -> bool {
 }
 
 fn metadata_artists(recording: &Recording) -> Vec<&str> {
-    if let Some(artists) = &recording.artists {
-        artists.iter().map(String::as_str).collect()
+    if let Some(artists) = &recording.artists
+        && artists.iter().any(|a| !a.trim().is_empty())
+    {
+        artists
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !a.trim().is_empty())
+            .collect()
     } else {
         recording.artist.as_deref().into_iter().collect()
     }
+}
+
+// Older imports and shared playlists sometimes serialize all credits as one
+// display string. Preserve the stored reference (including its cache key).
+fn expanded_credits(reference: &Reference) -> Option<Reference> {
+    let [credit] = reference.artists.as_slice() else {
+        return None;
+    };
+    let credit = credit.trim();
+    let bare = credit.strip_suffix(" - Topic").unwrap_or(credit);
+    if bare == credit
+        && !bare.contains(", ")
+        && !bare.split_whitespace().any(|word| {
+            ["ft", "feat", "featuring"]
+                .iter()
+                .any(|m| word.trim_end_matches('.').eq_ignore_ascii_case(m))
+        })
+    {
+        return None;
+    }
+    let lower = bare.to_ascii_lowercase();
+    let mut names = Vec::new();
+    let mut start = 0;
+    for (index, _) in lower.match_indices(' ') {
+        if let Some(marker) = [" feat. ", " ft. ", " feat ", " ft ", " featuring "]
+            .iter()
+            .find(|m| lower[index..].starts_with(**m))
+            && index >= start
+        {
+            names.push(&bare[start..index]);
+            start = index + marker.len();
+        }
+    }
+    names.push(&bare[start..]);
+    let artists: Vec<_> = names
+        .into_iter()
+        .flat_map(|name| name.split(", "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if artists.is_empty() || artists == reference.artists {
+        return None;
+    }
+    Some(Reference {
+        artists,
+        ..reference.clone()
+    })
+}
+
+// Try the intact name first (some bands have commas). Accept a shortened
+// credit only with a corroborating collaborator or a tight catalogue match.
+fn credit_match(
+    reference: &Reference,
+    recording: &Recording,
+    full: bool,
+) -> Option<(Option<Reference>, i32)> {
+    let original = base_score(reference, recording, full);
+    let Some(expanded) = expanded_credits(reference) else {
+        return original.map(|score| (None, score));
+    };
+    let channel = recording
+        .channel
+        .as_deref()
+        .or(recording.uploader.as_deref())
+        .unwrap_or("");
+    if let Some(score) = original
+        && (full || artist_channel(channel, &reference.artists[0]))
+    {
+        return Some((None, score));
+    }
+    let primary = &expanded.artists[0];
+    let metadata = metadata_artists(recording);
+    let credited = |name: &str| {
+        artist_channel(channel, name)
+            || metadata
+                .iter()
+                .any(|entry| normalized(entry) == normalized(name))
+            || artist_in_title(recording, name)
+    };
+    let supported = expanded.artists.len() == 1
+        || (credited(primary) && expanded.artists.iter().skip(1).any(|name| credited(name)))
+        || ((artist_channel(channel, primary)
+            || metadata
+                .iter()
+                .any(|entry| normalized(entry) == normalized(primary)))
+            && reference.duration_secs > 0
+            && recording
+                .duration
+                .is_some_and(|d| (d - f64::from(reference.duration_secs)).abs() <= 4.0)
+            && title_key(&reference.title, &[]) == candidate_title_key(recording, &expanded));
+    if (supported || !full)
+        && let Some(score) = base_score(&expanded, recording, full)
+    {
+        return Some((Some(expanded), score));
+    }
+    original.map(|score| (None, score))
 }
 
 fn base_score(reference: &Reference, recording: &Recording, full_metadata: bool) -> Option<i32> {
@@ -466,7 +571,8 @@ fn base_score(reference: &Reference, recording: &Recording, full_metadata: bool)
 
 /// Cheap shortlist only. Never use this alone to authorize playback.
 pub fn shortlist_score(reference: &Reference, recording: &Recording) -> Option<i32> {
-    let mut score = base_score(reference, recording, false)?;
+    let (expanded, mut score) = credit_match(reference, recording, false)?;
+    let reference = expanded.as_ref().unwrap_or(reference);
     let channel = recording
         .channel
         .as_deref()
@@ -497,7 +603,8 @@ pub fn shortlist_score(reference: &Reference, recording: &Recording) -> Option<i
 
 /// Called only on full watch-page metadata, never on flat search results.
 pub fn verified_match(reference: &Reference, recording: &Recording) -> Option<Match> {
-    let mut score = base_score(reference, recording, true)?;
+    let (expanded, mut score) = credit_match(reference, recording, true)?;
+    let reference = expanded.as_ref().unwrap_or(reference);
     let channel = recording
         .channel
         .as_deref()
@@ -558,7 +665,14 @@ pub fn verified_match(reference: &Reference, recording: &Recording) -> Option<Ma
 
 pub fn search_queries(reference: &Reference) -> Vec<String> {
     let title = search_title(&reference.title);
-    let primary = reference.artists.first().map(String::as_str).unwrap_or("");
+    let expanded = expanded_credits(reference);
+    let primary = expanded
+        .as_ref()
+        .unwrap_or(reference)
+        .artists
+        .first()
+        .map(String::as_str)
+        .unwrap_or("");
     let all = reference.artists.join(" ");
     let mut queries = vec![
         format!("{all} {title} official audio"),
@@ -596,6 +710,58 @@ mod release_update_tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn joined_import_credits_are_checked_against_separate_catalogue_artists() {
+        for label in ["Artist, Guest", "Artist feat. Guest", "Artist ft Guest"] {
+            let r = Reference {
+                artists: vec![label.into()],
+                ..reference()
+            };
+            assert!(search_queries(&r).contains(&"Artist Song topic".to_string()));
+            let mut c = recording();
+            c.channel = Some("Artist - Topic".into());
+            c.title = Some("Song".into());
+            c.artists = Some(vec!["Artist".into(), "Guest".into()]);
+            assert!(shortlist_score(&r, &c).unwrap() > 900);
+            assert!(verified_match(&r, &c).is_some());
+            c.artists = Some(vec!["Artist".into()]);
+            assert!(verified_match(&r, &c).is_some());
+            c.artists = Some(vec!["Guest".into()]);
+            assert!(verified_match(&r, &c).is_none());
+            c.artists = None;
+            c.title = Some("Artist - Song feat. Guest [Audio]".into());
+            c.channel = Some("Artist".into());
+            c.duration = Some(201.0);
+            assert!(shortlist_score(&r, &c).is_some());
+            assert!(verified_match(&r, &c).is_some());
+            c.title = Some("Artist feat. Guest - Song (Official Audio)".into());
+            assert!(verified_match(&r, &c).is_some());
+            for title in ["Song (Remix)", "Song (Live)", "Song 2", "Song (Cover)"] {
+                c.title = Some(title.into());
+                assert!(verified_match(&r, &c).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn intact_band_credit_and_alternate_metadata_are_preserved() {
+        let r = Reference {
+            artists: vec!["Band, The Group".into()],
+            ..reference()
+        };
+        let mut c = recording();
+        c.title = Some("Song".into());
+        c.channel = Some("Band, The Group".into());
+        c.artists = Some(vec![]);
+        c.artist = Some("Band, The Group".into());
+        assert_eq!(
+            verified_match(&r, &c).unwrap().source,
+            SourceKind::VerifiedArtist
+        );
+        c.artist = Some("Other".into());
+        assert!(verified_match(&r, &c).is_none());
+    }
+
     #[test]
     fn censored_audio_editions_in_title_credits_and_album_are_rejected() {
         let r = reference();

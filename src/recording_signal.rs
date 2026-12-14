@@ -41,6 +41,7 @@ fn has_signal(source: Box<dyn MediaSource>) -> bool {
         return false;
     };
     let id = track.id;
+    let mut buffer: Option<SampleBuffer<f32>> = None;
     while let Ok(packet) = format.next_packet() {
         if packet.track_id() != id {
             continue;
@@ -50,7 +51,11 @@ fn has_signal(source: Box<dyn MediaSource>) -> bool {
             Err(Error::DecodeError(_)) => continue,
             Err(_) => return false,
         };
-        let mut pcm = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+        let capacity = decoded.capacity() * decoded.spec().channels.count();
+        if buffer.as_ref().is_none_or(|b| b.capacity() < capacity) {
+            buffer = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec()));
+        }
+        let pcm = buffer.as_mut().unwrap();
         pcm.copy_interleaved_ref(decoded);
         // Below a single 16-bit PCM step. Check each channel before device volume or effects.
         if pcm

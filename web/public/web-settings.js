@@ -4,6 +4,17 @@
  const prefs={reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,compactRows:false,autoNext:true,rememberQueue:true,lyricsSize:24};
  try{const saved=JSON.parse(localStorage.getItem(key)||'{}');for(const k of ['reducedMotion','compactRows','autoNext','rememberQueue'])if(typeof saved[k]==='boolean')prefs[k]=saved[k];if(Number.isFinite(saved.lyricsSize))prefs.lyricsSize=Math.max(18,Math.min(40,saved.lyricsSize));}catch{}
  window.vibefyPreferences=prefs;
+ if(window.vibefyNativeInfo?.levelAudio && window.VibefyMobile?.postMessage){
+  const level=$('pref-levelAudio');
+  $('level-audio-row').hidden=false;
+  try{level.checked=JSON.parse(localStorage.getItem(key)||'{}').levelAudio===true;}catch{}
+  const syncLevel=()=>{
+   prefs.levelAudio=level.checked;
+   window.VibefyMobile.postMessage(JSON.stringify({action:'nativeMedia',command:'normalize',enabled:level.checked}));
+  };
+  level.onchange=()=>{syncLevel();save();};
+  syncLevel();
+ }
  function apply(){document.body.classList.toggle('reduce-motion',prefs.reducedMotion);document.body.classList.toggle('compact-rows',prefs.compactRows);document.documentElement.style.setProperty('--web-lyrics-size',prefs.lyricsSize+'px');$('pref-lyricsSize-value').textContent=prefs.lyricsSize+' px';}
  function save(){try{localStorage.setItem(key,JSON.stringify(prefs));if(!prefs.rememberQueue){sessionStorage.removeItem('vibefy-resume');localStorage.removeItem('vibefy-mobile-resume-v1');}}catch{}apply();window.dispatchEvent(new Event('vibefy-preferences'));}
  for(const k of ['reducedMotion','compactRows','autoNext','rememberQueue']){const input=$('pref-'+k);input.checked=prefs[k];input.onchange=()=>{prefs[k]=input.checked;save();};}

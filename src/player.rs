@@ -27,7 +27,7 @@ use symphonia::core::probe::Hint;
 use crate::api::models::ArtistRef;
 use crate::recording_match::{Recording, Reference, SourceKind};
 use crate::sink::{
-    AudioControl, AudioPacket, Converter, NUM_CHANNELS, RodioSink, SAMPLE_RATE, Sink, VolumeGetter,
+    AudioControl, Converter, NUM_CHANNELS, RodioSink, SAMPLE_RATE, Sink, VolumeGetter,
 };
 use crate::vis::AudioTap;
 
@@ -1055,6 +1055,8 @@ type QuickLookup = Arc<tokio::sync::OnceCell<Option<Recording>>>;
 
 #[derive(Clone)]
 pub struct MatchCache {
+    interrupted_stream: Arc<AtomicU64>,
+    last_fetch_ms: Arc<AtomicU64>,
     recent_lookups: Arc<Mutex<HashMap<String,(Instant,QuickLookup)>>>,
     json_path: PathBuf,
     audio_dir: PathBuf,
@@ -1087,6 +1089,8 @@ impl MatchCache {
             audio_dir,
             entries: Arc::new(Mutex::new(entries)),
             catalogue: Default::default(),
+            interrupted_stream: Arc::new(AtomicU64::new(u64::MAX)),
+            last_fetch_ms: Default::default(),
             recent_lookups: Default::default(),
             resolving: Default::default(),
             audio_writes: Default::default(),
@@ -1106,10 +1110,27 @@ impl MatchCache {
         entries.get(spotify_id).cloned()
     }
 
+    fn reusable_match(&self, track: &LocalTrack) -> Option<CachedMatch> {
+        let key = extract_spotify_id(&track.uri);
+        let exact = self.get_match(&key);
+        if exact.as_ref().is_some_and(|m| m.matches_track(track)) { return exact; }
+        // Only imported tracks can alias an identical verified reference. Never
+        // substitute a different video for a specifically selected YouTube ID.
+        if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0
+            || track.artist_names().trim().is_empty() { return None; }
+        let reference = recording_reference_key(track);
+        let entries = self.entries.lock().ok()?;
+        let mut matches = entries.values().filter(|m| m.reference_key == reference
+            && crate::addons::valid_video_id(&m.youtube_id) && m.matches_track(track));
+        let found = matches.next()?;
+        if matches.any(|m| m.youtube_id != found.youtube_id) { return None; }
+        Some(found.clone())
+    }
+
     fn quick_slot(&self, track: &LocalTrack) -> QuickLookup {
         let key = recording_reference_key(track);
         let mut slots = self.recent_lookups.lock().unwrap_or_else(|e|e.into_inner());
-        slots.retain(|_,(time,_)|time.elapsed() < Duration::from_secs(90));
+        slots.retain(|_,(time,_)|time.elapsed() < Duration::from_secs(300));
         if let Some((_,cell)) = slots.get(&key) {return cell.clone();}
         if slots.len() >= 16 {
             if let Some(oldest)=slots.iter().min_by_key(|(_, (time,_))| *time).map(|(key,_)|key.clone()){
@@ -1733,7 +1754,7 @@ pub async fn resolve_track_audio(
     track: &LocalTrack,
     proxy: &crate::settings::ProxyConfig,
 ) -> Result<Vec<u8>> {
-    let bytes = prepare_track_audio(yt_dlp, cache, track, proxy, None).await?;
+    let bytes = prepare_track_audio(yt_dlp, cache, track, proxy, None, None).await?;
     Ok(Arc::unwrap_or_clone(bytes))
 }
 
@@ -1746,6 +1767,7 @@ async fn prepare_track_audio(
     track: &LocalTrack,
     proxy: &crate::settings::ProxyConfig,
     mut early: Option<PublishAudio<'_>>,
+    exclude: Option<&str>,
 ) -> Result<Arc<Vec<u8>>> {
     // If Play catches the next-track prefetch, wait for its cache result
     // instead of starting another search and download for the same recording.
@@ -1754,7 +1776,7 @@ async fn prepare_track_audio(
     let youtube_id = track.uri.strip_prefix("vibefy:youtube:")
         .filter(|id| crate::addons::valid_video_id(id));
     let is_catalogue = youtube_id.is_some() || !track.uri.starts_with("vibefy:");
-    if let Some(base) = cache.audio_dir.parent()
+    if exclude.is_none() && let Some(base) = cache.audio_dir.parent()
         && let Some(bytes) = crate::offline_audio::playback(&crate::offline_audio::directory(base), track).await
     {
         let bytes = Arc::new(bytes);
@@ -1865,11 +1887,13 @@ async fn prepare_track_audio(
     );
     let spotify_id = extract_spotify_id(&track.uri);
     let reference = recording_reference(track);
-    let saved = cache.get_match(&spotify_id).filter(|entry| entry.matches_track(track)
-        && crate::addons::valid_video_id(&entry.youtube_id));
+    let saved = cache.reusable_match(track).filter(|entry| crate::addons::valid_video_id(&entry.youtube_id));
     let preferred = saved.as_ref().map(|entry| entry.youtube_id.as_str()).or(youtube_id);
-    let mut failed_id = None;
-    if let Some(id) = preferred {
+    let mut failed_id = exclude;
+    if let Some(id) = preferred.filter(|id| Some(*id) != exclude) {
+        if let Some(entry) = saved.as_ref() && cache.get_match(&spotify_id).as_ref() != Some(entry) {
+            cache.persist_match(&spotify_id, entry.clone()).await?;
+        }
         let mut keys = vec![id.to_owned()];
         if youtube_id == Some(id) {
             keys.push(hex(&Sha1::digest(track.uri.as_bytes())));
@@ -1919,7 +1943,7 @@ async fn prepare_track_audio(
     // Only persist it after checking the actual audio. Never retry a failed ID.
     let mut playback = RecordingPlayback { cache, track, failed_id, last_error: None };
     let lookup = Instant::now();
-    let quick = if preferred.is_none() { quick_catalogue_lookup(cache,track,proxy).await } else { None };
+    let quick = if preferred.is_none() && exclude.is_none() { quick_catalogue_lookup(cache,track,proxy).await } else { None };
     if let Some(recording) = quick.as_ref() {
         log::info!("Catalogue match after {} ms", lookup.elapsed().as_millis());
         if let Some(VerifiedRecording::Audio(audio)) = accept_verified_recording(
@@ -1961,6 +1985,7 @@ async fn download_progressively(
     };
     let mut stdout = child.stdout.take().context("Missing audio output")?;
     let stderr = child.stderr.take().context("Missing audio diagnostics")?;
+    let fetch_started = Instant::now();
     let transfer = crate::progressive_audio::Transfer::default();
     let read = async {
         let mut chunk = [0; 32 * 1024];
@@ -2007,6 +2032,7 @@ async fn download_progressively(
         "{}",
         crate::addons::source_error(&message)
     );
+    cache.last_fetch_ms.store(fetch_started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let buffered = (!started).then(|| transfer.reader());
     let bytes = transfer.finish();
     if let Some(reader) = buffered {
@@ -2299,6 +2325,8 @@ async fn visit_verified_recordings(
         return Err(error)
             .context("Could not verify the recording publisher. Check your internet connection");
     }
+    log::info!("No verified recording after {} searches, {} shortlisted, {} inspected",
+        completed_searches, candidates.len(), completed_inspections);
     Ok(None)
 }
 
@@ -2438,6 +2466,9 @@ impl Engine {
         let worker_notify = Arc::clone(&notify);
         let worker_device = config.audio_device.clone();
         let worker_buffer_ms = config.buffer_ms;
+        let normalize = config.normalisation;
+        let silent = Arc::new(AtomicU64::new(u64::MAX));
+        let worker_silent = Arc::clone(&silent);
         let worker_eq = Arc::clone(&config.eq);
         let worker_generation = Arc::clone(&generation);
 
@@ -2451,6 +2482,7 @@ impl Engine {
                 worker_audio,
             );
             let mut converter = Converter::new(None);
+            let mut f64_samples = Vec::<f64>::new();
 
             let mut pending = None;
             loop {
@@ -2547,6 +2579,7 @@ impl Engine {
 
                         let _ = sink.start();
 
+                        let mut level = crate::audio_health::Level::default();
                         let mut sample_buf = None;
 
                         let mut sample_clock =
@@ -2582,6 +2615,8 @@ impl Engine {
                                             pos,
                                         ) {
                                             sample_clock.seek(actual_ms);
+                                            level = crate::audio_health::Level::default();
+                                            worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
                                             equalizer.reset();
                                             resampler = crate::resample::Resampler::new(
@@ -2617,6 +2652,8 @@ impl Engine {
                                             pos,
                                         ) {
                                             sample_clock.seek(actual_ms);
+                                            level = crate::audio_health::Level::default();
+                                            worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
                                             equalizer.reset();
                                             resampler = crate::resample::Resampler::new(
@@ -2674,16 +2711,19 @@ impl Engine {
                                                 std::borrow::Cow::Borrowed(f32_samples)
                                             };
 
-                                        let mut f64_samples: Vec<f64> =
-                                            samples_44k.iter().map(|&s| s as f64).collect();
+                                        f64_samples.clear();
+                                        f64_samples.extend(samples_44k.iter().map(|&s| s as f64));
+                                        let quiet = level.process(&mut f64_samples,
+                                            SAMPLE_RATE as usize * NUM_CHANNELS as usize, normalize);
+                                        worker_silent.store(if quiet { generation } else { u64::MAX }, Ordering::Relaxed);
                                         equalizer.process(&mut f64_samples);
 
                                         // Push samples to visualizer
                                         worker_tap.push(&f64_samples, 1.0);
 
                                         // Push samples to audio output device
-                                        if let Err(error) = sink.write(
-                                            AudioPacket::Samples(f64_samples),
+                                        if let Err(error) = sink.write_samples(
+                                            &f64_samples,
                                             &mut converter,
                                         ) {
                                             log::error!("Audio output failed: {error}");
@@ -2746,6 +2786,7 @@ impl Engine {
                         }
 
                         let _ = sink.stop();
+                        if f64_samples.capacity() > 65536 { f64_samples = Vec::new(); }
 
                         if !playback_aborted {
                             let _ = event_tx.send(WorkerEvent::TrackEnded { generation });
@@ -2778,12 +2819,34 @@ impl Engine {
         tokio::spawn(async move {
             let mut shutdown_check = tokio::time::interval(Duration::from_millis(250));
             let mut recovery = UnavailableRecovery::default();
+            let mut progress = crate::audio_health::Progress::default();
+            let mut recovered_generation = None;
             loop {
                 let event = tokio::select! {
                     event = event_rx.recv() => event,
                     _ = shutdown_check.tick() => {
                         if !listener_active.load(Ordering::Relaxed) { break; }
                         let generation = gen_ev.load(Ordering::SeqCst);
+                        let retry = {
+                            let s = state_ev.lock().unwrap();
+                            let active = s.playback == Playback::Playing && !s.loading && s.connected;
+                            let stalled = progress.stalled(active.then_some((generation,s.seek_sequence,s.position_ms)),Instant::now());
+                            let silent_track = silent.load(Ordering::Relaxed) == generation
+                                && s.track.as_ref().is_some_and(|t| t.duration_ms.saturating_sub(s.position_ms) > 15_000);
+                            let interrupted = cache_ev.interrupted_stream.load(Ordering::Acquire) == generation;
+                            if active && (stalled || silent_track || interrupted) && recovered_generation != Some(generation) {
+                                s.track.clone().map(|t| (t,s.position_ms,s.seek_sequence,s.source.as_ref().map(|a|a.youtube_id.clone())))
+                            } else { None }
+                        };
+                        if let Some((track,position,seek,failed)) = retry {
+                            log::warn!("Playback watchdog: retrying the active recording once");
+                            if Engine::start_track_checked(state_ev.clone(),notify_ev.clone(),cmd_tx_ev.clone(),
+                                yt_dlp_ev.clone(),gen_ev.clone(),cache_ev.clone(),proxy_ev.clone(),track,position,true,
+                                Some((generation,seek,failed))) {
+                                recovered_generation = Some(generation.wrapping_add(1));
+                            }
+                            continue;
+                        }
                         let advance = {
                             let current = state_ev.lock().unwrap();
                             recovery.should_advance(generation, current.playback, current.error.as_deref())
@@ -2918,7 +2981,7 @@ impl Engine {
             s.position_now()
         };
         Self::start_track_checked(self.state.clone(),self.notify.clone(),self.cmd_tx.clone(),
-            self.yt_dlp_path.clone(),self.generation.clone(),self.cache.clone(),self.proxy.clone(),track,position,true);
+            self.yt_dlp_path.clone(),self.generation.clone(),self.cache.clone(),self.proxy.clone(),track,position,true,None);
     }
 
     pub fn rematch_current_audio(&self) {
@@ -2978,14 +3041,14 @@ impl Engine {
         track: LocalTrack,
         start_pos_ms: u32,
     ) {
-        Self::start_track_checked(state,notify,cmd_tx,yt_dlp_path,generation_atomic,cache,proxy,track,start_pos_ms,false);
+        Self::start_track_checked(state,notify,cmd_tx,yt_dlp_path,generation_atomic,cache,proxy,track,start_pos_ms,false,None);
     }
 
     fn start_track_checked(
         state: Arc<Mutex<LocalState>>, notify: Notify, cmd_tx: mpsc::Sender<AudioWorkerCmd>,
         yt_dlp_path: Option<PathBuf>, generation_atomic: Arc<AtomicU64>, cache: MatchCache,
-        proxy: Arc<Mutex<crate::settings::ProxyConfig>>, track: LocalTrack, start_pos_ms:u32, reload:bool,
-    ) {
+        proxy: Arc<Mutex<crate::settings::ProxyConfig>>, track: LocalTrack, start_pos_ms:u32, reload:bool, retry: Option<(u64,u64,Option<String>)>,
+    ) -> bool {
         let generation;
 
         let artist_name = track.artist_names();
@@ -2994,7 +3057,9 @@ impl Engine {
 
         {
             let mut s = state.lock().unwrap();
-            if reload && (s.playback!=Playback::Playing || s.track.as_ref().is_none_or(|t|t.uri!=track.uri)) {return;}
+            if reload && (s.playback!=Playback::Playing || s.track.as_ref().is_none_or(|t|t.uri!=track.uri)) {return false;}
+            if retry.as_ref().is_some_and(|(g,seek,_)| generation_atomic.load(Ordering::SeqCst)!=*g
+                || s.seek_sequence!=*seek || s.position_ms!=start_pos_ms) {return false;}
             generation = generation_atomic.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = cmd_tx.send(AudioWorkerCmd::Stop);
             s.source = None;
@@ -3014,7 +3079,7 @@ impl Engine {
 
         if !track.has_recording_metadata() {
             log::info!("Waiting for Spotify metadata before resolving audio");
-            return;
+            return true;
         }
 
         let state_clone = Arc::clone(&state);
@@ -3090,11 +3155,11 @@ impl Engine {
             let resolution = cache.resolution_lock(&track);
             let result = tokio::select! {
                 biased;
-                stream = resolution.take() => {
+                stream = resolution.take(), if retry.is_none() => {
                     publish(stream.0, stream.1);
                     return;
                 }
-                result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish)) => result,
+                result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish), retry.as_ref().and_then(|v|v.2.as_deref())) => result,
                 _ = async {
                     while current_gen.load(Ordering::SeqCst) == generation {
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3105,12 +3170,19 @@ impl Engine {
                 Ok(bytes) if !began.load(Ordering::Relaxed) => publish(Box::new(Cursor::new(Arc::unwrap_or_clone(bytes))), None),
                 Ok(_) => {}
                 Err(err) => {
+                    if retry.is_none() && began.load(Ordering::Relaxed) {
+                        // Defer recovery to the generation-checked watchdog. A user pause
+                        // or a device handoff takes precedence over this failed transfer.
+                        cache.interrupted_stream.store(generation, Ordering::Release);
+                        return;
+                    }
                     log::error!("Failed to fetch audio for '{artist_name} - {track_title}': {err}");
                     audio_failed(&state_clone, &notify_clone, &current_gen, generation,
                         &format!("Playback failed: {err}"));
                 }
             }
         });
+        true
     }
 
     fn prefetch_upcoming_tracks(
@@ -3141,13 +3213,14 @@ impl Engine {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let fetch_ms = cache.last_fetch_ms.load(Ordering::Relaxed);
             let (planned, limit) = {
                 let current = state.lock().unwrap();
                 if current.track_sequence != expected || current.playback != Playback::Playing {
                     return;
                 }
                 let room = current.track.as_ref().is_some_and(|t| t.duration_ms.saturating_sub(current.position_ms) > 90_000);
-                (current.shuffle_next.clone(), if room && count == 2 { 3 } else { count })
+                (current.shuffle_next.clone(), if room && count == 2 && (1..=4500).contains(&fetch_ms) { 3 } else { count })
             };
             let tracks: Vec<LocalTrack> = {
                 let q = queue.lock().unwrap();
@@ -3156,9 +3229,9 @@ impl Engine {
 
             // Resolve the second song's metadata while preparing the first. Audio
             // downloads stay sequential and an early Next shares the pending lookup.
-            if count >= 2 && let Some(second)=tracks.get(1)
+            if fetch_ms < 8500 && count >= 2 && let Some(second)=tracks.get(1)
                 && second.uri.starts_with("spotify:track:") && second.has_recording_metadata()
-                && cache.get_match(&extract_spotify_id(&second.uri)).is_none_or(|m|!m.matches_track(second))
+                && cache.reusable_match(second).is_none()
             {
                 let (cache,second,proxy)=(cache.clone(),second.clone(),proxy_cfg.clone());
                 tokio::spawn(async move {quick_catalogue_lookup(&cache,&second,&proxy).await;});
@@ -3168,13 +3241,11 @@ impl Engine {
                 if state.lock().unwrap().track_sequence != expected {
                     return;
                 }
-                let id = extract_spotify_id(&track.uri);
-                let needs_download = cache.get_match(&id).is_none_or(|matched| {
-                    !matched.matches_track(&track) || !cache.has_cached_audio(&matched.youtube_id)
-                });
+                let known = cache.reusable_match(&track);
+                let needs_download = known.as_ref().is_none_or(|matched| !cache.has_cached_audio(&matched.youtube_id));
                 if needs_download {
                     // A third slot may reuse a known source; never add a third cold search.
-                    if slot >= count && (uncached >= count || !cache.get_match(&id).is_some_and(|m| m.matches_track(&track))) {
+                    if slot >= count && (uncached >= count || known.is_none() || cache.last_fetch_ms.load(Ordering::Relaxed) > 4500) {
                         break;
                     }
                     uncached += 1;
@@ -3182,7 +3253,7 @@ impl Engine {
                     let resolution = cache.resolution_lock(&track);
                     let mut offer = |reader, source| resolution.offer(reader, source);
                     tokio::select! {
-                        _ = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut offer)) => {},
+                        _ = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut offer), None) => {},
                         _ = async {
                             loop {
                                 {
@@ -4082,7 +4153,13 @@ mod playback_regression_tests {
             assert!(cache.get_match(id).is_none());
         }
         cache.import_matches(std::iter::once((&original, &candidate)));
-        let restored = MatchCache::new(&root).get_match(id).unwrap();
+        let loaded = MatchCache::new(&root);
+        let mut alias = original.clone();
+        alias.uri = "spotify:track:ZYXWVUTSRQPONMLKJIHGFE".into();
+        assert_eq!(loaded.reusable_match(&alias).unwrap().youtube_id, "abcdefghijk");
+        alias.title.push_str(" (Live)");
+        assert!(loaded.reusable_match(&alias).is_none());
+        let restored = loaded.get_match(id).unwrap();
         assert_eq!(restored.youtube_id, "abcdefghijk");
         assert!(restored.matches_track(&original));
         candidate.uri = "vibefy:youtube:lmnopqrstuv".into();

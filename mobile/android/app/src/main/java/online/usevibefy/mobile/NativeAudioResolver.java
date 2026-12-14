@@ -13,9 +13,24 @@ import org.schabi.newpipe.extractor.stream.*;
 /** Resolves public audio metadata locally. Never requests account cookies or video streams. */
 final class NativeAudioResolver {
  private final LinkedHashMap<String,Entry> cache=new LinkedHashMap<>();
- private static final class Entry {final String url;final long until;Entry(String u){url=u;until=System.currentTimeMillis()+240000;}}
+ private static final class Entry {final String url;final long until;Entry(String u){url=u;until=System.currentTimeMillis()+600000;}}
  NativeAudioResolver(){NewPipe.init(new DirectDownloader());}
+ private final java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.FutureTask<String>> resolving = new java.util.concurrent.ConcurrentHashMap<>();
+ void invalidate(String id) { synchronized(cache) { cache.remove(id); } }
  String resolve(String video) throws Exception {
+  java.util.concurrent.FutureTask<String> job = new java.util.concurrent.FutureTask<>(() -> fetch(video));
+  var active = resolving.putIfAbsent(video, job);
+  if (active != null) {
+   try { return active.get(); }
+   catch (java.util.concurrent.ExecutionException error) {
+    if (error.getCause() instanceof InterruptedIOException && !Thread.currentThread().isInterrupted()) return fetch(video);
+    throw error;
+   }
+  }
+  try { job.run(); return job.get(); }
+  finally { resolving.remove(video, job); }
+ }
+ private String fetch(String video) throws Exception {
   if(!video.matches("[A-Za-z0-9_-]{11}"))throw new IOException("Invalid recording");
   synchronized(cache){Entry held=cache.get(video);if(held!=null&&held.until>System.currentTimeMillis())return held.url;}
   StreamInfo info=StreamInfo.getInfo(ServiceList.YouTube,"https://www.youtube.com/watch?v="+video);
