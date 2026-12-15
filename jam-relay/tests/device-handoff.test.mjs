@@ -164,6 +164,18 @@ test('transport changes retain artwork and a seek survives a concurrent volume u
   state = protocol.applyCommand(state, { action: 'output-state', revision: state.revision,
     index: 0, id: queue[0].id, playing: true, position: 41, duration: 183 }, pc, devices, 2000);
   assert.equal(state.queue[0].duration, 183);
+  const correction = { action: 'output-state', revision: state.revision, index: 0,
+    id: queue[0].id, playing: true, position: 192, duration: 240.5 };
+  assert.equal(protocol.applyCommand(state, correction, phone, devices, 3000), null);
+  const measured = protocol.applyCommand(state, correction, pc, devices, 3000);
+  assert.equal(measured.queue[0].duration, 240.5);
+  assert.equal(measured.position, 192);
+  assert.equal(measured.seekVersion, state.seekVersion);
+  assert.equal(measured.queueVersion, version + 2);
+  const shorter = protocol.applyCommand(measured, { ...correction, revision: measured.revision,
+    duration: 164 }, pc, devices, 4000);
+  assert.equal(shorter.position, 164);
+  assert.equal(shorter.queue[0].duration, 164);
   assert.equal(state.seekVersion, 1);
   assert.equal(state.queueVersion, version + 1);
 });

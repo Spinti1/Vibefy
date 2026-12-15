@@ -332,3 +332,57 @@ test('a returning output cancels phone recovery even when the revision stays the
   assert.equal(ws.sent.length, 1);
   assert.equal(timers.size, 0);
 });
+
+test('only the speaker repairs a wrong length and corrects delayed startup without a seek', async () => {
+  const p = player();
+  await settle();
+  const ws = p.sockets[0];
+  ws.snapshot(phone);
+  p.setClock(12000);
+  const emit = fields => p.events['vibefy-native-state']({detail: {
+    ready:true, id:queue[0].id, index:0, paused:false, playing:true, position:39, duration:180, ...fields
+  }});
+  emit({position:38.88});
+  const updates = () => ws.sent.filter(m => m.action === 'output-state');
+  assert.equal(updates().length,0);
+  emit({position:37.5});
+  assert.equal(updates()[0].position,37.5);
+  p.setClock(13000);
+  emit({duration:240,position:40});
+  assert.equal(updates()[1].duration,240);
+  ws.snapshot(pc,2);
+  p.setClock(14000);
+  emit({duration:200});
+  assert.equal(updates().length,2);
+});
+
+test('browser speaker reports real position only after local playback starts', async () => {
+  const p = player({desktop:true});
+  await settle();
+  const ws = p.sockets[0];
+  ws.snapshot(phone);
+  p.setClock(12000);
+  p.window.vibefyDeviceSync.reportBrowserClock(0,queue[0].id,225,37.9);
+  assert.equal(ws.sent.at(-1).action,'output-state');
+  assert.equal(ws.sent.at(-1).duration,225);
+  assert.equal(ws.sent.at(-1).position,37.9);
+});
+
+test('a late native report advances from the sample and cannot undo a new seek', async () => {
+  const p = player({hidden:true});
+  await settle();
+  const ws = p.sockets[0];
+  ws.snapshot(phone);
+  const event = {detail:{id:queue[0].id,index:0,ready:true,playing:true,paused:false,duration:240,position:37}};
+  p.events['vibefy-native-state'](event);
+  const first = [...p.timers.values()].at(-1);
+  p.setClock(10450);
+  first();
+  assert.equal(ws.sent.at(-1).position,37.45);
+  p.events['vibefy-native-state'](event);
+  const delayed = [...p.timers.values()].at(-1);
+  ws.snapshot(phone,2,0,{seekVersion:1,position:80});
+  p.setClock(11000);
+  delayed();
+  assert.equal(ws.sent.filter(m=>m.action==='output-state').length,1);
+});

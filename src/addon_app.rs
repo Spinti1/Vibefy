@@ -354,15 +354,16 @@ impl App {
                 return;
             }
             // Do not serialize artwork and other queue metadata on every frame.
-            let duration = self.local.source.as_ref().map_or_else(
-                || self.local.track.as_ref().map_or(0, |track| track.duration_ms),
-                |source| source.duration_ms,
-            );
+            let duration = self.local.playback_duration_ms();
+            let position = self.local.position_now();
+            let drift = self.local.playback == Playback::Playing && state.playing
+                && session.pending_seek.is_none() && position.abs_diff(position_ms) >= 350;
             if let Some(local) = self.local.track.as_ref()
                 && let Some(index) = state.recording_index(&local.uri)
-                && (state.index != index as i32 || duration > 0 && state.duration(index) == 0.0)
+                && (state.index != index as i32 || drift
+                    || duration > 0 && (state.duration(index) * 1000.0 - f64::from(duration)).abs() >= 1.0)
             {
-                let retry = Duration::from_millis(650).saturating_sub(session.applied_at.elapsed());
+                let retry = Duration::from_millis(500).saturating_sub(session.applied_at.elapsed());
                 if !retry.is_zero() {
                     ctx.request_repaint_after(retry);
                     return;

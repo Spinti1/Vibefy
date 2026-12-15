@@ -2071,12 +2071,12 @@ impl App {
                     .clone()
                     .or_else(|| track.art_url.clone())
                     .or_else(|| self.local_art(&track.uri)),
-                duration_ms: track.duration_ms,
+                duration_ms: self.local.playback_duration_ms(),
                 position_ms: match self.pending_local_position {
                     Some((position, at)) if at.elapsed() < OPTIMISTIC_HOLD => {
                         if playing {
                             let elapsed = at.elapsed().as_millis() as u32;
-                            let limit = track.duration_ms.max(position);
+                            let limit = self.local.playback_duration_ms().max(position);
                             position.saturating_add(elapsed).min(limit)
                         } else {
                             position
@@ -4502,7 +4502,7 @@ impl App {
             generation: self.spicy.auto_generation,
             source_id: source.youtube_id.clone(),
             comparison: crate::auto_sync::TimingComparison {
-                reference_ms: now.duration_ms,
+                reference_ms: self.local.track.as_ref().map_or(now.duration_ms, |t| t.duration_ms),
                 source_ms: source.duration_ms,
             },
             document: Box::new(doc.clone()),

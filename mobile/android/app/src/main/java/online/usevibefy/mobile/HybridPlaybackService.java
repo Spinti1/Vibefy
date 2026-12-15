@@ -47,6 +47,12 @@ public final class HybridPlaybackService extends MediaSessionService {
    }
   };
   ExoPlayer player=new ExoPlayer.Builder(this,renderers)
+   // Start with a smaller audio lead, retaining Media3's full recovery buffer after stalls.
+   .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+       .setBufferDurationsMs(androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+           androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1200,
+           androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+       .build())
    .setMediaSourceFactory(new DefaultMediaSourceFactory(sources))
    .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
    .build();

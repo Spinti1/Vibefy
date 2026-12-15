@@ -28,6 +28,15 @@ test('position updates never pull a dragged thumb back to the playing position',
  const p=progress(200);p.c.seekingSlider=true;p.node('seek').value=120;p.node('mini-seek').value=120;p.c.updatePosition();assert.equal(p.node('seek').value,120);assert.equal(p.node('mini-seek').value,120);assert.equal(p.node('position').textContent,'120');assert.equal(p.node('mini-progress').value,.6);
 });
 
+test('a remote speaker duration takes precedence over stale local audio',()=>{
+ const p=progress(210);
+ p.c.window.vibefyDeviceSync={remoteTransport:()=>({position:45,paused:false})};
+ p.c.current=()=>({duration:240});
+ p.c.updatePosition();
+ assert.equal(p.node('seek').max,240);
+ assert.equal(p.node('mini-duration').textContent,'240');
+});
+
 test('hidden queue rendering is deferred until explicitly opened',()=>{
  const calls=[],nodes={};const c={window:{},syncTransport(){},playOrder:()=>[0,1],$:id=>nodes[id]||(nodes[id]={getClientRects:()=>[],querySelectorAll:()=>[]}),queue:[{id:'a'},{id:'b'}],index:0,renderTracks:(...args)=>calls.push(args)};
  vm.createContext(c);vm.runInContext(source.slice(source.indexOf('function renderQueue('),source.indexOf("for(const id of ['mini-play'",source.indexOf('function renderQueue('))),c);c.renderQueue();assert.equal(calls.length,0);c.renderQueue(true);assert.equal(calls.length,1);assert.equal(calls[0][1][0].id,'b');

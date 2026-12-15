@@ -624,7 +624,12 @@ function updatePosition(){
  window.vibefyTaste?.record(track,index,clock,media.paused||playbackError,media.duration);
  window.vibefyListen?.(track,playingCollection,clock,media.paused||playbackError,index);
  if(document.hidden && window.vibefyNativePlayback)return;
- const reported=media.duration,duration=Number.isFinite(reported)&&reported>0?reported:(track?.duration||0);
+ const remote=window.vibefyDeviceSync?.remoteTransport();
+ const reported=remote ? track?.duration : media.duration,duration=Number.isFinite(reported)&&reported>0?reported:(track?.duration||0);
+ if(!remote && window.vibefyDeviceSync?.isOutput?.() && track && track.id===loadedTrackId && !pendingAudioSeek && !playbackError &&
+    !media.paused && clock>0 && !seekingSlider && !window.vibefyNativePlayback){
+  window.vibefyDeviceSync?.reportBrowserClock?.(index,track.id,reported,clock);
+ }
  const seek=$('seek'),mini=$('mini-seek');
  const position=seekingSlider?Number(seek.value):shownPosition();
  const elapsed=time(position),total=time(duration),fraction=duration?position/duration:0;

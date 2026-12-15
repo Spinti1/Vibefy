@@ -364,6 +364,13 @@ impl LocalState {
         self.connected && !matches!(self.playback, Playback::Stopped)
     }
 
+    // The catalogue length is a matching reference. Keep it intact for retries.
+    pub fn playback_duration_ms(&self) -> u32 {
+        self.source.as_ref().map(|source| source.duration_ms)
+            .filter(|duration| *duration > 0)
+            .unwrap_or_else(|| self.track.as_ref().map_or(0, |track| track.duration_ms))
+    }
+
     pub fn position_now(&self) -> u32 {
         if self.playback != Playback::Playing || self.loading || !self.connected {
             return self.position_ms;
@@ -371,12 +378,7 @@ impl LocalState {
         let Some(at) = self.position_at else {
             return self.position_ms;
         };
-        let duration = self
-            .source
-            .as_ref()
-            .map(|source| source.duration_ms)
-            .filter(|duration| *duration > 0)
-            .unwrap_or_else(|| self.track.as_ref().map_or(0, |t| t.duration_ms));
+        let duration = self.playback_duration_ms();
         let elapsed = at.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         if duration > 0 {
             self.position_ms.saturating_add(elapsed).min(duration)
@@ -2567,12 +2569,13 @@ impl Engine {
                                     continue;
                                 }
                                 let mut changed = false;
+                                let has_source = s.source.is_some();
                                 if let Some(source) = &mut s.source {
                                     changed |= source.duration_ms != dur_ms;
                                     source.duration_ms = dur_ms;
                                 }
                                 if let Some(t) = &mut s.track {
-                                    if t.duration_ms == 0 {
+                                    if t.duration_ms != dur_ms && !has_source {
                                         t.duration_ms = dur_ms;
                                         changed = true;
                                     }
@@ -3144,11 +3147,6 @@ impl Engine {
                     s.source = source;
                     s.playback = Playback::Playing;
                     s.loading = false;
-                    if let Some(t) = &mut s.track {
-                        if t.duration_ms == 0 {
-                            t.duration_ms = 210_000;
-                        }
-                    }
                     s.position_at = Some(Instant::now());
                     // Order Play before a concurrent Pause/Stop. The command and
                     // published state must describe the same playback generation.
@@ -3230,14 +3228,14 @@ impl Engine {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             let fetch_ms = cache.last_fetch_ms.load(Ordering::Relaxed);
             let (planned, limit) = {
                 let current = state.lock().unwrap();
                 if current.track_sequence != expected || current.playback != Playback::Playing {
                     return;
                 }
-                let room = current.track.as_ref().is_some_and(|t| t.duration_ms.saturating_sub(current.position_ms) > 90_000);
+                let room = current.playback_duration_ms().saturating_sub(current.position_ms) > 90_000;
                 (current.shuffle_next.clone(), if room && count == 2 && (1..=4500).contains(&fetch_ms) { 3 } else { count })
             };
             let tracks: Vec<LocalTrack> = {
@@ -4031,6 +4029,20 @@ mod playback_regression_tests {
         assert!(!last.apply(&mut s));
         assert!(std::mem::size_of::<LocalProgress>() < 128);
         assert!(replace_progress(&slot, last));
+    }
+    #[test]
+    fn playback_regression_measured_length_controls_clock() {
+        let mut s = state();
+        s.track = Some(LocalTrack { duration_ms: 210_000, ..Default::default() });
+        s.source = Some(PlaybackSource { youtube_id: "id".into(), title: "title".into(), duration_ms: 0 });
+        assert_eq!(s.playback_duration_ms(), 210_000);
+        s.position_ms = 250_000;
+        for duration in [240_000, 180_000] {
+            s.source.as_mut().unwrap().duration_ms = duration;
+            assert_eq!(s.playback_duration_ms(), duration);
+            assert_eq!(s.position_now(), duration);
+        }
+        assert_eq!(s.track.unwrap().duration_ms, 210_000);
     }
     #[test]
     fn playback_regression_pause_stop_and_loading_freeze_the_clock() {

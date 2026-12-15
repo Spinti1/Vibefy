@@ -148,7 +148,7 @@ export function applyCommand(state, message, sender, devices, now) {
           !Number.isFinite(message.position) || message.position < 0 || message.position > MAX_POSITION) return null;
       next.index = message.index;
       const item = state.queue[next.index];
-      if (!item.duration && Number.isFinite(message.duration) && message.duration > 0 && message.duration <= MAX_POSITION) {
+      if (Number.isFinite(message.duration) && Math.abs(message.duration - item.duration) >= 0.001 && message.duration > 0 && message.duration <= MAX_POSITION) {
         next.queue = state.queue.slice();
         next.queue[next.index] = { ...item, duration: message.duration };
       }

@@ -275,7 +275,7 @@
           clockBase = now - Math.max(0, packet.now - state.updatedAt);
           if (!previous || previous.seekVersion !== state.seekVersion || previous.index !== state.index ||
               previous.output !== state.output || previous.playing !== state.playing) {
-            ignoreNativeUntil = now + 850;
+            ignoreNativeUntil = now + 450;
           }
           if (pendingSeek && (state.index !== pendingSeek.index || state.queue[state.index]?.id !== pendingSeek.track ||
               (state.seekVersion ?? 0) > pendingSeek.version && Math.abs(state.position - pendingSeek.position) < 1.2)) {
@@ -472,6 +472,15 @@
       if (elapsed >= 2000) return null;
       return pendingSeek.position + (state.playing ? elapsed / 1000 : 0);
     },
+    reportBrowserClock(index, id, duration, currentTime) {
+      if (!state?.playing || state.index !== index || window.vibefyNativePlayback ||
+          performance.now() < Math.max(ignoreNativeUntil, lastNativeUpdate + 600)) return;
+      const update = outputUpdate({index, id, duration, position: currentTime, paused: false, ready: true});
+      if (update) {
+        lastNativeUpdate = performance.now();
+        command('output-state', update);
+      }
+    },
     remoteTransport() {
       if (!state || state.output === id || state.index < 0) return null;
       const connected = outputOnline();
@@ -490,8 +499,9 @@
     if (!track || track.id !== logicalId) return null;
     const playing = !native.paused && !native.ended;
     const changedTransport = native.index !== state.index || state.playing !== playing;
-    const measuredDuration = !track.duration && Number.isFinite(native.duration) && native.duration > 0;
-    if (!changedTransport && !measuredDuration && Math.abs(native.position - position()) < 2) return null;
+    const measuredDuration = Number.isFinite(native.duration) && native.duration > 0 &&
+      (!track.duration || Math.abs(track.duration - native.duration) >= 0.05);
+    if (!changedTransport && !measuredDuration && Math.abs(native.position - position()) < 0.35) return null;
     return { id: logicalId, index: native.index, position: native.position, playing, duration: native.duration };
   }
   document.addEventListener('vibefy-native-state', event => {
@@ -500,13 +510,19 @@
       else if (retry != null && performance.now() >= retryAt) refreshConnection();
     }
     clearTimeout(nativeUpdateTimer);
+    const sampled = performance.now();
     const update = outputUpdate(event.detail);
     if (!update) return;
     const revision = state.revision;
     const report = () => {
       if (state?.revision !== revision) return;
       const latest = window.vibefyNativePlayback?.snapshot?.();
-      const checkpoint = latest ? outputUpdate(latest) : update;
+      // A delayed callback can outlive a whole native tick on a locked screen.
+      const sample = latest || event.detail;
+      const age = Math.max(0, performance.now() - sampled);
+      if (age > 2000) return;
+      const elapsed = sample.playing && sample.position === event.detail.position ? age / 1000 : 0;
+      const checkpoint = outputUpdate({...sample, position: sample.position + elapsed});
       if (!checkpoint) return;
       lastNativeUpdate = performance.now();
       command('output-state', checkpoint);
