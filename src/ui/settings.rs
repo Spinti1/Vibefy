@@ -545,6 +545,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 "Volume percentage change per mouse wheel notch on the volume bar. Lower values make adjustments smoother.",
             ),
         ),
+        RowText::new(
+            gettext(locale, "Discord Rich Presence"),
+            gettext(locale, "Share the current song, artist, artwork and progress with Discord Desktop. Pausing hides the activity."),
+        ).when(cfg!(windows)),
     ];
     if section_matches(&needle, &playback, &playback_rows) {
         any_visible = true;
@@ -641,6 +645,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .changed()
                 {
                     changed = true;
+                }
+            });
+            #[cfg(windows)]
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[19], |ui| {
+                let mut enabled = app.discord_presence.enabled;
+                if widgets::switch(ui, &palette, "Discord Rich Presence", &mut enabled).changed()
+                    && app.discord_presence.set_enabled(&app.dirs.config, enabled).is_err()
+                {
+                    app.toast_error("Could not save your Discord preference.");
                 }
             });
             // Applied by the app's next pass (App::sync_dock_icon).

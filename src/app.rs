@@ -312,7 +312,7 @@ const PLAY_COUNT_RETRY: Duration = Duration::from_secs(60);
 
 pub struct App {
     #[cfg(windows)]
-    discord_presence: crate::discord_presence::Presence,
+    pub(crate) discord_presence: crate::discord_presence::Presence,
     pub personal: crate::personal_library::State,
     pub addons: crate::addons::Runtime,
     pub(crate) device_sync: Option<crate::device_sync::Session>,
@@ -1062,6 +1062,8 @@ impl App {
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
+            #[cfg(windows)]
+            discord_presence: crate::discord_presence::Presence::load(&dirs.config),
             dirs,
             settings,
             applied_proxy,
@@ -1100,8 +1102,6 @@ impl App {
             control_now_playing: None,
             control_devices: None,
             control_devices_stale: true,
-            #[cfg(windows)]
-            discord_presence: Default::default(),
             offline: false,
             network_reachable: true,
             palette,
