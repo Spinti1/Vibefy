@@ -10,11 +10,14 @@ const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const queue = [{ id: 'abcdefghijk', duration: 180 }];
 const settle = () => new Promise(setImmediate);
 
-function player({ desktop = false, connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
-  const sockets = [], events = {}, calls = [], timers = new Map();
+function player({ hidden = false, storage = new Map(), scope = 'a'.repeat(64), desktop = false, connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
+  const messages = [], sockets = [], events = {}, calls = [], timers = new Map();
   let clock = 10000, nextTimer = 0;
   const nodes = {
     'phone-output': {},
+    'phone-output-panel': {hidden:true},
+    'phone-output-remember': {},
+    'phone-output-reconnect': {},
     'phone-output-detail': {},
     'phone-output-switch': { setAttribute(key,value){this[key]=value;} },
     'phone-output-choices': { replaceChildren(...buttons){this.buttons=buttons;} },
@@ -35,8 +38,9 @@ function player({ desktop = false, connected = true, id = phone, playingLocally 
     }
   }
   const account = { connected, sessionRevision: 0,
-    async deviceTicket() { calls.push('ticket'); return 'fixture-ticket'; } };
+    async deviceTicket() { calls.push('ticket'); return scope+'.fixture-ticket'; } };
   const window = {
+    VibefyMobile:desktop?undefined:{postMessage:value=>messages.push(JSON.parse(value))},
     confirm, vibefyYouTube: account, vibefyNativeInfo: desktop ? undefined : { platform: 'android', backgroundAudio: Boolean(checkpoint) },
     vibefyPlayerBridge: {
       deviceOutputCheckpoint: () => checkpoint,
@@ -48,43 +52,79 @@ function player({ desktop = false, connected = true, id = phone, playingLocally 
     addEventListener(name, callback) { events[name] = callback; }
   };
   vm.runInNewContext(source, {
-    document: { getElementById: name => nodes[name], createElement: () => ({ setAttribute() {} }), addEventListener() {} },
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+    document: { hidden, getElementById: name => nodes[name], createElement: () => ({ setAttribute(k,v) {this[k]=v;} }), addEventListener(k,f) {events[k]=f;} },
     window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => clock },
     setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}
   });
-  return { timers, nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
+  return { messages, timers, nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
 }
 
-test('player switch confirms the output, blocks double taps and returns to the previous device',async()=>{
+test('picker always lists current and remote devices and waits for an explicit choice',async()=>{
  const {nodes,sockets}=player();await settle();
- const ws=sockets[0],toggle=nodes['phone-output-switch'];
- ws.onopen();ws.snapshot(pc);
- assert.equal(toggle['aria-checked'],'false');
- toggle.onclick();toggle.onclick();
+ const ws=sockets[0];ws.onopen();ws.snapshot(pc);
+ const picker=nodes['phone-output-switch'],choices=nodes['phone-output-choices'];
+ picker.onclick();
+ assert.equal(nodes['phone-output-panel'].hidden,false);
+ assert.equal(choices.buttons.length,2);
+ assert.equal(choices.buttons[0]['aria-pressed'],'true');
+ assert.equal(choices.buttons[0].disabled,true);
+ assert.equal(ws.sent.length,1);
+ const select=choices.buttons[1];select.onclick();select.onclick();
  assert.equal(ws.sent.filter(m=>m.action==='transfer').length,1);
  assert.equal(ws.sent.at(-1).device,phone);
- assert.equal(toggle['aria-checked'],'false');
  ws.snapshot(pc,2,0,{handoff:{device:phone}});
- assert.equal(toggle.disabled,true);
+ assert.ok(choices.buttons.every(b=>b.disabled));
  ws.snapshot(phone,3);
- assert.equal(toggle['aria-checked'],'true');
- toggle.onclick();
+ assert.equal(choices.buttons[1]['aria-pressed'],'true');
+ choices.buttons[0].onclick();
  assert.equal(ws.sent.at(-1).device,pc);
  ws.snapshot(phone,4,0,{},[{id:phone,name:'Phone'}]);
- assert.equal(toggle.disabled,true);
+ assert.equal(choices.buttons.length,1);
  ws.close();ws.onclose();
- assert.equal(toggle.disabled,true);
+ assert.equal(nodes['phone-output-detail'].textContent,'Reconnecting…');
 });
-test('with multiple possible destinations the switch waits for a choice',async()=>{
+
+test('two phones and a third destination are separately selectable without guessing',async()=>{
  const {nodes,sockets}=player();await settle();
  const ws=sockets[0];ws.onopen();
- ws.snapshot(phone,1,0,{},[{id:phone,name:'Phone'},{id:pc,name:'PC'},{id:'tablet',name:'Tablet'}]);
+ ws.snapshot(phone,1,0,{},[{id:phone,name:'Vibefy Android'},{id:pc,name:'Vibefy Android'},{id:'tablet',name:'Tablet'}]);
  nodes['phone-output-switch'].onclick();
  const choices=nodes['phone-output-choices'];
- assert.equal(choices.hidden,false);
- assert.equal(choices.buttons.length,2);
- choices.buttons[1].onclick();
+ assert.equal(choices.buttons.length,3);
+ assert.match(choices.buttons[1].textContent,/AAAA/);
+ choices.buttons[2].onclick();
  assert.equal(ws.sent.at(-1).device,'tablet');
+});
+
+test('remembered speaker restores once in an idle session only, with account isolation',async()=>{
+ const storage=new Map();
+ const first=player({storage});await settle();
+ first.sockets[0].snapshot(pc);
+ const remember=first.nodes['phone-output-remember'];
+ remember.checked=true;remember.onchange();
+ assert.ok(!JSON.stringify([...storage]).includes('fixture-ticket'));
+ for(const [scope,output,expected] of [['a',null,1],['b',null,0],['a',phone,0],['a',pc,0]]){
+   const next=player({storage,scope:scope.repeat(64)});await settle();
+   const ws=next.sockets[0];ws.snapshot(output,1,-1);ws.snapshot(output,1,-1);
+   assert.equal(ws.sent.length,expected);
+   if(expected)assert.deepEqual(ws.sent[0],{action:'transfer',device:pc,revision:1});
+ }
+ remember.checked=false;remember.onchange();
+ const off=player({storage});await settle();off.sockets[0].snapshot(null,1,-1);
+ assert.equal(off.sockets[0].sent.length,0);
+});
+
+test('leaving a paired phone does not move audio from speakers and pause keeps the bridge alive',async()=>{
+ const {window,sockets,messages}=player();await settle();
+ const ws=sockets[0],devices=[{id:pc,name:'Vibefy Android'},{id:phone,name:'Vibefy Android'}];
+ ws.snapshot(phone,1,0,{},devices);window.vibefyDeviceSync.leaveAndroidApp();
+ ws.snapshot(phone,2,0,{playing:false},devices);
+ assert.equal(messages.at(-1).active,true);
+ ws.snapshot(phone,3,0,{playing:true},devices);
+ assert.equal(ws.sent.length,0);
+ ws.snapshot(phone,4,0,{playing:false},[devices[1]]);
+ assert.equal(messages.at(-1).active,false);
 });
 
 test('opening a signed-in device joins the current output without starting local audio', async () => {
@@ -231,6 +271,24 @@ test('a locked phone reclaims the interrupted output on wake at its native check
   assert.ok(!client.calls.includes('confirm-stop'));
   returning.snapshot(phone, 3, 0, { position: 54 });
   assert.equal(client.calls.at(-1), 'local');
+});
+
+test('screen-off native tick checks a paused speaker and accepts remote play and next',async()=>{
+ const p=player({hidden:true});await settle();
+ const ws=p.sockets[0];ws.onopen();
+ const songs=[...queue,{id:'bbbbbbbbbbb',duration:200}];
+ ws.snapshot(phone,1,0,{queue:songs,playing:false});
+ p.events['vibefy-native-state']({detail:{ready:false}});
+ assert.equal(ws.sent.at(-1).type,'ping');
+ ws.onmessage({data:JSON.stringify({type:'pong'})});
+ ws.snapshot(phone,2,0,{queue:songs,playing:true});
+ ws.snapshot(phone,3,1,{queue:songs,playing:true});
+ assert.deepEqual(p.calls.slice(-3),['local','local','local']);
+ assert.equal(p.messages.at(-1).active,true);
+ ws.close();ws.onclose();p.setClock(21000);
+ p.events['vibefy-native-state']({detail:{ready:false}});
+ await settle();
+ assert.equal(p.sockets.length,2);
 });
 
 test('a missing output heartbeat stops the controller timer instead of playing in empty space', async () => {

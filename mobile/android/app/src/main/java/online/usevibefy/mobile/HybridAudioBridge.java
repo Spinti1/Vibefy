@@ -22,7 +22,9 @@ final class HybridAudioBridge {
  private final Runnable clock=()->{if(!closed&&(foreground||connectPlayback)){emit();scheduleClock();}};
  private void scheduleClock(){
   handler.removeCallbacks(clock);
-  if(!closed&&player!=null&&player.getPlayWhenReady()&&(foreground||connectPlayback)){
+  // Paused speakers still need a native tick for the WebView socket watchdog.
+  // Never run the fast foreground clock while paused.
+  if(!closed&&player!=null&&(foreground?player.getPlayWhenReady():connectPlayback)){
    handler.postDelayed(clock,foreground?500:10000);
   }
  }
