@@ -230,6 +230,21 @@ fn studio_reissues_allow_small_timing_and_remaster_label_differences() {
 }
 
 #[test]
+fn studio_masters_work_in_both_directions_without_accepting_other_editions() {
+    for (name, length) in [("Holy Diver",351000), ("The Last In Line",341000), ("Song 2",195000)] {
+        let source = song("spotify:track:0123456789012345678901",name,"Dio",length,"Album");
+        for suffix in [" (2019 - Remaster)", " - 2022 Remaster", " (Remastered 2011)", " [2008 Remastered Version]"] {
+            let other = song("vibefy:youtube:abcdefghijk",&format!("{name}{suffix}"),"Dio",length+4000,"Album");
+            assert!(playlist_tools::choose_recording(&source,&[other]).is_some(), "{suffix}");
+        }
+        for suffix in [" (Live 2019 Remaster)", " - 2022 Remix", " (Demo)", " 3"] {
+            let other = song("vibefy:youtube:abcdefghijk",&format!("{name}{suffix}"),"Dio",length,"Album");
+            assert!(playlist_tools::choose_recording(&source,&[other]).is_none(), "{suffix}");
+        }
+    }
+}
+
+#[test]
 fn interrupted_playlist_additions_retry_only_absent_ids_in_order() {
     let desired = vec!["a".into(), "b".into(), "b".into(), "c".into()];
     let current = vec![("a".into(), "row-a".into()), ("c".into(), "row-c".into())];

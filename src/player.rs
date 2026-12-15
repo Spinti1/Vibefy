@@ -995,7 +995,7 @@ impl CachedMatch {
     }
 }
 
-fn recording_reference(track: &LocalTrack) -> Reference {
+pub(crate) fn recording_reference(track: &LocalTrack) -> Reference {
     Reference {
         title: track.title.clone(),
         artists: track
@@ -1714,7 +1714,18 @@ pub fn fast_catalog_match(
 
 fn quick_recording(track: &LocalTrack, songs: &[LocalTrack]) -> Option<Recording> {
     let song = crate::playlist_tools::choose_recording(track, songs)?;
-    if song.duration_ms.abs_diff(track.duration_ms) > 3000 { return None; }
+    let delta = song.duration_ms.abs_diff(track.duration_ms);
+    if delta > 3000 {
+        // A reissue may have different lead-in or fade length. Approximate
+        // titles still require the original, tighter fast-path tolerance.
+        let key = |s: &str| crate::recording_match::title_key(s, &[]);
+        let artist = |s: &str| crate::audio_match::normalized(s.trim_end_matches(" - Topic"));
+        let lead = artist(&track.artists.first()?.name);
+        if delta > 8000 || key(&song.title) != key(&track.title)
+            || !song.artists.iter().any(|a| artist(&a.name) == lead) {
+            return None;
+        }
+    }
     Some(Recording {
         id: song.uri.strip_prefix("vibefy:youtube:")?.to_owned(),
         title: Some(song.title),
@@ -1733,10 +1744,17 @@ async fn quick_catalogue_lookup(cache: &MatchCache, track: &LocalTrack, proxy: &
     }
     let cell=cache.quick_slot(track);
     let result=cell.get_or_init(|| async {
-        let query = format!("{} {}", track.title, track.artist_names());
-        let songs = tokio::time::timeout(Duration::from_millis(1100),
-            cache.catalogue.get()?.playback_songs(&query)).await.ok()?.ok()?;
-        quick_recording(track,&songs)
+        // Both word orders share one deadline, including during prefetch.
+        let client = cache.catalogue.get()?;
+        tokio::time::timeout(Duration::from_millis(1100), async {
+            for query in crate::recording_match::catalogue_queries(&recording_reference(track)) {
+                let songs = client.playback_songs(&query).await.ok()?;
+                if let Some(recording) = quick_recording(track, &songs) {
+                    return Some(recording);
+                }
+            }
+            None
+        }).await.ok().flatten()
     }).await.clone();
     if result.is_none() {
         let mut slots=cache.recent_lookups.lock().unwrap_or_else(|e|e.into_inner());
@@ -4141,6 +4159,10 @@ mod playback_regression_tests {
         cache.forget_quick(&original);
         assert!(!Arc::ptr_eq(&pending,&cache.quick_slot(&original)));
         assert_eq!(quick_recording(&original,std::slice::from_ref(&candidate)).unwrap().id,"abcdefghijk");
+        let mut reissue = candidate.clone();
+        reissue.title = "Inside the Fire (2015 Remaster)".into();
+        reissue.duration_ms += 6000;
+        assert!(quick_recording(&original, &[reissue]).is_some());
         let mut too_long=candidate.clone();
         too_long.duration_ms+=4000;
         assert!(quick_recording(&original,&[too_long]).is_none());

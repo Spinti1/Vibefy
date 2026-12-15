@@ -34,11 +34,21 @@ class SearchTests(unittest.TestCase):
   async def worker(fn):return fn()
   web=Path(__file__).resolve().parents[1]
   tree=ast.parse((web/'app.py').read_text(encoding='utf-8'));functions=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in ['search','track','album_art','safe_art','match_recording','find_recording','best_recording']]
-  functions.extend(n for n in ast.parse((web/'services.py').read_text(encoding='utf-8')).body if isinstance(n,ast.FunctionDef) and n.name=='recording_score')
+  functions.extend(n for n in ast.parse((web/'services.py').read_text(encoding='utf-8')).body if isinstance(n,ast.FunctionDef) and n.name in ('recording_score', 'studio_title'))
   from urllib.parse import urlparse
   from types import SimpleNamespace
   scope={'app':Router(),'Query':Query,'RecordingMatch':object,'MatchSong':SimpleNamespace(model_fields=('title','artist','duration','primary_artist')),'HTTPException':HTTPException,'asyncio':asyncio,'re':re,'VIDEO':re.compile(r'^[A-Za-z0-9_-]{11}$'),'PLAYLIST':re.compile(r'^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$'),'urlparse':urlparse,'YTMusic':API,'worker':worker,'cached':lambda k,t,f:f(),'describe':describe,'normalize':normalize,'rank_tracks':rank_tracks,'view_count':view_count}
   exec(compile(ast.Module(body=functions,type_ignores=[]),'search-production','exec'),scope);return scope,calls
+ def test_remaster_year_does_not_change_track_identity(self):
+  score=self.scope()[0]['recording_score']
+  for title in ['Holy Diver','The Last In Line','Song 2']:
+   track=dict(title=title,artist='Dio',duration=341)
+   for label in [' - 2022 Remaster',' (2019 - Remaster)',' (Remastered 2011)']:
+    other=dict(track,title=title+label)
+    self.assertGreater(score(track,other),.95)
+    self.assertGreater(score(other,track),.95)
+   for label in [' (Live 2019 Remaster)',' - 2022 Remix',' 3']:
+    self.assertEqual(score(track,dict(track,title=title+label)),0)
  def test_all_merges_clips_deduplicates_ranks_and_keeps_artists(self):
   s,c=self.scope();r=asyncio.run(s['search'](' Exact   song ','all'));self.assertEqual([t['id']for t in r['tracks']],['b'*11,'a'*11]);self.assertEqual(len(r['artists']),1);self.assertEqual(c,[('Exact song',None),('Exact song','videos')])
  def test_cover_uses_largest_album_image_even_if_a_thumbnail_or_video_frame_comes_last(self):
@@ -84,7 +94,22 @@ class SearchTests(unittest.TestCase):
   metadata={'title':'Painkiller','artist':'Three Days Grace','duration':0,'primary_artist':''}
   song=SimpleNamespace(**metadata,candidates=None,model_dump=lambda **kw: metadata)
   self.assertEqual(asyncio.run(s['match_recording'](song))['track']['id'],'b'*11)
-  self.assertEqual(c,[('Painkiller Three Days Grace','songs')])
+  self.assertEqual(c,[('Three Days Grace Painkiller','songs')])
+ def test_artist_first_miss_still_checks_the_reverse_order(self):
+  from types import SimpleNamespace
+  s,c=self.scope()
+  original=s['YTMusic']
+  class ReverseOnly(original):
+   def search(self,q,filter=None,limit=35):
+    if q=='Three Days Grace Painkiller':
+     c.append((q,filter))
+     return []
+    return super().search(q,filter=filter,limit=limit)
+  s['YTMusic']=ReverseOnly
+  metadata=dict(title='Painkiller',artist='Three Days Grace',duration=0,primary_artist='')
+  song=SimpleNamespace(**metadata,candidates=None,model_dump=lambda **kw:metadata)
+  self.assertEqual(s['find_recording'](song)['id'],'b'*11)
+  self.assertEqual(c,[('Three Days Grace Painkiller','songs'),('Painkiller Three Days Grace','songs')])
  def test_a_short_title_can_match_its_official_video_but_not_a_live_version(self):
   score=self.scope()[0]['recording_score']
   source={'title':'Break','artist':'Three Days Grace','duration':193}

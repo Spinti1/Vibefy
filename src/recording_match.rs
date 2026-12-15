@@ -155,7 +155,7 @@ fn strip_presentation(text: &str) -> String {
     }
 }
 
-fn search_title(title: &str) -> String {
+pub(crate) fn search_title(title: &str) -> String {
     let mut title = strip_presentation(&clean_title(title));
     for suffix in [
         " - us version",
@@ -436,7 +436,7 @@ fn base_score(reference: &Reference, recording: &Recording, full_metadata: bool)
         "tik tok",
         "mashup",
         "edit",
-        "remastered",
+        "demo",
         "super slowed",
         "speed up",
         "slowed down",
@@ -525,7 +525,10 @@ fn base_score(reference: &Reference, recording: &Recording, full_metadata: bool)
     ) {
         return None;
     }
+    let same_master =
+        normalized(title).contains("remaster") == normalized(&reference.title).contains("remaster");
     let mut score = 200
+        + if same_master { 12 } else { 0 }
         + title_score
         + match difference as u32 {
             0..=2 => 100,
@@ -663,6 +666,19 @@ pub fn verified_match(reference: &Reference, recording: &Recording) -> Option<Ma
     Some(Match { score, source })
 }
 
+pub(crate) fn catalogue_queries(reference: &Reference) -> Vec<String> {
+    let title = search_title(&reference.title);
+    let expanded = expanded_credits(reference);
+    let artists = &expanded.as_ref().unwrap_or(reference).artists;
+    let lead = artists.first().map_or("", String::as_str).trim();
+    let mut queries = vec![
+        format!("{lead} {title}").trim().to_owned(),
+        format!("{title} {lead}").trim().to_owned(),
+    ];
+    queries.dedup();
+    queries
+}
+
 pub fn search_queries(reference: &Reference) -> Vec<String> {
     let title = search_title(&reference.title);
     let expanded = expanded_credits(reference);
@@ -710,6 +726,15 @@ mod release_update_tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn lookup_prefers_artist_first_and_retains_title_first_fallback() {
+        let mut song = reference();
+        song.title = "Song 2 - 2019 Remaster".into();
+        assert_eq!(catalogue_queries(&song), ["Artist Song 2", "Song 2 Artist"]);
+        song.title = "Song 2 (Live)".into();
+        assert_eq!(catalogue_queries(&song)[0], "Artist Song 2 (Live)");
+    }
+
     #[test]
     fn joined_import_credits_are_checked_against_separate_catalogue_artists() {
         for label in ["Artist, Guest", "Artist feat. Guest", "Artist ft Guest"] {

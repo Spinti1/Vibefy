@@ -985,20 +985,25 @@ async fn sync(
             jobs.spawn(async move {
                 let search = crate::music::Client::new(http);
                 let query = format!("{} {}", track.title, track.artist_names());
-                let primary_query = format!(
-                    "{} {}",
-                    crate::audio_match::clean_title(&track.title),
-                    track.artists.first().map_or("", |artist| artist.name.as_str()),
+                let orders = crate::recording_match::catalogue_queries(
+                    &crate::player::recording_reference(&track),
                 );
+                // The normal Search page also fetches clips and artwork.
+                // Only pay that cost if the songs shelf cannot identify the track.
+                for words in &orders {
+                    let Ok(songs) = search.playback_songs(words).await else { break };
+                    if let Some(found) = crate::playlist_tools::choose_recording(&track, &songs) {
+                        return Ok((track.uri, Some(found)));
+                    }
+                }
+                let primary_query = orders.last().unwrap_or(&query);
                 let mut matched = None;
                 let mut failure = None;
                 let mut succeeded = false;
-                let mut queries = vec![
-                    (&query, crate::music::Filter::Songs),
-                    (&query, crate::music::Filter::All),
-                ];
-                if primary_query != query {
-                    queries.push((&primary_query, crate::music::Filter::Songs));
+                let mut queries = vec![(&query, crate::music::Filter::All)];
+                if primary_query != &query {
+                    queries.push((&query, crate::music::Filter::Songs));
+                    queries.push((primary_query, crate::music::Filter::All));
                 }
                 for (words, filter) in queries {
                     let results = match search.search(words, filter, None).await {

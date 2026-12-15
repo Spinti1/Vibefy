@@ -84,7 +84,8 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
             });
         if session.host && !state.invite.is_empty() {
             let mut invite = state.invite.clone();
-            if let Ok(code) = crate::jam::parse_invite(&invite) {
+            let code = crate::jam::parse_invite(&invite).ok();
+            if let Some(code) = &code {
                 ui.label(
                     egui::RichText::new(format!("{}  {}  {}", &code[..4], &code[4..8], &code[8..]))
                         .size(24.0)
@@ -98,11 +99,20 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
                     .desired_width(ui.available_width())
                     .interactive(false),
             );
-            if theme::soft_button(ui, &app.palette, Some(Icon::Copy), "Copy invitation", false)
-                .clicked()
-            {
-                ui.ctx().copy_text(invite);
-            }
+            ui.horizontal_wrapped(|ui| {
+                for (label, text) in [("Copy link", Some(invite)), ("Copy code", code)] {
+                    let Some(text) = text else { continue };
+                    let id = ui.id().with(("jam-copy", label));
+                    let now = ui.input(|input| input.time);
+                    let copied = ui.data(|data| data.get_temp::<f64>(id)).is_some_and(|until| until > now);
+                    if theme::soft_button(ui, &app.palette, Some(Icon::Copy),
+                        if copied { "Copied!" } else { label }, false).clicked() {
+                        ui.ctx().copy_text(text);
+                        ui.data_mut(|data| data.insert_temp(id, now + 1.5));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1550));
+                    }
+                }
+            });
             ui.small("Send the link or code privately. Everyone streams on their own device.");
         }
         if !state.queue.is_empty() {

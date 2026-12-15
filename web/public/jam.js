@@ -60,7 +60,20 @@
  $('jam-host').onclick=async()=>{leave(false);if(window.vibefyDeviceSync&&!await pauseConnectForJam())return;state.wasStarting=true;controls(true);status('Creating session…');try{usingDirect=false;welcomed=false;let res;try{res=await fetch(BASE+'/rooms',{method:'POST',signal:AbortSignal.timeout(12000)});}catch{}if(!res||res.status===429||res.status>=500){usingDirect=true;res=await fetch(DIRECT+'/rooms',{method:'POST',signal:AbortSignal.timeout(12000)});}if(!res.ok)throw Error('Cannot create a Jam right now. Try again later.');const p=await res.json();code=parse(p.code);if(!/^[a-f0-9]{64}$/.test(p.host_token))throw Error('Invalid Jam response');token=p.host_token;host=true;stopping=false;attempt=0;$('jam-invite').value=inviteOrigin+'/web?jam='+code;$('jam-invite-row').hidden=false;connect();}catch(e){leave(false);status(e.message);}};
  $('jam-join').onclick=async()=>{let next;try{next=parse($('jam-code').value);}catch{return status('Paste a Vibefy invitation link or its 12-character code.');}leave(false);if(window.vibefyDeviceSync&&!await pauseConnectForJam())return;state.wasStarting=true;controls(true);code=next;usingDirect=false;welcomed=false;stopping=false;attempt=0;controls(true);status('Connecting…');connect();};
  $('jam-leave').onclick=()=>leave();
- $('jam-copy').onclick=async()=>{try{await navigator.clipboard.writeText($('jam-invite').value);status(`Invitation copied · code ${code.match(/.{4}/g).join('-')}`);}catch{status('Select the invitation and copy it.');}};
+ async function copyInvite(onlyCode){
+  if(!host||!valid(code))return;
+  const input=$('jam-invite'),invite=input.value;
+  try{
+   await navigator.clipboard.writeText(onlyCode?code:invite);
+   status(onlyCode?'Code copied':'Link copied');
+  }catch{
+   input.focus();input.select();
+   if(onlyCode)input.setSelectionRange(invite.length-code.length,invite.length);
+   status(onlyCode?'Copy the selected code.':'Copy the selected link.');
+  }
+ }
+ $('jam-copy').onclick=()=>copyInvite(false);
+ if($('jam-copy-code'))$('jam-copy-code').onclick=()=>copyInvite(true);
  state.leave=leave;state.changed=broadcast;
  state.join=invite=>{let next;try{next=parse(invite);}catch{return false;}if(state.active&&code===next)return true;$('jam-code').value=next;$('jam-join').onclick();return true;};
  state.addMany=tracks=>{if(!state.following||socket?.readyState!==WebSocket.OPEN)return 0;const items=tracks.map(local).filter(Boolean).slice(0,40);while(items.length&&JSON.stringify({type:'add_many',tracks:items}).length>23000)items.pop();if(items.length)send({type:'add_many',tracks:items});return items.length;};

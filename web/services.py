@@ -82,6 +82,12 @@ def soundcloud_search(query):
     return {"tracks": tracks}
 
 
+def studio_title(value):
+    """Remove a reissue label only when it describes the entire suffix."""
+    return re.sub(r"\s*(?:[-–—]|[\[(])\s*(?:(?:19|20)\d{2}\s*[-–—]?\s*)?(?:digitally\s+|digital\s+|stereo\s+)?remaster(?:ed)?(?:\s+(?:in\s+)?(?:19|20)\d{2})?(?:\s+version)?\s*[\])]?$",
+                  "", value, flags=re.IGNORECASE)
+
+
 def recording_score(source, candidate):
     import unicodedata
 
@@ -104,6 +110,8 @@ def recording_score(source, candidate):
         value = re.sub(r"\s*[\[(]\s*(?:feat\.?|ft\.?|featuring)\s+[^)\]]+[)\]]", "", value, flags=re.IGNORECASE)
         value = re.sub(r"\s+(?:[\[(]|[-–—])?\s*(?:(?:official\s+)?(?:music\s+video|video|audio|lyrics?(?:\s+video)?|visuali[sz]er)|videoclip oficial)(?:\s+(?:HD|4K|HQ))?\s*[\])]?[\s]*$",
                        "", value, flags=re.IGNORECASE)
+        # A reissue year is not a song number. Keep remix/live labels intact.
+        value = studio_title(value)
         return terms(value), credit
 
     a, _ = title_terms(source["title"])

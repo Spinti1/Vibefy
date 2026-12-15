@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from ytmusicapi import YTMusic
-from services import spotify_page, soundcloud_search, recording_score
+from services import spotify_page, soundcloud_search, recording_score, studio_title
 from search_quality import describe, normalize, rank_tracks, view_count
 from unreleased_world import load_catalogue as load_unreleased_catalogue, load_detail as load_unreleased_detail
 from pydantic import BaseModel, Field
@@ -230,16 +230,19 @@ def best_recording(source, tracks):
 
 def find_recording(song):
     source = song.model_dump(exclude={"candidates"})
-    key = ("recording-match-v4", *(source[field] for field in MatchSong.model_fields))
+    key = ("recording-match-v5", *(source[field] for field in MatchSong.model_fields))
 
     def load():
         music = YTMusic(requests_session=False)
         query = f"{song.title} {song.primary_artist or song.artist}".strip()[:160]
+        base_title = studio_title(song.title)
+        studio_query = f"{base_title} {song.primary_artist or song.artist}".strip()[:160]
         best = (0, None)
         original = (0, None)
         previous = getattr(song, "previous", None) if getattr(song, "refresh", False) else None
         failed = False
-        queries = dict.fromkeys(((query, "songs"), (query, None), (query, "videos"),
+        lead_query = f"{song.primary_artist or song.artist} {base_title}".strip()[:160]
+        queries = dict.fromkeys(((lead_query, "songs"), (studio_query, "songs"), (query, "songs"), (query, None), (query, "videos"),
                                  (song.title.strip()[:160], "videos")))
         for words, category in queries:
             try:
