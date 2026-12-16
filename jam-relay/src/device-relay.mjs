@@ -117,7 +117,7 @@ export class DeviceSession extends DurableObject {
 
   broadcast() {
     const peers = this.devices();
-    const devices = [...peers.values()].map(({ id, name }) => ({ id, name }));
+    const devices = [...peers.values()].map(({ id, name, kind }) => ({ id, name, kind }));
     const output = peers.get(this.session.output);
     const outputSeenAt = output?.resumeOutput ? output.lastSeen : undefined;
     const now = Date.now();
@@ -160,7 +160,7 @@ export class DeviceSession extends DurableObject {
       const name = typeof message.name === 'string' ? message.name.slice(0, 60) : 'Vibefy';
       const localTracks = Array.isArray(message.localTracks) ? message.localTracks.slice(0, 500)
         .filter(id => typeof id === 'string' && /^local:[a-f0-9]{64}$/.test(id)) : [];
-      socket.serializeAttachment({ id: message.id, name, localTracks, compact: message.compact === true, resumeOutput: message.resumeOutput === true, window: Date.now(), lastSeen: Date.now(), messages: 0 });
+      socket.serializeAttachment({ id: message.id, name, kind: ['phone','desktop'].includes(message.kind) ? message.kind : undefined, localTracks, compact: message.compact === true, resumeOutput: message.resumeOutput === true, window: Date.now(), lastSeen: Date.now(), messages: 0 });
       // The room may have restarted without receiving the old socket's close event.
       const state = this.session;
       if (state.output && !this.devices().has(state.output) && (state.playing || state.handoff?.device !== null)) {
@@ -177,6 +177,14 @@ export class DeviceSession extends DurableObject {
     if (++peer.messages > 30) return socket.close(1008, 'Too many commands');
     peer.lastSeen = now;
     socket.serializeAttachment(peer);
+    if (message?.type === 'rename') {
+      if (typeof message.name !== 'string') return;
+      const name = Array.from(message.name.trim().replace(/[\u0000-\u001f\u007f]/g, '')).slice(0, 32).join('');
+      if (!name || name === peer.name) return;
+      socket.serializeAttachment({ ...peer, name });
+      this.broadcast();
+      return;
+    }
     if (message?.type === 'taste-changed') {
       // Only a hint within this account. Never forward a user-supplied payload.
       if (peer.lastTaste && now - peer.lastTaste < 5000) return;

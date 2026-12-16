@@ -549,6 +549,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gettext(locale, "Discord Rich Presence"),
             gettext(locale, "Share the current song, artist, artwork and progress with Discord Desktop. Pausing hides the activity."),
         ).when(cfg!(windows)),
+        RowText::new("Crossfade", "Overlap prepared songs when the queue advances automatically."),
     ];
     if section_matches(&needle, &playback, &playback_rows) {
         any_visible = true;
@@ -580,13 +581,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             locale,
-                            egui::TextEdit::singleline(&mut app.settings.device_name)
+                            egui::TextEdit::singleline(&mut app.settings.device_name).char_limit(32)
                                 .font(theme::regular(14.0))
                                 .frame(egui::Frame::NONE)
                                 .desired_width(200.0),
                         )
                     })
                     .inner;
+                if response.lost_focus() && let Some(s) = &mut app.device_sync {
+                    s.rename(&app.settings.device_name);
+                }
                 if response.changed() {
                     changed = true;
                     playback_dirty = true;
@@ -628,6 +632,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     changed = true;
                     playback_dirty = true;
                 }
+            });
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[20], |ui| {
+                let slider=egui::Slider::new(&mut app.settings.crossfade_seconds,0..=12)
+                    .custom_formatter(|n,_| if n == 0. { "Off".into() } else { format!("{n:.0} s") });
+                if ui.add(slider).changed() { changed=true; playback_dirty=true; }
             });
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[5], |ui| {
                 if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed() {

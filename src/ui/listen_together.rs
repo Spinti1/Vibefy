@@ -69,7 +69,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(8.0);
     }
     if let Some(session) = &app.addons.jam {
-        let state = session.shared.lock().unwrap();
+        let mut state = session.shared.lock().unwrap();
         Frame::new()
             .fill(app.palette.accent.gamma_multiply(0.08))
             .stroke(Stroke::new(1.0, app.palette.accent.gamma_multiply(0.25)))
@@ -83,6 +83,13 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
                 ));
             });
         if session.host && !state.invite.is_empty() {
+            #[cfg(windows)]
+            if app.discord_presence.enabled {
+                ui.checkbox(&mut state.discord_invite, "Listen Along on Discord");
+                if state.discord_invite {
+                    ui.small("Anyone who sees your Discord activity can join this Jam.");
+                }
+            }
             let mut invite = state.invite.clone();
             let code = crate::jam::parse_invite(&invite).ok();
             if let Some(code) = &code {

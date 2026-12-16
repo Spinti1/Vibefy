@@ -237,7 +237,7 @@ impl App {
                     self.settings_dirty = true;
                     crate::device_sync::Session::new_id()
                 }).clone();
-                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, self.waker.clone()));
+                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, self.waker.clone(), &self.settings.device_name));
             }
         }
         let Some(session) = self.device_sync.as_mut() else { return; };

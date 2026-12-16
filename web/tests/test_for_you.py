@@ -60,6 +60,41 @@ class Recommendations(unittest.TestCase):
             music.return_value.get_song.return_value={"playabilityStatus":{"status":"UNPLAYABLE"}}
             self.assertEqual(for_you.catalog(Profile({"events":[SOURCE]}),[],lambda k,t,f:f(),lambda row:row,0),[])
 
+    def test_automatic_mix_after_import_with_unavailable_catalog(self):
+        app = FastAPI()
+        async def offline(_):
+            raise for_you.HTTPException(503)
+        for_you.register(app, offline, None, None)
+        client = TestClient(app)
+        source = dict(SOURCE, song="spotify:" + "A" * 22, recording="abcdefghijk", seconds=30, position=30)
+        source.pop("age")
+        snapshot = dict(prefs={}, rev=11, events=[source], ready=True, cache={"mixes":[]})
+        with patch.object(for_you, "verified_account", AsyncMock(return_value="real")), patch.object(
+                for_you, "stats_store", AsyncMock(return_value=snapshot)) as db:
+            result = client.post("/api/for-you", json={}, headers={"Authorization":"Bearer test1234"}).json()
+            self.assertEqual(result["mixes"][0]["name"], "Daily Mix 1")
+            self.assertEqual(result["mixes"][0]["ids"], ["abcdefghijk"])
+            self.assertEqual(db.await_args.args[2]["cmd"], "cache")
+            self.assertEqual(db.await_args.args[2]["account"], "real")
+
+    def test_no_mix_from_short_skips_or_another_account(self):
+        for events in [[], [dict(SOURCE, seconds=4, position=4, skip=True)]]:
+            self.assertEqual(list(for_you.heard_recordings(Profile({"events":events}))), [])
+
+    def test_old_import_finds_the_album_track_by_title_and_checks_availability(self):
+        song = dict(SOURCE, song="spotify:" + "A" * 22)
+        p = Profile({"events":[song]})
+        with patch.object(for_you, "YTMusic") as music:
+            client = music.return_value
+            client.search.side_effect = lambda text, **kw: [TRACK] if text == "Band A" else []
+            client.get_song.return_value = {"playabilityStatus":{"status":"OK"},
+                                           "videoDetails":{"videoId":TRACK["id"], "lengthSeconds":"180"}}
+            pool = for_you.catalog(p, [], lambda k,t,f:f(), lambda row:row, 0)
+            p.resolve(pool)
+            self.assertEqual(p.plays[TRACK["id"]], 1)
+            self.assertEqual(build(p,pool,DAY,"test")[0]["name"], "Daily Mix 1")
+            client.get_song.assert_called_once_with(TRACK["id"])
+
     def test_identity(self):
         app=FastAPI()
         for_you.register(app,None,None,None)

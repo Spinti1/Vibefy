@@ -78,7 +78,7 @@ pub fn parse_invite(text: &str) -> Result<String> {
     Ok(code)
 }
 /// Public album art only. Never relay arbitrary hosts, query tokens or user artwork.
-fn public_cover_url(value: &str) -> Option<String> {
+pub(crate) fn public_cover_url(value: &str) -> Option<String> {
     let url = reqwest::Url::parse(value).ok()?;
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -136,6 +136,7 @@ fn relay_track(mut t: LocalTrack) -> Option<LocalTrack> {
 pub struct Shared {
     pub connected: bool,
     pub host_waiting: bool,
+    pub discord_invite: bool,
     pub status: String,
     pub invite: String,
     pub listeners: usize,

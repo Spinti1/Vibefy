@@ -101,17 +101,15 @@ impl State {
             self.push(e);
         }
     }
-    pub fn note(&mut self, now: &NowPlaying, seq: u64, elapsed: u64, searched: bool) {
+    pub fn note(&mut self, now: &NowPlaying, seq: u64, elapsed: u64, searched: bool, recording: Option<&str>) {
         if !self.active() {
             return;
         }
         if self.current.as_ref().is_none_or(|(s, _, e)| {
-            *s != seq
-                || (now.uri.strip_prefix("vibefy:youtube:") != e["song"].as_str()
-                    && now.uri.strip_prefix("spotify:track:")
-                        != e["song"]
-                            .as_str()
-                            .and_then(|id| id.strip_prefix("spotify:")))
+            *s != seq || !e["song"].as_str().is_some_and(|id| {
+                now.uri.strip_prefix("vibefy:youtube:") == Some(id)
+                    || id.strip_prefix("spotify:").is_some_and(|key| now.uri.strip_prefix("spotify:track:") == Some(key))
+            })
         }) {
             if let Some((_, _, e)) = self.current.take() {
                 self.push(e)
@@ -129,11 +127,14 @@ impl State {
             self.current = Some((seq, 0, e));
         }
         let (_, ms, e) = self.current.as_mut().unwrap();
+        if let Some(video) = recording.filter(|v| crate::addons::valid_video_id(v)) {
+            e["recording"] = json!(video);
+        }
         let before = *ms;
         *ms += elapsed;
         e["seconds"] = json!(*ms / 1000);
         e["position"] = json!(now.position_ms / 1000);
-        if before / 60000 != *ms / 60000 || (before < 5000 && *ms >= 5000) {
+        if before / 60000 != *ms / 60000 || (before < 30000 && *ms >= 30000) || (before < 5000 && *ms >= 5000) {
             let item = e.clone();
             self.push(item);
         }
@@ -222,6 +223,9 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                     ),
                 );
             }
+            if data["retryAfter"].as_u64().unwrap_or_default() > 0 {
+                state.refresh = state.refresh.max(state.allowed_at);
+            }
             if cmd["cmd"] != "events" && data["unchanged"] != true {
                 if data["prefs"]["disabled"] == true || data["prefs"]["private"] == true {
                     state.current = None;
@@ -229,7 +233,8 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                 }
                 state.data = data;
                 state.selected = None;
-                state.refresh = Some(now + Duration::from_secs(21600));
+                let empty = state.data["mixes"].as_array().is_none_or(Vec::is_empty);
+                state.refresh = Some(now + Duration::from_secs(if empty {300} else {21600})).max(state.allowed_at);
             }
             state.warning = false;
         } else {
@@ -253,7 +258,7 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
         return;
     }
     if state.pending.is_empty()
-        && (state.refresh.is_none() || home && !state.options && state.selected.is_none())
+        && (state.refresh.is_none() || (home || state.dirty) && !state.options && state.selected.is_none())
     {
         let force = state.refresh.is_none_or(|due| due <= now);
         if force || state.allowed_at.is_none_or(|at| at <= now) {
@@ -265,7 +270,7 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
             if force || hinted || state.dirty || state.check_at.is_none_or(|at| at <= now) {
                 state.dirty = false;
                 let mut read = json!({"cmd":"read"});
-                if !force {
+                if !force && state.data["mixes"].as_array().is_some_and(|m| !m.is_empty()) {
                     read["known"] = json!(state.data["revision"].as_u64().unwrap_or_default());
                 }
                 state.schedule(read);

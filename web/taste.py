@@ -45,8 +45,9 @@ class Profile:
         skips = Counter()
         for e in reversed(events):
             sid = e["song"]
-            self.tracks.setdefault(sid, e)
-            age = e["age"]
+            if sid not in self.tracks or (e.get("recording") and not self.tracks[sid].get("recording")):
+                self.tracks[sid] = e
+            age = e.get("age", 0)
             weight = 2 ** (-age / 21)
             ratio = e["seconds"] / (e["duration"] or 240)
             if e["seconds"] >= 1:
@@ -78,7 +79,7 @@ class Profile:
                 by_artist.setdefault(key(source["artist"]), []).append(source)
         for t in pool:
             for source in by_artist.get(key(t["artist"]), []):
-                if recording_score(source, t) >= .85:
+                if source.get("recording") == t["id"] or (not source.get("recording") and recording_score(source, t) >= .85):
                     sid = source["song"]
                     self.plays[t["id"]] += self.plays[sid]
                     self.scores[t["id"]] += self.scores[sid]
@@ -152,7 +153,7 @@ def build(profile, candidates, today, account, previous=None):
     for kind, name in profile.sources():
         exact = [t for t in pool if key(t.get(kind)) == key(name)]
         related = [t for t in pool if key(t.get("related")) == key(name) and t not in exact]
-        if number < 6 and exact and (related or kind=="genre") and any(known(t) for t in exact+related):
+        if number < 6 and exact and any(known(t) for t in exact+related):
             number += 1
             add(f"Daily Mix {number}", name + " & related sounds", exact + related, 50, split=True)
         if exact:

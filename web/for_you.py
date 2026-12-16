@@ -4,7 +4,7 @@ import re
 from typing import Literal
 from uuid import UUID
 import httpx
-from fastapi import Request
+from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 from ytmusicapi import YTMusic
 from listening_stats import bearer, verified_account, stats_store, taste_revision
@@ -32,6 +32,7 @@ class Play(BaseModel):
     value: bool = True
     skip: bool = False
     search: bool = False
+    recording: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{11}$")
 
 
 class Preferences(BaseModel):
@@ -47,6 +48,20 @@ class Query(BaseModel):
     events: list[Play] = Field(default_factory=list, max_length=24)
     id: UUID | None = None
     known: int | None = Field(None, ge=0)
+
+
+def heard_recordings(profile):
+    # A real playback checkpoint is stronger evidence than a failed server lookup.
+    # Only use the current account's recent, non-skipped, playable recordings.
+    for sid, count in profile.plays.most_common(60):
+        if not count or sid in profile.banned:
+            continue
+        t = profile.tracks[sid]
+        video = t.get("recording") if sid.startswith("spotify:") else sid
+        if not video or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video):
+            continue
+        yield dict(id=video, title=t["title"], artist=t["artist"], image="",
+                   album=t.get("album",""), genre=t.get("genre",""), duration=t.get("duration",0))
 
 
 def catalog(profile, prior, cached, track, step):
@@ -82,12 +97,8 @@ def catalog(profile, prior, cached, track, step):
 
     existing = {t["id"]: t for t in prior}
     candidates = {}
-    for sid, _ in profile.plays.most_common(30):
-        t = profile.tracks[sid]
-        if sid.startswith("spotify:"):
-            continue
-        candidates[sid] = dict(id=sid, title=t["title"], artist=t["artist"], image="",
-                               album=t["album"], genre=t["genre"], duration=t["duration"])
+    for t in heard_recordings(profile):
+        candidates[t["id"]] = t
     sources = profile.sources()
     if sources:
         kind, seed = sources[step % len(sources)]
@@ -124,6 +135,26 @@ def catalog(profile, prior, cached, track, step):
             except Exception:
                 # Artist details can be missing even when song search succeeds.
                 pass
+    # Resolve a previously imported play without a stored recording once per refresh.
+    # An artist's popular results need not contain the exact album track.
+    from services import recording_score
+    for sid, count in profile.plays.most_common(12):
+        source = profile.tracks[sid]
+        if not count or not sid.startswith("spotify:") or source.get("recording") or sid in profile.banned:
+            continue
+        if not source.get("artist") or any(recording_score(source, t) >= .85 for t in prior):
+            continue
+        query = source["artist"] + " " + source["title"]
+        try:
+            rows = cached(("taste-recording", query), 43200,
+                          lambda: music().search(query, filter="songs", limit=8))
+            best = max((t for row in rows if (t := track(row))),
+                       key=lambda t: recording_score(source, t), default=None)
+            if best and recording_score(source, best) >= .85:
+                candidates = {best["id"]: best, **candidates}
+        except Exception:
+            pass
+        break
     new = [t for sid, t in candidates.items() if sid not in existing]
     new.sort(key=lambda t: profile.plays[t["id"]] == 0)
     batch = new[:12]
@@ -131,6 +162,10 @@ def catalog(profile, prior, cached, track, step):
         outsiders = [t for t in new if key(t["artist"]) != key(seed)]
         selected = batch[:6] + [t for t in outsiders if t not in batch[:6]][:6]
         batch = (selected + [t for t in batch if t not in selected])[:12]
+    # Reserve room for discoveries even with a long listening history.
+    unfamiliar = [t for t in new if t["id"] not in profile.heard]
+    selected = batch[:6] + [t for t in unfamiliar if t not in batch[:6]][:6]
+    batch = (selected + [t for t in batch if t not in selected])[:12]
     for t in checks.map(verify, batch):
         if t:
             existing[t["id"]] = t
@@ -178,20 +213,40 @@ def register(app, worker, cached, track):
                 return data
             now = datetime.now(timezone.utc)
             cache = data.get("cache") or {}
-            if data.get('ready'):
+            if data.get("ready") and cache.get("mixes"):
                 return response(data, cache["pool"], cache["mixes"], delay)
             profile = Profile({**data, "prefs": {}})
             step = cache.get("step", 0)
             pool = cache.get("pool", [])
-            if now.timestamp() - cache.get("at", 0) >= 21600 or not pool:
+            heard = list(heard_recordings(profile))
+            interval = 21600 if cache.get("mixes") and cache.get("step") else 300
+            if profile.sources() and (now.timestamp() - cache.get("at", 0) >= interval or not pool):
                 if now.timestamp() - cache.get("start", 0) >= 7*86400:
-                    pool = []
-                    cache["start"] = now.timestamp()
-                pool = await worker(lambda: catalog(profile, pool, cached, track, step))
-                cache.update(pool=pool, step=step+1, at=now.timestamp())
+                    prior = []
+                else:
+                    prior = pool
+                try:
+                    refreshed = await worker(lambda: catalog(profile, prior, cached, track, step))
+                except HTTPException as error:
+                    if error.status_code not in (502, 503, 504):
+                        raise
+                    refreshed = []
+                if not refreshed and heard:
+                    cache["at"] = now.timestamp()
+                if refreshed:
+                    pool = refreshed
+                    if not prior:
+                        cache["start"] = now.timestamp()
+                    cache.update(step=step+1, at=now.timestamp())
+            # Never discard actual listens when the catalogue is offline or stale.
+            by_id = {t["id"]: t for t in pool}
+            for t in reversed(heard):
+                by_id.setdefault(t["id"], t)
+            pool = list(by_id.values())[-240:]
+            cache["pool"] = pool
             profile.resolve(pool)
             mixes = build(profile, pool, now.date(), owner, cache.get("mixes"))
-            if cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]:
+            if mixes and (cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]):
                 cache.update(mixes=mixes, rev=data["rev"])
                 await store("cache", cache)
             return response(data, pool, mixes, delay)

@@ -72,6 +72,16 @@ test('peer notifications are coalesced and only refresh a visible home',async()=
  x.dom['home-view'].hidden=false;x.window.vibefyTaste.refresh();await next();
  assert.equal(calls.length,2);
 });
+test('a normal play reports at 30 seconds and an empty shelf retries without user action',async()=>{
+ const x=setup();await next();
+ for(let i=0;i<=31;i++)x.step(i);
+ x.handlers.tick();await next();
+ assert.equal(x.requests.at(-1).body.events[0].seconds,30);
+ x.advance(300001);x.handlers.tick();await next();
+ assert.equal(x.requests.at(-1).body.cmd,'read');
+ assert.equal(x.requests.at(-1).body.known,undefined);
+});
+
 test('a budget delay pauses fast sync but keeps the six hour refresh',async()=>{
  const x=setup();await next();const calls=[];
  x.account.forYou=async body=>{calls.push(body);return {unchanged:true,retryAfter:21600}};

@@ -123,8 +123,28 @@
     renderOutput();
     command('transfer', {device: target});
   }
+  const nameKey = 'vibefy-connect-name';
+  const fallbackName = (window.vibefyNativeInfo?.platform === 'android' || window.VibefyMobile)
+    ? 'Vibefy Android' : window.vibefyPhone ? 'Phone browser' : 'Desktop browser';
+  let ownName = fallbackName;
+  try { ownName = localStorage.getItem(nameKey) || fallbackName; } catch {}
+  for(const field of ['phone-connect-name','web-connect-name']){
+    const input = document.getElementById(field);
+    if(!input)continue;
+    input.value=ownName;
+    input.form.onsubmit = event => {
+      event.preventDefault();
+      ownName = input.value.trim().slice(0,32) || fallbackName;
+      try { localStorage.setItem(nameKey,ownName); } catch { status.textContent='Name could not be saved.'; }
+      for(const field of ['phone-connect-name','web-connect-name']){
+        const other=document.getElementById(field); if(other)other.value=ownName;
+      }
+      if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:'rename',name:ownName}));
+      input.blur();renderOutput();
+    };
+  }
   function deviceName(peer) {
-    if (peer.id === id) return 'This phone';
+    if (peer.id === id) return ownName===fallbackName?'This phone': ownName+' (this phone)';
     const name = peer.name || 'Device';
     return peers.some(p => p.id !== peer.id && p.name === peer.name)
       ? name + ' · ' + peer.id.slice(-4).toUpperCase() : name;
@@ -241,8 +261,7 @@
       ws.onopen = () => {
         if (ws !== socket) return;
         heartbeat = setInterval(() => probeConnection(ws), 10000);
-        ws.send(JSON.stringify({ type: 'hello', id, compact: true, resumeOutput: mayResume(), name: (window.vibefyNativeInfo?.platform === 'android' || window.VibefyMobile) ? 'Vibefy Android' :
-          window.vibefyPhone ? 'Phone browser' : 'Desktop browser' }));
+        ws.send(JSON.stringify({ type: 'hello', id, compact: true, resumeOutput: mayResume(), kind: mobile() ? 'phone' : 'desktop', name: ownName }));
       };
       ws.onmessage = event => {
         if (ws !== socket) return;
@@ -456,7 +475,7 @@
       // A phone paired with another phone may be driving wired speakers.
       // Keep the existing automatic handoff to a computer.
       const other = peers.find(peer => peer.id !== id);
-      if (/^(Vibefy Android|Phone browser)$/.test(other?.name)) return;
+      if (other?.kind === 'phone' || (!other?.kind && /^(Vibefy Android|Phone browser)$/.test(other?.name))) return;
       command('leave-output');
     },
     notifyTaste() {

@@ -4,6 +4,18 @@
  const prefs={reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,compactRows:false,autoNext:true,rememberQueue:true,lyricsSize:24};
  try{const saved=JSON.parse(localStorage.getItem(key)||'{}');for(const k of ['reducedMotion','compactRows','autoNext','rememberQueue'])if(typeof saved[k]==='boolean')prefs[k]=saved[k];if(Number.isFinite(saved.lyricsSize))prefs.lyricsSize=Math.max(18,Math.min(40,saved.lyricsSize));}catch{}
  window.vibefyPreferences=prefs;
+ const fade=$('pref-crossfade'),nativeFade=window.vibefyNativeInfo?.crossfade;
+ if(fade&&(nativeFade||(!window.vibefyNativeInfo&&typeof Audio==='function'&&(()=>{const a=new Audio();a.volume=0;return a.volume===0})()))){
+  $('crossfade-row').hidden=false;
+  try{const seconds=JSON.parse(localStorage.getItem(key)||'{}').crossfade;
+   if(Number.isInteger(seconds))fade.value=Math.max(0,Math.min(12,seconds));}catch{}
+  const renderFade=()=>{$('pref-crossfade-value').textContent=Number(fade.value)?fade.value+' s':'Off'};
+  const applyFade=()=>{
+   prefs.crossfade=Number(fade.value)||0;renderFade();
+   if(nativeFade)window.VibefyMobile?.postMessage(JSON.stringify({action:'nativeMedia',command:'crossfade',seconds:prefs.crossfade}));
+  };
+  fade.oninput=renderFade;fade.onchange=()=>{applyFade();save()};applyFade();
+ }
  if(window.vibefyNativeInfo?.levelAudio && window.VibefyMobile?.postMessage){
   const level=$('pref-levelAudio');
   $('level-audio-row').hidden=false;

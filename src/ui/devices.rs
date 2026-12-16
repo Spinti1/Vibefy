@@ -566,6 +566,19 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         }
                         ui.separator();
                         ui.strong("Vibefy Connect");
+                        let mut renamed = false;
+                        if let Some(session) = &mut app.device_sync {
+                            ui.horizontal(|ui| {
+                                let edit=ui.add(egui::TextEdit::singleline(&mut session.name_input)
+                                    .hint_text("This PC").char_limit(32).desired_width(140.));
+                                if ui.small_button("Rename").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                    session.rename(&session.name_input.clone());
+                                    app.settings.device_name = session.name_input.clone();
+                                    renamed = true;
+                                }
+                            });
+                        }
+                        if renamed { app.mark_settings_dirty(); }
                         if let Some(session) = &app.device_sync {
                             if session.snapshot().is_none() {
                                 ui.small(session.status());
@@ -579,7 +592,7 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 let state = &snapshot.state;
                                 let output = snapshot.devices.iter().find(|device| state.output.as_deref() == Some(&device.id));
                                 let local = |device: &crate::device_sync::Device| {
-                                    if device.id == session.id { "this PC".to_owned() } else { device.name.clone() }
+                                    if device.id == session.id { format!("{} (this PC)",device.name) } else { device.name.clone() }
                                 };
                                 let offline = state.output.is_some() && output.is_none();
                                 let message = if offline {

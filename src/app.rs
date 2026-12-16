@@ -2065,10 +2065,14 @@ impl App {
                     .and_then(|cached| cached.album.as_ref())
                     .map(|album| album.id.clone()),
                 show_id: None,
-                art_url: track.art_url.clone().or_else(|| self.local_art(&track.uri)),
+                art_url: track.art_url.clone().or_else(|| track.cover_url.clone())
+                    .or_else(|| cached.and_then(|t| t.image(640)).map(str::to_owned))
+                    .or_else(|| self.local_art(&track.uri)),
                 art_small: track
                     .art_small_url
                     .clone()
+                    .or_else(|| track.cover_url.clone())
+                    .or_else(|| cached.and_then(|t| t.image(300)).map(str::to_owned))
                     .or_else(|| track.art_url.clone())
                     .or_else(|| self.local_art(&track.uri)),
                 duration_ms: self.local.playback_duration_ms(),
@@ -4603,7 +4607,13 @@ impl App {
         #[cfg(windows)]
         {
             let mut presence = std::mem::take(&mut self.discord_presence);
-            presence.tick(|| self.now_playing(), ctx);
+            presence.tick(|| self.now_playing(), || {
+                let session = self.addons.jam.as_ref().filter(|s| s.host)?;
+                let state = session.shared.lock().ok()?;
+                if !state.connected || !state.discord_invite { return None; }
+                let code = crate::jam::parse_invite(&state.invite).ok()?;
+                Some(format!("https://vibefy-neon.vercel.app/web?jam={code}"))
+            }, ctx);
             self.discord_presence = presence;
         }
         self.tick_peek(ctx);
@@ -14191,7 +14201,8 @@ impl App {
         );
         if let Some((elapsed, new_play)) = sample {
             let searched=matches!(self.page(),Page::Search);
-            self.personal.recommendations.note(now,self.local.track_sequence,elapsed,searched);
+            self.personal.recommendations.note(now,self.local.track_sequence,elapsed,searched,
+                self.local.source.as_ref().map(|source| source.youtube_id.as_str()));
             let playlist = self.playing_context_uri()
                 .filter(|uri| uri.starts_with("local-collection:") || uri.starts_with("spotify:playlist:"))
                 .zip(self.playing_from().map(|source| source.name));
@@ -14797,6 +14808,7 @@ pub fn engine_config(
         normalisation: settings.normalisation,
         autoplay: settings.autoplay,
         gapless: settings.gapless,
+        crossfade_seconds: settings.crossfade_seconds.min(12),
         buffer_ms: settings.audio_buffer_ms,
         audio_device: settings
             .audio_device

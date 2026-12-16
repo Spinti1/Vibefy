@@ -11,6 +11,7 @@ const PREFERENCE: &str = "discord-presence.enabled";
 
 #[derive(Clone, Debug)]
 struct Song {
+    invite: Option<String>,
     title: String,
     artist: String,
     image: String,
@@ -20,7 +21,8 @@ struct Song {
 
 impl Song {
     fn same_activity(&self, other: &Self) -> bool {
-        self.title == other.title
+        self.invite == other.invite
+            && self.title == other.title
             && self.artist == other.artist
             && self.image == other.image
             && self.duration == other.duration
@@ -34,6 +36,12 @@ impl Song {
             "timestamps":{"start":self.start},
             "buttons": [{"label": "Vibefy on GitHub", "url": "https://github.com/Spinti1/Vibefy"}]
         });
+        if let Some(url) = &self.invite {
+            value["buttons"] = json!([
+                {"label":"Listen Along", "url":url},
+                {"label":"Vibefy on GitHub","url":"https://github.com/Spinti1/Vibefy"}
+            ]);
+        }
         if !self.artist.is_empty() {
             value["state"] = json!(self.artist);
         }
@@ -46,21 +54,44 @@ impl Song {
 
 // Never send file paths, private playlist URLs or signed image parameters.
 fn public_cover(image: &str) -> Option<String> {
-    let url = reqwest::Url::parse(image).ok()?;
+    let mut url = reqwest::Url::parse(image.trim()).ok()?;
+    // Only resize public CDN images. Never forward a signed query to Discord.
+    if url.query().is_some()
+        && matches!(url.host_str()?, "i.ytimg.com" | "img.youtube.com")
+        && url.path().starts_with("/vi/")
+        && url.path().ends_with(".jpg")
+    {
+        url.set_query(None);
+    }
+    if url.host_str() == Some("api.juicevault.xyz") && url.as_str().len() <= 256 {
+        return crate::jam::public_cover_url(url.as_str());
+    }
     (url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && image.len() <= 256
+        && url.as_str().len() <= 256
         && matches!(
             url.host_str()?,
             "i.scdn.co"
                 | "i.ytimg.com"
                 | "lh3.googleusercontent.com"
                 | "yt3.ggpht.com"
+                | "yt3.googleusercontent.com"
+                | "lh4.googleusercontent.com"
+                | "lh5.googleusercontent.com"
+                | "lh6.googleusercontent.com"
+                | "img.youtube.com"
+                | "i1.sndcdn.com"
+                | "i2.sndcdn.com"
                 | "is1-ssl.mzstatic.com"
+                | "is2-ssl.mzstatic.com"
+                | "is3-ssl.mzstatic.com"
+                | "is4-ssl.mzstatic.com"
+                | "is5-ssl.mzstatic.com"
+                | "is6-ssl.mzstatic.com"
         ))
     .then(|| url.to_string())
 }
@@ -101,6 +132,7 @@ impl Presence {
     pub(crate) fn tick(
         &mut self,
         now: impl FnOnce() -> Option<crate::app::NowPlaying>,
+        invite: impl FnOnce() -> Option<String>,
         ctx: &egui::Context,
     ) {
         if !self.enabled {
@@ -146,12 +178,14 @@ impl Presence {
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
                     Song {
+                        invite: invite(),
                         title: track.title.chars().take(120).collect(),
                         artist: artist.chars().take(120).collect(),
                         image: track
                             .art_url
                             .as_deref()
                             .and_then(public_cover)
+                            .or_else(|| track.art_small.as_deref().and_then(public_cover))
                             .unwrap_or_else(|| LOGO.to_owned()),
                         start: now
                             .saturating_sub(Duration::from_millis(track.position_ms.into()))
@@ -270,9 +304,18 @@ mod tests {
     fn listening_activity_uses_song_clock_and_only_public_covers() {
         assert!(public_cover("https://i.scdn.co/image/abc").is_some());
         assert!(public_cover("https://i.scdn.co/image/abc?token=private").is_none());
+        assert_eq!(
+            public_cover("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg?sqp=abc").as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
+        assert!(public_cover("https://is4-ssl.mzstatic.com/image/art.jpg").is_some());
+        assert!(public_cover("https://lh3.googleusercontent.com.evil.example/a").is_none());
+        assert!(public_cover("https://api.juicevault.xyz/cdn/art.jpg").is_some());
+        assert!(public_cover("https://api.juicevault.xyz/account").is_none());
         assert!(public_cover("file:///private/cover.png").is_none());
         let song = Song {
             title: "Example".into(),
+            invite: None,
             artist: "Artist".into(),
             image: LOGO.into(),
             start: 1000,
@@ -280,6 +323,13 @@ mod tests {
         };
         let activity = song.activity();
         assert_eq!(activity["type"], 2);
+        assert_eq!(activity["buttons"].as_array().unwrap().len(), 1);
+        let shared = Song {
+            invite: Some("https://vibefy-neon.vercel.app/web?jam=ABCDEFGHJKLM".into()),
+            ..song.clone()
+        };
+        assert!(!song.same_activity(&shared));
+        assert_eq!(shared.activity()["buttons"][0]["label"], "Listen Along");
         assert_eq!(activity["timestamps"]["end"], 1240);
         assert!(song.same_activity(&Song {
             start: 1001,

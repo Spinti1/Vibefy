@@ -1,0 +1,36 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const source=require('fs').readFileSync(require('path').join(__dirname,'../public/player.js'),'utf8');
+function player(){
+ const created=[];
+ const ctx={audio:{duration:90,currentTime:88,readyState:4,volume:.8},preferredVolume:80,
+  window:{vibefyPreferences:{crossfade:4}},navigator:{},embedded:{},soundcloud:{},
+  index:0,queue:[{id:'jv:a'},{id:'jv:b'},{id:'jv:c'}],playOrder:()=>[0,2,1],current:()=>ctx.queue[0],
+  setInterval:()=>1,clearInterval:()=>{},
+  Audio:class{
+   constructor(){created.push(this);this.duration=100;this.currentTime=0;this.readyState=4}
+   play(){this.paused=false;return Promise.resolve()}
+   pause(){this.paused=true}
+   removeAttribute(){}
+   load(){}
+  }};
+ const a=source.indexOf('let overlap=null;');
+ vm.runInNewContext(source.slice(a,source.indexOf('if(!window.vibefyNativePlayback){',a)),ctx);
+ return {ctx,created};
+}
+test('direct overlap follows shuffled order and immediately restores volume on pause',()=>{
+ const {ctx,created}=player();ctx.blendNext();
+ assert.ok(created[0].src.endsWith('/c'));
+ created[0].currentTime=2;ctx.blendNext();
+ assert.equal(ctx.audio.volume,.4);assert.equal(created[0].volume,.4);
+ ctx.audio.paused=true;ctx.blendNext();
+ assert.equal(ctx.audio.volume,.8);assert.ok(created[0].paused);
+});
+test('disabled, Jam, and unsupported destinations do not open another stream',()=>{
+ const {ctx,created}=player();
+ ctx.window.vibefyPreferences.crossfade=0;ctx.blendNext();
+ ctx.window.vibefyPreferences.crossfade=5;ctx.window.vibefyJam={active:true};ctx.blendNext();
+ ctx.window.vibefyJam.active=false;ctx.queue[2]={id:'abcdefghijk'};ctx.blendNext();
+ assert.equal(created.length,0);assert.equal(ctx.audio.volume,.8);
+});

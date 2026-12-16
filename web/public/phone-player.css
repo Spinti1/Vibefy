@@ -319,3 +319,5 @@
   body:not(.reduce-motion) .track-play {transition:transform 115ms ease-out}
   body:not(.reduce-motion) .phone-track-change {animation:phone-track-change 200ms ease-out}
 }
+
+.connect-rename{display:flex;gap:8px;align-items:center;margin:10px 0}.connect-rename input{min-width:0;flex:1;background:transparent;border:1px solid currentColor;border-radius:12px;padding:8px 10px;color:inherit;font:inherit;font-size:16px}

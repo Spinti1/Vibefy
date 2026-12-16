@@ -59,6 +59,12 @@ test('network loss never grants a second output before the original device confi
   const phone = await connect('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', true);
   assert.equal(phone.inbox.at(-1).state.output, desktop.id);
   assert.equal(phone.inbox.at(-1).state.queue[0].id, 'abcdefghijk');
+  const beforeRename=room.session.revision;
+  await room.webSocketMessage(phone.socket,JSON.stringify({type:'rename',name:'  Speakers  ',id:desktop.id}));
+  assert.equal(desktop.inbox.at(-1).devices.find(d=>d.id===phone.id).name,'Speakers');
+  assert.equal(desktop.inbox.at(-1).devices.find(d=>d.id===desktop.id).name,'Vibefy');
+  assert.equal(room.session.revision,beforeRename);
+  assert.equal(room.session.output,desktop.id);
   await phone.command('volume', { volume: 32 });
   assert.equal(phone.inbox.at(-1).state.volume, 32);
   assert.equal(Object.hasOwn(phone.inbox.at(-1).state, 'queue'), false);

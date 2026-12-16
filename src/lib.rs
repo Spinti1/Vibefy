@@ -7,6 +7,7 @@ pub mod app;
 mod offline_audio;
 #[cfg(windows)]
 mod discord_presence;
+mod crossfade;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod audio_match;

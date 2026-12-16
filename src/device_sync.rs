@@ -205,7 +205,14 @@ struct Shared {
     needs_google: bool,
 }
 
+fn device_label(text: &str) -> String {
+    let name: String = text.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    if name.is_empty() || name == "Vibefy" { "Vibefy Windows".into() } else { name }
+}
+
 pub(crate) struct Session {
+    pub name_input: String,
+    label: Arc<Mutex<String>>,
     pub id: String,
     shared: Arc<Mutex<Shared>>,
     sender: mpsc::SyncSender<Value>,
@@ -236,7 +243,7 @@ impl Session {
             "devices": [], "now": 0
         })).unwrap();
         let session = Self {
-            id: Self::new_id(), shared: Arc::new(Mutex::new(Shared {
+            name_input: String::new(), label: Default::default(), id: Self::new_id(), shared: Arc::new(Mutex::new(Shared {
                 snapshot: Some(snapshot), ..Shared::default()
             })), sender, stop: Arc::new(AtomicBool::new(false)), applied: None, released: None, pause_requested: None,
             applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, interrupted_at: None,
@@ -250,7 +257,10 @@ impl Session {
         format!("{}-{}-{}-{}-{}", &raw[..8], &raw[8..12], &raw[12..16], &raw[16..20], &raw[20..])
     }
 
-    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig, waker: Waker) -> Self {
+    pub fn connect(id: String, config: PathBuf, proxy: ProxyConfig, waker: Waker, name: &str) -> Self {
+        let name_input = device_label(name);
+        let label=Arc::new(Mutex::new(name_input.clone()));
+        let current_label=label.clone();
         let shared = Arc::new(Mutex::new(Shared { status: "Connecting…".into(), ..Shared::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(24);
@@ -265,7 +275,7 @@ impl Session {
                 let needs_google = matches!(&ticket, Ok(None));
                 if let Ok(Some(ticket)) = ticket {
                     background.lock().unwrap().needs_google = false;
-                    if run(&identity, &ticket, &background, &receiver, &cancelled, &waker).is_err()
+                    if run(&identity, &ticket, &current_label, &background, &receiver, &cancelled, &waker).is_err()
                         && !cancelled.load(Ordering::Relaxed) {
                         log::warn!("Connect transport interrupted");
                     }
@@ -289,7 +299,7 @@ impl Session {
                 }
             }
         });
-        Self { id, shared, sender, stop, applied: None, released: None, pause_requested: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, interrupted_at: None, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
+        Self { name_input, label, id, shared, sender, stop, applied: None, released: None, pause_requested: None, applied_at: Instant::now(), disconnecting: None, needs_snapshot: true, interrupted_at: None, seeded_empty_revision: None, pending_seek: None, pending_volume: None }
     }
 
     pub fn should_pause_output(&mut self, now: Instant) -> bool {
@@ -336,6 +346,14 @@ impl Session {
     pub fn take_taste_change(&self) -> bool {
         std::mem::take(&mut self.shared.lock().unwrap().taste_changed)
     }
+    pub fn rename(&mut self, value: &str) {
+        self.name_input = device_label(value);
+        let mut label = self.label.lock().unwrap();
+        if *label == self.name_input { return; }
+        *label = self.name_input.clone();
+        let _ = self.sender.try_send(json!({"type":"rename","name":self.name_input}));
+    }
+
     pub fn status(&self) -> String { self.shared.lock().unwrap().status.clone() }
     pub fn needs_google(&self) -> bool { self.shared.lock().unwrap().needs_google }
     pub fn displayed_volume(&self, state: &State) -> u8 {
@@ -373,7 +391,7 @@ async fn ticket(config: &std::path::Path, proxy: &ProxyConfig) -> anyhow::Result
     Ok(Some(ticket.to_owned()))
 }
 
-fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool, waker: &Waker) -> anyhow::Result<()> {
+fn run(id: &str, ticket: &str, label: &Mutex<String>, shared: &Mutex<Shared>, receiver: &mpsc::Receiver<Value>, stop: &AtomicBool, waker: &Waker) -> anyhow::Result<()> {
     let mut request = format!("wss://{RELAY}/devices/session").into_client_request()?;
     request.headers_mut().insert("Sec-WebSocket-Protocol", format!("vibefy-device, {ticket}").parse()?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(600_000));
@@ -382,7 +400,8 @@ fn run(id: &str, ticket: &str, shared: &Mutex<Shared>, receiver: &mpsc::Receiver
         stream.sock.set_read_timeout(Some(Duration::from_millis(40)))?;
         stream.sock.set_write_timeout(Some(Duration::from_secs(5)))?;
     }
-    socket.send(Message::Text(json!({"type":"hello","id":id,"name":"Vibefy Windows","compact":true,"resumeOutput":true}).to_string().into()))?;
+    let name = label.lock().unwrap().clone();
+    socket.send(Message::Text(json!({"type":"hello","id":id,"name":name,"kind":"desktop","compact":true,"resumeOutput":true}).to_string().into()))?;
     let mut last_ping = Instant::now();
     let mut last_response = Instant::now();
     while !stop.load(Ordering::Relaxed) {

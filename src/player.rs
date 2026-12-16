@@ -114,6 +114,7 @@ pub struct EngineConfig {
     pub normalisation: bool,
     pub autoplay: bool,
     pub gapless: bool,
+    pub crossfade_seconds: u8,
     pub audio_device: Option<String>,
     pub initial_volume: u16,
     pub volume_dir: PathBuf,
@@ -2487,6 +2488,8 @@ impl Engine {
         let worker_device = config.audio_device.clone();
         let worker_buffer_ms = config.buffer_ms;
         let normalize = config.normalisation;
+        let fade_ms = u32::from(config.crossfade_seconds.min(12))*1000;
+        let worker_cache = cache.clone();
         let silent = Arc::new(AtomicU64::new(u64::MAX));
         let worker_silent = Arc::clone(&silent);
         let worker_eq = Arc::clone(&config.eq);
@@ -2504,6 +2507,7 @@ impl Engine {
             let mut converter = Converter::new(None);
             let mut f64_samples = Vec::<f64>::new();
 
+            let mut tail = crate::crossfade::Tail::default();
             let mut pending = None;
             loop {
                 let Some(cmd) = pending.take().or_else(|| cmd_rx.recv().ok()) else {
@@ -2517,6 +2521,10 @@ impl Engine {
                     } => {
                         if worker_generation.load(Ordering::SeqCst) != generation {
                             continue;
+                        }
+                        if start_pos_ms != 0 || !worker_state.lock().unwrap().track.as_ref()
+                            .is_some_and(|t| tail.matches(generation,&t.uri)) {
+                            tail = Default::default();
                         }
                         equalizer.reset();
                         let mss = MediaSourceStream::new(input, Default::default());
@@ -2591,6 +2599,8 @@ impl Engine {
                             NUM_CHANNELS as usize,
                         );
 
+                        let length_ms = track.codec_params.n_frames.filter(|_| track_rate > 0)
+                            .map(|n| n.saturating_mul(1000)/u64::from(track_rate)).unwrap_or_default();
                         let actual_start_ms = if start_pos_ms > 0 {
                             crate::audio_match::seek_recording(&mut *format, track_id, start_pos_ms)
                                 .unwrap_or(0)
@@ -2605,6 +2615,8 @@ impl Engine {
 
                         let mut sample_clock =
                             crate::audio_match::SampleClock::new(actual_start_ms, SAMPLE_RATE);
+                        let overlap = u64::from(fade_ms).min(length_ms/3);
+                        let mut capture_at = if overlap > 0 {length_ms-overlap} else {u64::MAX};
                         let mut last_notify = Instant::now();
                         let mut paused = false;
                         let mut playback_aborted = false;
@@ -2635,7 +2647,9 @@ impl Engine {
                                             track_id,
                                             pos,
                                         ) {
-                                            sample_clock.seek(actual_ms);
+                                            tail = Default::default();
+                                            capture_at = u64::MAX;
+                                            sample_clock.seek( actual_ms );
                                             level = crate::audio_health::Level::default();
                                             worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
@@ -2672,7 +2686,9 @@ impl Engine {
                                             track_id,
                                             pos,
                                         ) {
-                                            sample_clock.seek(actual_ms);
+                                            tail = Default::default();
+                                            capture_at = u64::MAX;
+                                            sample_clock.seek( actual_ms );
                                             level = crate::audio_health::Level::default();
                                             worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
@@ -2739,6 +2755,35 @@ impl Engine {
                                         worker_silent.store(if quiet { generation } else { u64::MAX }, Ordering::Relaxed);
                                         equalizer.process(&mut f64_samples);
 
+                                        // Decode the final packets in advance only when the scheduled
+                                        // successor is already on disk. Manual transitions never reuse them.
+                                        if u64::from(sample_clock.advance(0)) >= capture_at {
+                                            capture_at = u64::MAX;
+                                            let next = {
+                                                let s = worker_state.lock().unwrap();
+                                                if s.repeat == RepeatMode::Track { None } else { s.next_track().cloned() }
+                                            };
+                                            if let Some(next) = next
+                                                && next.duration_ms > fade_ms
+                                                && let Some(m) = worker_cache.reusable_match(&next)
+                                                && worker_cache.has_cached_audio(&m.youtube_id)
+                                            {
+                                                tail.capture(next.uri, generation);
+                                            }
+                                        }
+                                        if tail.collecting() {
+                                            if u64::from(sample_clock.advance(0)) <= length_ms + 100 {
+                                                tail.append(&f64_samples);
+                                                sample_clock.advance(samples_44k.len()/NUM_CHANNELS as usize);
+                                                continue;
+                                            }
+                                            // Broken frame counts must not swallow the rest of the track.
+                                            let mut restored = tail.restore();
+                                            restored.extend_from_slice(&f64_samples);
+                                            f64_samples = restored;
+                                        } else {
+                                            tail.mix(&mut f64_samples);
+                                        }
                                         // Push samples to visualizer
                                         worker_tap.push(&f64_samples, 1.0);
 
@@ -2806,6 +2851,9 @@ impl Engine {
                             }
                         }
 
+                        if !playback_aborted && tail.collecting() {
+                            tail.finish();
+                        } else { tail = Default::default(); }
                         let _ = sink.stop();
                         if f64_samples.capacity() > 65536 { f64_samples = Vec::new(); }
 

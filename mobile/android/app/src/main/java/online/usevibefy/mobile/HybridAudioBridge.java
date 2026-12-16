@@ -36,6 +36,7 @@ final class HybridAudioBridge {
  private void command(JSONObject packet){
   if(closed)return;if(player==null){if(pending.size()<20)pending.addLast(packet);return;}
   try{switch(packet.optString("command")){
+   case "crossfade":app.getSharedPreferences("native-audio-preferences",0).edit().putInt("crossfade",Math.max(0,Math.min(12,packet.optInt("seconds",0)))).apply();break;
    case "normalize":app.getSharedPreferences("native-audio-preferences",0).edit().putBoolean("normalize",packet.optBoolean("enabled",false)).apply();break;
    case "queue": {
     JSONArray rows=packet.getJSONArray("tracks");if(rows.length()==0||rows.length()>10000)throw new IllegalArgumentException();

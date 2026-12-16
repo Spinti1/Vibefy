@@ -63,7 +63,7 @@
   p.last=position;p.time=now;p.paused=paused;p.duration=duration;
   p.e.duration=number(duration)||p.e.duration;p.e.position=number(position);
   const old=p.e.seconds||0;p.e.seconds=number(p.elapsed);
-  if(old<5&&p.e.seconds>=5||Math.floor(old/60)!==Math.floor(p.elapsed/60)||paused&&old!==p.e.seconds)enqueue(p.e);
+  if(old<5&&p.e.seconds>=5||old<30&&p.e.seconds>=30||Math.floor(old/60)!==Math.floor(p.elapsed/60)||paused&&old!==p.e.seconds)enqueue(p.e);
  }
  function signal(t,kind,value){
   if(active()||kind==='hide'&&connected()){enqueue(entry(t,kind,value));void flush()}
@@ -125,7 +125,7 @@
  function render(){
   home.replaceChildren();home.hidden=!connected();if(home.hidden)return;
   const bar=el(home,'div','','taste-bar');el(bar,'h2','Made For You');
-  if(!data){button(bar,'Retry',()=>load());return}
+  if(!data){el(home,'small','Reconnecting…');return}
   button(bar,'Privacy',options);
   if(data.prefs?.disabled)return;
   const cards=el(home,'div','','taste-cards');
@@ -147,14 +147,14 @@
    if(next.limited)throw Error();
    checkAt=Date.now()+300000;
    allowedAt=Date.now()+Math.max(60000,(next.retryAfter||0)*1000);
-   if(next.unchanged)return;
+   if(next.unchanged){if(next.retryAfter)due=Math.max(due,allowedAt);return;}
    if(next.prefs?.private||next.prefs?.disabled){pending=[];current=null}
    if(body.cmd!=='read'){
     if(body.cmd==='exclude')pending=pending.filter(e=>e.id!==body.id);
     if(body.cmd==='reset')pending=[];
     current=null;dialog.close();window.vibefyDeviceSync?.notifyTaste?.();
    }
-   data=next;due=Date.now()+21600000;render();
+   data=next;due=Date.now()+Math.max((next.retryAfter||0)*1000,next.mixes?.length?21600000:300000);render();
   }catch{
    if(rev===revision){
     allowedAt=Date.now()+300000;

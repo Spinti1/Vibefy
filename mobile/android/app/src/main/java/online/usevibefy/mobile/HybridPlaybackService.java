@@ -18,8 +18,13 @@ public final class HybridPlaybackService extends MediaSessionService {
  private MediaSession session;
  private final android.os.Handler health = new android.os.Handler(android.os.Looper.getMainLooper());
  private final PlaybackLevel level = new PlaybackLevel();
+ private PlaybackCrossfade fade;
  private final android.content.SharedPreferences.OnSharedPreferenceChangeListener preferenceChanged =
-     (prefs,key) -> level.enabled = prefs.getBoolean("normalize",false);
+     (prefs,key) -> {
+         level.enabled = prefs.getBoolean("normalize",false);
+         if (fade != null && !"normalize".equals(key))
+             fade.configure(prefs.getBoolean("auto-next",true) ? prefs.getInt("crossfade",0) : 0);
+     };
  private final java.util.concurrent.ExecutorService preloader = java.util.concurrent.Executors.newSingleThreadExecutor();
  private java.util.concurrent.Future<?> pendingPreload;
  @Override public void onCreate(){
@@ -147,6 +152,8 @@ public final class HybridPlaybackService extends MediaSessionService {
    }
   });
   player.addListener(new androidx.media3.common.Player.Listener(){@Override public void onEvents(androidx.media3.common.Player p,androidx.media3.common.Player.Events events){boolean pause=!getSharedPreferences("native-audio-preferences",0).getBoolean("auto-next",true);if(player.getPauseAtEndOfMediaItems()!=pause)player.setPauseAtEndOfMediaItems(pause);}});
+  fade = new PlaybackCrossfade(this, health, player, sources);
+  fade.configure(prefs.getBoolean("auto-next",true) ? prefs.getInt("crossfade",0) : 0);
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   session=new MediaSession.Builder(this,new SessionPlayer(player)).setSessionActivity(open).build();
@@ -168,5 +175,5 @@ public final class HybridPlaybackService extends MediaSessionService {
  }
  @Override public MediaSession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}
- @Override public void onDestroy(){health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
+ @Override public void onDestroy(){if(fade!=null)fade.release();health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
 }
