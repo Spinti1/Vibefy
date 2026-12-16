@@ -129,6 +129,50 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
             .color(app.palette.text),
     );
     ui.add_space(10.0);
+    // The archive is public and independent of the user's saved playlists.
+    let columns = ((ui.available_width() / 204.0).floor() as usize).clamp(1, 5);
+    let width = (ui.available_width() - 8.0 * (columns - 1) as f32) / columns as f32;
+    for row in crate::juice_catalog::SECTIONS.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for &(key, title) in row {
+                let (rect, click) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+                click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+                let palette = &app.palette;
+                let accent = palette.accent;
+                ui.painter().rect_filled(rect, 10.0, if click.hovered() {
+                    palette.surface_hover
+                } else if key == "all" { accent.gamma_multiply(0.14) } else { palette.surface });
+                let cover = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
+                let icon = match key {
+                    "all" => Icon::ListMusic, "sessions" => Icon::Headphones,
+                    "stem" => Icon::AudioLines, "cut" => Icon::ListEnd,
+                    "freestyle" => Icon::Mic, "released" => Icon::Disc,
+                    "remaster" => Icon::Sparkles, "acapella" => Icon::Radio, _ => Icon::Music,
+                };
+                let loaded = app.addons.juice_catalog.data.as_ref();
+                let art = loaded.and_then(|catalog| catalog.rows(key).next()?.art_url.as_deref());
+                if art.is_some() {
+                    widgets::paint_cover(ui, palette, art, cover, 7.0, icon, Some(app.backend.art()));
+                } else {
+                    ui.painter().rect_filled(cover, 7.0, accent.gamma_multiply(0.09));
+                    theme::paint_icon(ui, icon, cover, 21.0, accent);
+                }
+                let text = ui.painter().with_clip_rect(rect.shrink(5.0));
+                let origin = pos2(cover.right()+10.0, rect.center().y);
+                text.text(origin - vec2(0., if loaded.is_some() {9.} else {0.}),
+                    egui::Align2::LEFT_CENTER, title, theme::semibold(14.0), palette.text);
+                if let Some(catalog) = loaded {
+                    text.text(origin + vec2(0.,10.), egui::Align2::LEFT_CENTER,
+                        format!("{} songs", catalog.rows(key).len()), theme::regular(12.), palette.secondary);
+                }
+                if click.clicked() {
+                    app.actions.push(Action::Open(Page::LocalCollection(format!("juice-catalog:{key}"))));
+                }
+            }
+        });
+        ui.add_space(5.0);
+    }
     let native: Vec<_> = app.music_accounts[1]
         .playlists
         .iter()
@@ -156,9 +200,7 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
         .cloned()
         .collect();
     quick_access(app, ui, &saved);
-    if native.is_empty() && saved.is_empty() {
-        ui.small("Connect JuiceVault or load a public profile from Mods.");
-    }
+
     let columns = ((ui.available_width() / 260.0).floor() as usize).clamp(1, 4);
     let width = (ui.available_width() - 10.0 * (columns - 1) as f32) / columns as f32;
     let mut open = None;

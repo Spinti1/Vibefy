@@ -204,7 +204,7 @@ pub(crate) async fn json(mut response: reqwest::Response) -> Result<Value> {
     serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("The music service returned an unexpected response"))
 }
-async fn get(
+pub(crate) async fn get(
     http: &Http,
     url: &str,
     token: Option<&str>,

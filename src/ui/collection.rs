@@ -388,7 +388,9 @@ pub fn actions_row(
         {
             app.actions.push(Action::SaveRadio(seed.clone()));
         }
-        if let Some(uri) = &actions.play_uri {
+        if let Some(uri) = &actions.play_uri
+            && !uri.starts_with("local-collection:juice-catalog:")
+        {
             let more = theme::icon_button(
                 ui,
                 Icon::Ellipsis,
@@ -818,7 +820,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let context = view_context(&table.context, entry.view_uris.as_ref());
     let sorted = sort.is_some();
     // Positional playlist edits require the displayed rows to match server order.
-    let local_playlist = matches!(&table.page, Page::LocalCollection(_));
+    let local_playlist = matches!(&table.page, Page::LocalCollection(source) if crate::juice_catalog::section(source).is_none());
     let move_playlist = (sort.is_none() && needle.is_empty())
         .then(|| match &table.context {
             RowContext::Context { uri, .. } if local_playlist => Some(uri.clone()),
@@ -4862,49 +4864,83 @@ mod tests {
 
 /// Saved source playlists share Spotify's hero, actions and virtualized table.
 pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
-    if !app.offline && !app.addons.artwork_checked.contains(source) {
-        app.actions.push(Action::SourceArtwork(source.into()));
-    }
-    let Some(saved) = app.source_collection(source) else {
-        ui.heading("Playlist removed");
-        ui.label("This local playlist is no longer saved.");
-        if theme::soft_button(ui, &app.palette, Some(Icon::House), "Open Home", false).clicked() {
-            app.actions.push(Action::Open(Page::Home));
-        }
-        return;
-    };
     let page = Page::LocalCollection(source.into());
-    let revision = app.addons.collections_revision;
-    let cache_id = egui::Id::new(("source-playlist-rows", &page));
-    let cached = ui.data(|data| data.get_temp::<(u64, Arc<Vec<TableItem>>)>(cache_id));
-    let items = if let Some((_, items)) = cached.filter(|(stored, _)| *stored == revision) {
-        items
-    } else {
-        let rows = Arc::new(
-            saved
-                .tracks
-                .iter()
-                .map(|track| (track.to_playable_item(), None, None))
-                .collect::<Vec<_>>(),
-        );
-        ui.data_mut(|data| data.insert_temp(cache_id, (revision, rows.clone())));
-        rows
-    };
-    let title = saved.title.clone();
-    let image = saved.cover().map(str::to_owned);
-    let owner = saved.owner.clone().unwrap_or_else(|| {
-        if source.starts_with("https://www.youtube.com/") {
-            "YouTube".into()
-        } else {
-            "SoundCloud".into()
+    let archive = crate::juice_catalog::section(source);
+    let (title, image, owner, duration, count, revision, items) = if let Some((key, title)) = archive {
+        if !app.settings.addons.active(crate::addons::Id::JuiceVault) {
+            ui.label("JuiceVault is disabled.");
+            return;
         }
-    });
-    let duration = saved
-        .tracks
-        .iter()
-        .map(|track| u64::from(track.duration_ms))
-        .sum();
-    let count = saved.tracks.len() as u32;
+        let state = &app.addons.juice_catalog;
+        if state.pending || (state.data.is_none() && state.error.is_none()) {
+            ui.horizontal(|ui| { ui.spinner(); ui.label(format!("Loading {title}…")); });
+            if !state.pending {
+                app.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+            }
+        } else if let Some(message) = &state.error {
+            ui.colored_label(app.palette.warning, message);
+            if theme::soft_button(ui, &app.palette, Some(Icon::Refresh), "Retry", false).clicked() {
+                app.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+            }
+        }
+        let Some(catalog) = &state.data else { return };
+        let revision = state.revision;
+        let cache_id = egui::Id::new(("juice-playlist-rows", &page));
+        let cached = ui.data(|d| d.get_temp::<(u64, Arc<Vec<TableItem>>, u64)>(cache_id));
+        let (_, items, duration) = cached.filter(|(v,_,_)| *v == revision).unwrap_or_else(|| {
+            let duration = catalog.rows(key).map(|t| u64::from(t.duration_ms)).sum();
+            let rows = Arc::new(catalog.rows(key).map(|t| (t.to_playable_item(), None, None)).collect());
+            let data = (revision, rows, duration);
+            ui.data_mut(|d| d.insert_temp(cache_id, data.clone()));
+            data
+        });
+        let image = catalog.rows(key).next().and_then(|t| t.cover_url.clone());
+        (title.to_owned(), image, "JuiceVault".to_owned(), duration, items.len() as u32, revision, items)
+    } else {
+        if !app.offline && !app.addons.artwork_checked.contains(source) {
+            app.actions.push(Action::SourceArtwork(source.into()));
+        }
+        let Some(saved) = app.source_collection(source) else {
+            ui.heading("Playlist removed");
+            ui.label("This local playlist is no longer saved.");
+            if theme::soft_button(ui, &app.palette, Some(Icon::House), "Open Home", false).clicked() {
+                app.actions.push(Action::Open(Page::Home));
+            }
+            return;
+        };
+        let revision = app.addons.collections_revision;
+        let cache_id = egui::Id::new(("source-playlist-rows", &page));
+        let cached = ui.data(|data| data.get_temp::<(u64, Arc<Vec<TableItem>>)>(cache_id));
+        let items = if let Some((_, items)) = cached.filter(|(stored, _)| *stored == revision) {
+            items
+        } else {
+            let rows = Arc::new(
+                saved
+                    .tracks
+                    .iter()
+                    .map(|track| (track.to_playable_item(), None, None))
+                    .collect::<Vec<_>>(),
+            );
+            ui.data_mut(|data| data.insert_temp(cache_id, (revision, rows.clone())));
+            rows
+        };
+        let title = saved.title.clone();
+        let image = saved.cover().map(str::to_owned);
+        let owner = saved.owner.clone().unwrap_or_else(|| {
+            if source.starts_with("https://www.youtube.com/") {
+                "YouTube".into()
+            } else {
+                "SoundCloud".into()
+            }
+        });
+        let duration = saved
+            .tracks
+            .iter()
+            .map(|track| u64::from(track.duration_ms))
+            .sum();
+        let count = saved.tracks.len() as u32;
+        (title, image, owner, duration, count, revision, items)
+    };
     hero(
         app,
         ui,
@@ -4927,7 +4963,7 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
             round: false,
         },
     );
-    super::personal_library::controls(app, ui, source);
+    if archive.is_none() { super::personal_library::controls(app, ui, source); }
     let filter_id = egui::Id::new(("source-playlist-filter", &page));
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))

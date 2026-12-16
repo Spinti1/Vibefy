@@ -545,6 +545,14 @@ impl App {
                 self.addons.package_pending.remove(&id);
                 self.settings_dirty = true;
             }
+            AddonCommand::LoadJuiceCatalog => {
+                let state = &mut self.addons.juice_catalog;
+                if self.settings.addons.active(Id::JuiceVault) && !state.pending {
+                    state.pending = true;
+                    state.error = None;
+                    self.backend.send(Command::LoadJuiceCatalog(state.revision));
+                }
+            }
             AddonCommand::Fetch(query) => {
                 let id = if matches!(query, crate::addons::Request::JuiceVault(_)) {
                     Id::JuiceVault
@@ -738,6 +746,7 @@ impl App {
             self.leave_addon_fullscreen(ctx);
         }
         if id == Id::JuiceVault {
+            self.addons.juice_catalog.reset();
             self.music_accounts[1].password.0.clear();
             self.addons.juice_result = None;
             self.addons.juice_message = None;
@@ -831,19 +840,16 @@ impl App {
         index: u32,
         header: bool,
     ) {
-        let Some(saved) = self.source_collection(source) else {
-            return;
-        };
         if uris.is_empty() || uris.len() > 20_000 {
             return;
         }
-        let Some(tracks) = uris
-            .iter()
-            .map(|uri| saved.tracks.iter().find(|track| &track.uri == uri).cloned())
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
+        let tracks = if crate::juice_catalog::section(source).is_some() {
+            self.addons.juice_catalog.data.as_ref().and_then(|index| index.ordered(uris))
+        } else {
+            let Some(saved) = self.source_collection(source) else { return };
+            uris.iter().map(|uri| saved.tracks.iter().find(|track| &track.uri == uri).cloned()).collect()
         };
+        let Some(tracks) = tracks else { return };
         let index = if header && self.shuffle_wanted {
             rand::random_range(0..uris.len()) as u32
         } else {

@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -69,7 +70,7 @@ public final class HybridPlaybackService extends MediaSessionService {
    private boolean retry() {
     var item = player.getCurrentMediaItem();
     if (retried || item == null || !player.getPlayWhenReady() || player.isPlayingAd()
-        || player.getPlaybackSuppressionReason() != 0 || item.localConfiguration == null
+        || player.getPlaybackSuppressionReason() != Player.PLAYBACK_SUPPRESSION_REASON_NONE || item.localConfiguration == null
         || !"audio".equals(item.localConfiguration.uri.getHost())) return false;
     retried = true;
     resolver.invalidate(item.mediaId);
@@ -81,7 +82,7 @@ public final class HybridPlaybackService extends MediaSessionService {
    }
    private final Runnable monitor = new Runnable() {
     @Override public void run() {
-     if (!player.getPlayWhenReady() || player.getPlaybackSuppressionReason()!=0 ||
+     if (!player.getPlayWhenReady() || player.getPlaybackSuppressionReason() != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
          player.getPlaybackState()==androidx.media3.common.Player.STATE_ENDED ||
          player.getPlaybackState()==androidx.media3.common.Player.STATE_IDLE) return;
      long at = player.getCurrentPosition();

@@ -325,6 +325,7 @@ pub enum Request {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    LoadJuiceCatalog,
     CancelFetch,
     ReloadNow,
     ReloadLater,
@@ -675,6 +676,7 @@ pub struct Runtime {
     pub settings_open: Option<Id>,
     pub artwork_checked: BTreeSet<String>,
     pub artwork_active: Option<String>,
+    pub juice_catalog: crate::juice_catalog::State,
     pub juice_query: String,
     pub juice_result: Option<Collection>,
     pub juice_message: Option<String>,

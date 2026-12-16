@@ -768,6 +768,7 @@ pub enum Command {
         file: std::path::PathBuf,
     },
     AddonCancelTempo,
+    LoadJuiceCatalog(u64),
     AddonCancel,
     LoadModPackages(Vec<crate::addons::Id>),
     InstallModPackage(crate::addons::Id),
@@ -1108,6 +1109,7 @@ pub enum Event {
         id: crate::addons::Id,
         result: Result<(), String>,
     },
+    JuiceCatalog(u64, Result<crate::juice_catalog::Catalog, String>),
     AddonFetched {
         request: u64,
         result: Result<crate::addons::Collection, String>,
@@ -2704,6 +2706,16 @@ impl Worker {
                     if let Some(task) = self.addon_task.take() {
                         task.abort();
                     }
+                }
+                Command::LoadJuiceCatalog(revision) => {
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    let proxy = self.engine_config.proxy.clone();
+                    tokio::spawn(async move {
+                        let result = crate::juice_catalog::fetch(proxy).await.map_err(|e| e.to_string());
+                        let _ = events.send(Event::JuiceCatalog(revision, result));
+                        waker.wake();
+                    });
                 }
                 Command::AddonFetch { request, query } => {
                     if let Some(task) = self.addon_task.take() {

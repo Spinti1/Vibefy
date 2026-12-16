@@ -3067,6 +3067,20 @@ impl App {
                         }
                     }
                 }
+                Event::JuiceCatalog(revision, result) => {
+                    let catalog = &mut self.addons.juice_catalog;
+                    if revision == catalog.revision && catalog.pending {
+                        catalog.pending = false;
+                        match result {
+                            Ok(data) => {
+                                catalog.data = Some(data);
+                                catalog.error = None;
+                                catalog.revision = catalog.revision.wrapping_add(1);
+                            }
+                            Err(message) => catalog.error = Some(message),
+                        }
+                    }
+                }
                 Event::AddonFetched { request, result } => {
                     self.receive_addon_result(request, result)
                 }
@@ -4031,6 +4045,7 @@ impl App {
                 .iter()
                 .find(|list| list.source == source)
                 .map(|list| list.title.clone())
+                .or_else(|| crate::juice_catalog::section(source).map(|(_, title)| title.to_owned()))
                 .unwrap_or_else(|| gettext(self.locale, "Playlist").into_owned());
             return Some(PlayingFrom {
                 name,
@@ -9276,7 +9291,14 @@ impl App {
 
     pub fn open(&mut self, page: Page) {
         if let Page::LocalCollection(source) = &page {
-            self.start_source_artwork(source);
+            if crate::juice_catalog::section(source).is_some() {
+                let state = &self.addons.juice_catalog;
+                if state.data.as_ref().is_none_or(|catalog| catalog.stale()) {
+                    self.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+                }
+            } else {
+                self.start_source_artwork(source);
+            }
         }
         if page == Page::SoundCloud {
             self.addons.soundcloud_focus_requested = true;
