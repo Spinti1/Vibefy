@@ -75,3 +75,27 @@ test('a failed or replaced track can still confirm a native pause for Connect',(
  assert.equal(p.events[0].type,'vibefy-native-paused');
  assert.equal(p.events[0].detail.position,13);
 });
+
+test('after a cold resume, a repeated song maps to its actual shuffle slot',()=>{
+ const p=page(),tracks=[{id:'abcdefghijk'},{id:'lmnopqrstuv'},{id:'spotify:missing'},{id:'abcdefghijk'}];
+ const order=[1,0,2,3];
+ p.window.vibefyNativePlaybackState({generation:0,id:'abcdefghijk',index:2,count:3,paused:true,position:72.4});
+ assert.equal(p.api.restoreOrder(tracks,order),3);
+ p.api.adoptQueue(tracks,order,false);
+ assert.equal(p.api.currentTime,72.4);
+ assert.equal(p.api.canMoveTo(0),true);
+ assert.equal(p.api.canMoveTo(2),false);
+ p.api.play();
+ assert.equal(p.packets.at(-1).command,'play');
+ assert.equal(p.packets.filter(t=>t.command==='queue').length,0);
+ p.window.vibefyNativePlaybackState({generation:0,id:'abcdefghijk',index:1,count:3,paused:false,position:1});
+ assert.equal(p.api.snapshot().index,0);
+});
+
+test('a disconnected empty service cannot keep a stale audio source',()=>{
+ const p=page();
+ p.api.loadQueue([{id:'abcdefghijk'}],0,true,17,false,false);
+ p.window.vibefyNativePlaybackState({generation:1,id:'',index:0,count:0,paused:true,position:0});
+ assert.equal(p.api.getAttribute('src'),'');
+ assert.equal(p.api.canMoveTo(0),false);
+});

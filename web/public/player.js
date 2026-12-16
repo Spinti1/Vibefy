@@ -1094,7 +1094,8 @@ if(window.vibefyNativePlayback){
   const data=event.detail;
   if(!data?.id||window.vibefyDeviceSync?.isOutput()===false)return;
   const previous=current();
-  let nextIndex=Number.isInteger(data.index)&&queue[data.index]?.id===data.id ? data.index : queue.findIndex(t=>t.id===data.id);
+  const restoredIndex=audio.restoreOrder?.(queue,playOrder())??data.index;
+  let nextIndex=Number.isInteger(restoredIndex)&&queue[restoredIndex]?.id===data.id ? restoredIndex : queue.findIndex(t=>t.id===data.id);
   const missingFromPage=nextIndex<0;
   if(missingFromPage){
    const saved=state.likes.find(t=>t.id===data.id)||state.collections.find(c=>c.tracks.some(t=>t.id===data.id))?.tracks.find(t=>t.id===data.id);
@@ -1102,13 +1103,14 @@ if(window.vibefyNativePlayback){
    if(!t)return;
    queue=[t];queueOrder=null;nextIndex=0;
   }
+  const moved=index!==nextIndex;
   index=nextIndex;loadedTrackId=data.id;resumePosition=0;
   audio.adoptQueue(queue,playOrder(),missingFromPage);
   const track=current(),nativeImage=artwork(data.image);
   const newCover=track.image==='/assets/icon.png'&&nativeImage!=='/assets/icon.png';
   if(newCover)track.image=nativeImage;
   if(previous?.id!==data.id)window.vibefyDiagnostics?.record('Native track');
-  if(previous?.id!==data.id || newCover){
+  if(moved || previous?.id!==data.id || newCover){
    scheduleResumeSave();playbackError=false;
    if(!$('now-panel').contains($('lyrics-content')))hideNowPanel();
    updateNow();renderQueue(false,false);probeLyrics(track);

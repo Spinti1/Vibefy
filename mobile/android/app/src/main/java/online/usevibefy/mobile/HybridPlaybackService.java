@@ -11,19 +11,22 @@ import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
-import androidx.media3.session.MediaSessionService;
+import androidx.media3.session.MediaLibraryService;
+import com.google.common.util.concurrent.ListenableFuture;
 
 /** Audio and queue belong to Android, independently of the WebView lifecycle. */
 @androidx.media3.common.util.UnstableApi
-public final class HybridPlaybackService extends MediaSessionService {
- private MediaSession session;
+public final class HybridPlaybackService extends MediaLibraryService {
+ private MediaLibrarySession session;
+ private PlaybackResume resume;
  private final android.os.Handler health = new android.os.Handler(android.os.Looper.getMainLooper());
  private final PlaybackLevel level = new PlaybackLevel();
  private PlaybackCrossfade fade;
  private final android.content.SharedPreferences.OnSharedPreferenceChangeListener preferenceChanged =
      (prefs,key) -> {
          level.enabled = prefs.getBoolean("normalize",false);
-         if (fade != null && !"normalize".equals(key))
+         if (resume != null && "remember-queue".equals(key)) resume.preferenceChanged();
+         if (fade != null && ("crossfade".equals(key) || "auto-next".equals(key)))
              fade.configure(prefs.getBoolean("auto-next",true) ? prefs.getInt("crossfade",0) : 0);
      };
  private final java.util.concurrent.ExecutorService preloader = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -101,9 +104,19 @@ public final class HybridPlaybackService extends MediaSessionService {
    }
    private java.util.List<String> prepared = java.util.List.of();
    @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
+    // A buffered HTTP request may expire while locked. The next explicit Play
+    // should open a fresh source at the paused position, never skip this item.
+    if (!player.getPlayWhenReady()) {
+     var paused=player.getCurrentMediaItem();
+     if (paused!=null && NativeMediaPolicy.youtube(paused.mediaId)) resolver.invalidate(paused.mediaId);
+     return;
+    }
     if (error.errorCode >= 2000 && error.errorCode < 3000 && retry()) return;
     int next = player.getCurrentMediaItemIndex() + 1;
-    if (!player.getPlayWhenReady() || player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) return;
+    if (player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) {
+     player.pause();
+     return;
+    }
     player.seekToDefaultPosition(next);
     player.prepare();
    }
@@ -112,6 +125,7 @@ public final class HybridPlaybackService extends MediaSessionService {
         androidx.media3.common.Player.EVENT_PLAY_WHEN_READY_CHANGED,
         androidx.media3.common.Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
         androidx.media3.common.Player.EVENT_POSITION_DISCONTINUITY)) {
+     if (!p.getPlayWhenReady()) retried=false;
      health.removeCallbacks(monitor);
      stuck=0;
      previous=-1;
@@ -157,7 +171,13 @@ public final class HybridPlaybackService extends MediaSessionService {
   fade.configure(prefs.getBoolean("auto-next",true) ? prefs.getInt("crossfade",0) : 0);
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-  session=new MediaSession.Builder(this,new SessionPlayer(player)).setSessionActivity(open).build();
+  resume=new PlaybackResume(this,health,player);
+  session=new MediaLibrarySession.Builder(this,new SessionPlayer(player),new MediaLibrarySession.Callback() {
+   @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(
+       MediaSession session, MediaSession.ControllerInfo controller) {
+    return resume.resume(HybridPlaybackService.this);
+   }
+  }).setSessionActivity(open).build();
  }
  static final class SessionPlayer extends androidx.media3.common.ForwardingPlayer {
    SessionPlayer(androidx.media3.common.Player player) { super(player); }
@@ -174,7 +194,7 @@ public final class HybridPlaybackService extends MediaSessionService {
     super.play();
    }
  }
- @Override public MediaSession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
+ @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}
- @Override public void onDestroy(){if(fade!=null)fade.release();health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
+ @Override public void onDestroy(){if(resume!=null)resume.release();if(fade!=null)fade.release();health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
 }

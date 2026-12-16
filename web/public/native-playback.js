@@ -39,6 +39,17 @@
    source=tracks[index].id;expectedTrack='';signature=orderKey(tracks,order);state={id:source,index,position,duration:tracks[index].duration||0,paused,ready:false,nativeIndex:queueIndices.indexOf(index)};generation++;
    send('queue',{tracks:playable,index:queueIndices.indexOf(index),paused,position:Math.round(position*1000),shuffle,repeat,generation,autoNext:!window.vibefyJam?.following&&window.vibefyPreferences?.autoNext!==false});emit(paused?'pause':'waiting');
   },
+  restoreOrder(tracks,order){
+   // Media3 indexes refer to the playable shuffle order, not the playlist rows.
+   // Rebuild this map after WebView recreation, including duplicate recordings.
+   if(signature||!state.id)return state.index;
+   const indices=order.filter(i=>supported(tracks[i]));
+   const mapped=indices[state.nativeIndex];
+   if(indices.length!==state.count||tracks[mapped]?.id!==state.id)return state.index;
+   queueIndices=indices;
+   state.index=mapped;
+   return mapped;
+  },
   adoptQueue(tracks,order,replaced){
    if(replaced||!signature)signature=orderKey(tracks,order);
   },
@@ -90,6 +101,9 @@
   stateWaiters.clear();
   generation=Math.max(generation,next.generation||0);
   const old=state;state={...state,...next,nativeIndex:next.index??state.nativeIndex,index:queueIndices[next.index]??next.index??state.index};if(next.id)source=next.id;
+  else if(next.id===''&&!pendingSync){
+   source='';signature='';queueIndices=[];
+  }
   if(next.error){if(old.error!==next.error)emit('error');return;}
   if(forceTrack||old.id!==state.id||old.index!==state.index){forceTrack=false;document.dispatchEvent(new CustomEvent('vibefy-native-track',{detail:state}));}
   if(state.ready&&(!old.ready||old.id!==state.id||old.duration!==state.duration))emit('loadedmetadata');

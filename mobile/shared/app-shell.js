@@ -14,6 +14,11 @@
  }catch{}
  function send(packet){try{if(window.VibefyMobile?.postMessage)window.VibefyMobile.postMessage(JSON.stringify(packet));else if(window.webkit?.messageHandlers?.vibefyMobile)window.webkit.messageHandlers.vibefyMobile.postMessage(packet);else return false;return true;}catch{return false;}}
 
+ if(window.vibefyNativeInfo?.backgroundAudio){
+  const syncRemember=()=>send({action:'nativeMedia',command:'remember',enabled:remembering()});
+  syncRemember();
+  window.addEventListener('vibefy-preferences',syncRemember);
+ }
  const sessionJobs=new Map();let sessionSequence=0;
  if(window.vibefyNativeInfo?.secureSession){
   const epoch=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
