@@ -1,0 +1,67 @@
+# Windows PowerShell 5.1+; run from the fully extracted package.
+[CmdletBinding()]
+param([switch]$Restore)
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $env:LOCALAPPDATA 'VIctoryBogdy'
+$mods = Join-Path $root 'mods'
+$backup = Join-Path $root 'VibefyRadioBackup'
+$original = Join-Path $backup 'vi_radio.original'
+$target = Join-Path $mods 'vi_radio.asi'
+$package = Join-Path $PSScriptRoot 'vi_radio.asi'
+$known = '3D821B7E798A02C971B8798887CBE33C0ECEC3F03D0296A5DC7CF91CBC7A8104'
+function Assert-GameClosed {
+    if (Get-Process -Name 'victory*','game_scarlett_master' -ErrorAction SilentlyContinue) {
+        throw 'Close VIctory normally before changing the radio. No game restart is forced.'
+    }
+}
+function Test-RegularPath([string]$Path) {
+    if ((Test-Path -LiteralPath $Path) -and
+        ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected link at $Path"
+    }
+}
+function Get-RadioHash([string]$Path) {
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+Assert-GameClosed
+if (!(Test-Path -LiteralPath $mods -PathType Container)) { throw 'VIctoryBogdy mods directory not found.' }
+foreach ($path in @($root,$mods,$backup,$original,$target,$package)) { Test-RegularPath $path }
+$expected = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vi_radio.sha256') -Raw).Trim()
+if ($expected -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-RadioHash $package) -ne $expected) {
+    throw 'Package checksum mismatch. Extract the entire release ZIP again.'
+}
+$before = if (Test-Path -LiteralPath $target) { Get-RadioHash $target } else { '' }
+if ($Restore) {
+    if ($before -ne $expected -or (Get-RadioHash $original) -ne $known) {
+        throw 'Cannot confirm the installed radio and its original backup.'
+    }
+    $source = $original
+    $desired = $known
+} else {
+    if ($before -eq $expected) { Write-Host 'Vibefy Radio is already installed.'; return }
+    if ($before -and $before -ne $known) { throw 'Different vi_radio.asi found. It was left untouched.' }
+    if ($before) {
+        [void][IO.Directory]::CreateDirectory($backup)
+        if (!(Test-Path -LiteralPath $original)) { [IO.File]::Copy($target,$original,$false) }
+        if ((Get-RadioHash $original) -ne $known) { throw 'Backup verification failed.' }
+    }
+    $source = $package
+    $desired = $expected
+}
+$temp = Join-Path $mods ('vibefy-' + [guid]::NewGuid().ToString('N') + '.tmp')
+[IO.File]::Copy($source,$temp,$false)
+try {
+    if ((Get-RadioHash $temp) -ne $desired) { throw 'Staging failed.' }
+    Assert-GameClosed
+    if ($before) {
+        if ((Get-RadioHash $target) -ne $before) { throw 'Existing radio changed.' }
+        [IO.File]::Replace($temp,$target,[System.Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move($temp,$target)
+    }
+} finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+}
+if ((Get-RadioHash $target) -ne $desired) { throw 'Installation verification failed.' }
+if ($Restore) { Write-Host 'Original radio restored.' }
+else { Write-Host 'Vibefy Radio installed. Start a track on this PC and select Vibefy in the radio wheel.' }
