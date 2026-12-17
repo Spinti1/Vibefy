@@ -31,6 +31,26 @@ public final class MainActivity extends Activity {
  private android.webkit.ValueCallback<Uri[]> chooser;private String export;private String script="";private boolean closed;private boolean mainFailed;private boolean rendererGone;
  private final java.util.concurrent.ExecutorService writer=Executors.newSingleThreadExecutor();
  private final java.util.concurrent.ExecutorService accounts=Executors.newSingleThreadExecutor();
+ static boolean xiaomiDevice(String manufacturer,String brand) {
+  for (String value:new String[]{manufacturer,brand}) {
+   if ("Xiaomi".equalsIgnoreCase(value)||"Redmi".equalsIgnoreCase(value)||"POCO".equalsIgnoreCase(value))return true;
+  }
+  return false;
+ }
+ private void batteryHelp(){
+  if(!xiaomiDevice(Build.MANUFACTURER,Build.BRAND)||closed||activityPaused||isFinishing())return;
+  new AlertDialog.Builder(this).setTitle("Lock screen playback")
+      .setMessage("If Play stops responding after a pause, open Battery saver for Vibefy and choose No restrictions. If available, allow Background autostart. This may use more battery.")
+      .setNegativeButton("Cancel",null)
+      .setPositiveButton("App settings",(dialog,which)->{
+       var settings=new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+           Uri.fromParts("package",getPackageName(),null));
+       try { startActivity(settings); }
+       catch(ActivityNotFoundException | SecurityException ignored) {
+        Toast.makeText(this,"Open Settings → Apps → Vibefy.",Toast.LENGTH_LONG).show();
+       }
+      }).show();
+ }
  private boolean trusted(Uri uri){return uri!=null&&"https".equals(uri.getScheme())&&"vibefy-neon.vercel.app".equals(uri.getHost())&&uri.getPort()==-1&&uri.getUserInfo()==null;}
  @Override public void onCreate(Bundle state){super.onCreate(state);
   frame=new FrameLayout(this);frame.setBackgroundColor(Color.rgb(14,18,21));web=new WebView(this);web.setBackgroundColor(Color.rgb(14,18,21));frame.addView(web,new FrameLayout.LayoutParams(-1,-1));
@@ -50,10 +70,10 @@ public final class MainActivity extends Activity {
   try(InputStream in=getAssets().open("app-shell.js")){ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)bytes.write(buffer,0,n);script=bytes.toString("UTF-8");}catch(IOException ignored){}
   WebSettings settings=web.getSettings();settings.setSupportZoom(false);settings.setBuiltInZoomControls(false);settings.setDisplayZoomControls(false);settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setMediaPlaybackRequiresUserGesture(false);settings.setSupportMultipleWindows(true);
   nativePlayback=new HybridAudioBridge(this,packet->{if(!closed&&web!=null&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.vibefyNativePlaybackState?.("+packet.toString()+")",null);});
-  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',levelAudio:true,crossfade:true,version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,preservePlaybackOnQueueSync:true,offlineAudio:true,qrCamera:true,factoryReset:true};\n"+script;
+  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',xiaomiBatteryHelp:" + xiaomiDevice(Build.MANUFACTURER,Build.BRAND) + ",levelAudio:true,crossfade:true,version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,preservePlaybackOnQueueSync:true,offlineAudio:true,qrCamera:true,factoryReset:true};\n"+script;
   web.setOverScrollMode(View.OVER_SCROLL_NEVER);
   if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))WebViewCompat.addDocumentStartJavaScript(web,script,Collections.singleton(ORIGIN));
-  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if("connectPlaybackActive".equals(packet.optString("action"))){boolean active=packet.optBoolean("active");runOnUiThread(()->setConnectPlayback(active));return;}else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
+  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if("connectPlaybackActive".equals(packet.optString("action"))){boolean active=packet.optBoolean("active");runOnUiThread(()->setConnectPlayback(active));return;}else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("batteryHelp".equals(packet.optString("action")))runOnUiThread(this::batteryHelp);else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
   web.setWebChromeClient(new WebChromeClient(){
    @Override public void onPermissionRequest(PermissionRequest request){runOnUiThread(()->cameraPermission(request));}
    @Override public void onPermissionRequestCanceled(PermissionRequest request){if(cameraRequest==request)cameraRequest=null;}

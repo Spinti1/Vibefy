@@ -19,6 +19,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 public final class HybridPlaybackService extends MediaLibraryService {
  private MediaLibrarySession session;
  private PlaybackResume resume;
+ private ResumePrompt resumePrompt;
  private final android.os.Handler health = new android.os.Handler(android.os.Looper.getMainLooper());
  private final PlaybackLevel level = new PlaybackLevel();
  private PlaybackCrossfade fade;
@@ -32,7 +33,11 @@ public final class HybridPlaybackService extends MediaLibraryService {
  private final java.util.concurrent.ExecutorService preloader = java.util.concurrent.Executors.newSingleThreadExecutor();
  private java.util.concurrent.Future<?> pendingPreload;
  @Override public void onCreate(){
-  super.onCreate();NativeAudioResolver resolver=new NativeAudioResolver();
+  super.onCreate();
+  // Retain Media3's bounded foreground grace period on pause. Also expose Play
+  // for a restored, unprepared queue without opening the stream until requested.
+  setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS);
+  NativeAudioResolver resolver=new NativeAudioResolver();
   OfflineAudio offline=new OfflineAudio(this);
   ResolvingDataSource.Factory sources=new ResolvingDataSource.Factory(new DefaultDataSource.Factory(this),spec->{
    Uri uri=spec.uri;String id=uri.getLastPathSegment();
@@ -172,7 +177,21 @@ public final class HybridPlaybackService extends MediaLibraryService {
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   resume=new PlaybackResume(this,health,player);
+  resumePrompt=new ResumePrompt(this,player);
+  setListener(resumePrompt);
   session=new MediaLibrarySession.Builder(this,new SessionPlayer(player),new MediaLibrarySession.Callback() {
+   @Override public MediaSession.ConnectionResult onConnect(MediaSession mediaSession,MediaSession.ControllerInfo caller) {
+    if (knownController(caller.getUid(),android.os.Process.myUid(),caller.isTrusted()))
+     return MediaLibrarySession.Callback.super.onConnect(mediaSession,caller);
+    // Older Android versions cannot identify every hardware transport controller.
+    // Grant no browsing, metadata access or queue editing to an anonymous remote.
+    if (legacyLookup(caller.getPackageName(),caller.getUid(),caller.getControllerVersion()))
+     return MediaSession.ConnectionResult.accept(androidx.media3.session.SessionCommands.EMPTY,
+         new Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,Player.COMMAND_STOP,
+             Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build());
+    return MediaSession.ConnectionResult.reject();
+   }
    @Override public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(
        MediaSession session, MediaSession.ControllerInfo controller) {
     return resume.resume(HybridPlaybackService.this);
@@ -194,7 +213,19 @@ public final class HybridPlaybackService extends MediaLibraryService {
     super.play();
    }
  }
- @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info){return getPackageName().equals(info.getPackageName())||info.isTrusted()?session:null;}
+ static boolean knownController(int uid,int appUid,boolean trusted) {
+  return trusted || (uid>=0 && uid==appUid);
+ }
+ static boolean legacyLookup(String name,int uid,int version) {
+  // Media3 creates this placeholder for a cold MEDIA_BUTTON or a platform
+  // MediaBrowser bind before it knows the real controller. It is never trusted.
+  return uid==-1 && version==MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
+      && MediaSession.ControllerInfo.LEGACY_CONTROLLER_PACKAGE_NAME.equals(name);
+ }
+ @Override public MediaLibrarySession onGetSession(MediaSession.ControllerInfo info) {
+  return knownController(info.getUid(),android.os.Process.myUid(),info.isTrusted())
+      || legacyLookup(info.getPackageName(),info.getUid(),info.getControllerVersion()) ? session : null;
+ }
  @Override public void onTaskRemoved(Intent root){if(!isPlaybackOngoing())stopSelf();}
- @Override public void onDestroy(){if(resume!=null)resume.release();if(fade!=null)fade.release();health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
+ @Override public void onDestroy(){if(resumePrompt!=null)resumePrompt.close();if(resume!=null)resume.release();if(fade!=null)fade.release();health.removeCallbacksAndMessages(null);getSharedPreferences("native-audio-preferences",0).unregisterOnSharedPreferenceChangeListener(preferenceChanged);preloader.shutdownNow();if(session!=null){session.getPlayer().release();session.release();session=null;}super.onDestroy();}
 }
