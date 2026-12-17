@@ -11,10 +11,17 @@ pub const LICENSE: &str = include_str!("../mods/vibefy-radio/LICENSE-vi_radio.tx
 
 pub fn default_root() -> Option<std::path::PathBuf> {
     let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VIctoryBogdy");
-    (path.is_absolute() && launcher(&path)).then_some(path)
+    (path.is_absolute() && radio_root(&path)).then_some(path)
 }
 
-fn launcher(dir: &Path) -> bool {
+fn radio_root(dir: &Path) -> bool {
+    // The launcher may live elsewhere or have a different filename.
+    if dir
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("VIctoryBogdy"))
+    {
+        return dir.is_dir();
+    }
     ["victory-amd.exe", "victory.exe"]
         .iter()
         .any(|name| dir.join(name).is_file())
@@ -23,17 +30,17 @@ fn launcher(dir: &Path) -> bool {
 // Resolve inside the picker worker. Never use the game content folder as a
 // substitute for the launcher's ASI directory.
 pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
-    let folder = if launcher(dir) {
+    let folder = if radio_root(dir) {
         dir.join("mods")
     } else if dir
         .file_name()
         .is_some_and(|s| s.eq_ignore_ascii_case("mods"))
-        && dir.parent().is_some_and(launcher)
+        && dir.parent().is_some_and(radio_root)
     {
         dir.to_owned()
     } else {
         return Err(io::Error::other(
-            "Choose the VIctory launcher folder containing victory-amd.exe or its mods folder. The game data folder cannot load this plugin.",
+            "Choose VIctoryBogdy, its mods folder, or a supported VIctory launcher folder.",
         ));
     };
     match fs::symlink_metadata(&folder) {
@@ -109,6 +116,26 @@ pub fn install(folder: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standard_profile_does_not_require_a_launcher_exe() {
+        let base = std::env::temp_dir().join(format!("vibefy-profile-test-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let root = base.join("AppData/Local/VIctoryBogdy");
+        let mods = root.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let other = base.join("unrelated/mods");
+        fs::create_dir_all(&other).unwrap();
+        let result = destination(&mods);
+
+        assert_eq!(result.unwrap(), mods);
+        assert_eq!(destination(&root).unwrap(), mods);
+        assert!(destination(&other).is_err());
+        assert!(install(&mods).unwrap());
+        assert!(installed(&mods));
+        assert!(!install(&mods).unwrap());
+        assert!(!mods.join("mods").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
     #[test]
     fn chosen_folder_only_and_no_overwrite() {
         let folder = std::env::temp_dir().join(format!(

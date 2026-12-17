@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.127**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.128**. The imported Spotifast base was 0.14.2.
+
+0.4.128: Accept the standard VIctoryBogdy mods directory even when the launcher executable is elsewhere.
 
 0.4.127: Resolve the launcher mods directory on clean installations and distinguish a copied radio from a live connection.
 

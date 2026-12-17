@@ -4,7 +4,7 @@ An optional native radio station for VIctory (game build 1.0.2.1). Uses the exis
 
 ## Install
 
-On Windows with Vibefy 0.4.127 or later, close the game and open **Mods**. Choose **Install for game** on either radio card. Select the launcher folder containing victory-amd.exe or victory.exe, or its mods subfolder. Confirm the displayed path. The mods folder is created if missing. The game data directory is separate. Use **Check radio** after loading a save to distinguish an installed file from an active connection. The stations share one plugin. The installer skips identical copies and leaves different plugins untouched. Move a different vi_radio.asi out of the mods folder before installing the new one. The bundled plugin is the Windows x64 artifact from Vibefy Radio 0.2.1, SHA-256 `eca43573b9615e16d95e6f334d8a3906a38bb0022b0596d7d9e8721cde88eaa3`.
+On Windows with Vibefy 0.4.128 or later, close the game and open **Mods**. Choose **Install for game** on either radio card. Select %LOCALAPPDATA%\VIctoryBogdy\mods or its parent VIctoryBogdy. The launcher executable may be elsewhere. A portable launcher folder containing victory-amd.exe or victory.exe also works. Confirm the displayed path. The mods folder is created if missing. The game data directory is separate. Use **Check radio** after loading a save to distinguish an installed file from an active connection. The stations share one plugin. The installer skips identical copies and leaves different plugins untouched. Move a different vi_radio.asi out of the mods folder before installing the new one. The bundled plugin is the Windows x64 artifact from Vibefy Radio 0.2.1, SHA-256 `eca43573b9615e16d95e6f334d8a3906a38bb0022b0596d7d9e8721cde88eaa3`.
 
 ### Standalone ZIP
 

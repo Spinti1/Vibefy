@@ -32,9 +32,10 @@ function Get-RadioHash([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 Assert-GameClosed
-if (!$Restore -and !(Test-Path -LiteralPath (Join-Path $root 'victory-amd.exe') -PathType Leaf) -and
+$standard = ((Split-Path -Leaf $root) -eq 'VIctoryBogdy') -and (Test-Path -LiteralPath $root -PathType Container)
+if (!$Restore -and !$standard -and !(Test-Path -LiteralPath (Join-Path $root 'victory-amd.exe') -PathType Leaf) -and
     !(Test-Path -LiteralPath (Join-Path $root 'victory.exe') -PathType Leaf)) {
-    throw 'VIctory launcher not found. Use -LauncherFolder with the folder containing victory-amd.exe, or choose Install for game in Vibefy Mods.'
+    throw 'Use -LauncherFolder with VIctoryBogdy, its mods folder, or a supported VIctory launcher folder.'
 }
 foreach ($path in @($root,$mods,$backup,$original,$oldRadio,$oldFkeys,$target,$package)) { Test-RegularPath $path }
 $expected = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vi_radio.sha256') -Raw).Trim()
