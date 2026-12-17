@@ -1,11 +1,15 @@
-# Vibefy Radio 0.2.0 for Windows x64
+# Vibefy Radio 0.2.1 for Windows x64
 
 An optional native radio station for VIctory (game build 1.0.2.1). Uses the existing Vibefy Windows desktop player, Windows media controls and per-process audio on Windows 11. Only install it in a compatible offline game setup that already supports ASI plugins. This is native code running inside the game. Keep it out of the Vibefy WebAssembly mods directory.
 
 ## Install
 
+On Windows with Vibefy 0.4.126 or later, close the game and open **Mods**. Choose **Install for game** on either radio card. Select the folder where the game loads ASI plugins and confirm the displayed path. The stations share one plugin. The installer skips identical copies and leaves different plugins untouched. Move a different vi_radio.asi out of the mods folder before installing the new one. The bundled plugin is the Windows x64 artifact from Vibefy Radio 0.2.1, SHA-256 `eca43573b9615e16d95e6f334d8a3906a38bb0022b0596d7d9e8721cde88eaa3`.
+
+### Standalone ZIP
+
 1. Close the game normally. Extract the complete ZIP into its own folder.
-2. For the standard VIctoryBogdy layout run **Install-VibefyRadio.ps1** with PowerShell. The installer backs up supported originals and Vibefy Radio 0.1.0 outside the mods folder. For a custom layout, move your old radio out of the game's mods folder before copying vi_radio.asi there. Keep only one radio plugin installed.
+2. For the standard VIctoryBogdy layout run **Install-VibefyRadio.ps1** with PowerShell. The installer backs up supported originals and Vibefy Radio 0.1.0 or 0.2.0 outside the mods folder. For a custom layout, move your old radio out of the game's mods folder before copying vi_radio.asi there. Keep only one radio plugin installed.
 3. Use **Vibefy for Windows 0.4.125** with local output. In Mods enable Vibefy Radio for your current queue and JuiceVault Cuts Radio for shuffled Cut Files. They can be enabled independently. Both are available by default with the bridge installed. Start a track, pause it and leave Vibefy open. End any Jam first.
 4. Start VIctory. The desktop switches to a connection panel when the game reports its radio ready. Select **Vibefy** on the radio wheel. The two stations share one wheel slot. While the wheel is visible, the controller uses the song and artist lines. Leave the station to pause. The app unlocks on disconnect. Use **Disconnect for this game session** to take back control early. To reconnect use **Mods → Reconnect**.
 
@@ -17,7 +21,7 @@ An optional native radio station for VIctory (game build 1.0.2.1). Uses the exis
 | Play or pause / select | Tap 8 | A / Cross |
 | Next / menu right | 9 | B / Circle |
 
-Use the number row or NumPad with Num Lock on. The wheel's second line shows the current bindings and changes when you open the menu.
+Press - or = to lower or raise radio volume by 5% (also NumPad minus and plus). Escape and focus loss suspend active radio playback. Return to the game and tap 8 on the station to resume. Use the number row or NumPad with Num Lock on. The wheel's second line shows the current bindings and changes when you open the menu.
 
 Switching back from Cuts restores the original queue, shuffle order and playback position. The local bridge exchanges short-lived status and control messages under the user's LocalAppData folder. It sends no account details or media files over the network. The public Cuts catalogue and music playback still need internet access.
 

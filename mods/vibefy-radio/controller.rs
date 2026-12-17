@@ -4,10 +4,21 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::{AtomicU8, Ordering};
+static VOLUME: AtomicU8 = AtomicU8::new(100);
+pub fn gain() -> f32 {
+    f32::from(VOLUME.load(Ordering::Relaxed)) / 100.0
+}
+// Residual mixer hits after switching off must never restart the player.
+pub fn audible(selected: bool, playing: bool, world: bool) -> bool {
+    playing && (selected || world)
+}
 pub struct Controller {
     tx: Frame,
+    suspended: bool,
+    stopping: Option<Instant>,
     last: Option<Instant>,
-    left: Option<Instant>,
+    tuning: Option<Instant>,
     pub connected: bool,
     state: String,
     help: Option<Instant>,
@@ -18,12 +29,14 @@ pub struct Controller {
 impl Controller {
     pub fn new() -> Self {
         Self {
+            suspended: false,
+            stopping: None,
             tx: Frame {
                 session: protocol::now(),
                 ..Default::default()
             },
             last: None,
-            left: None,
+            tuning: None,
             connected: false,
             state: String::new(),
             help: None,
@@ -55,6 +68,18 @@ impl Controller {
     }
 
     fn key(&mut self, key: Skip) -> Option<char> {
+        if matches!(key, Skip::Softer | Skip::Louder) {
+            let current = VOLUME.load(Ordering::Relaxed);
+            VOLUME.store(
+                if key == Skip::Softer {
+                    current.saturating_sub(5)
+                } else {
+                    (current + 5).min(100)
+                },
+                Ordering::Relaxed,
+            );
+            return None;
+        }
         if key == Skip::Help {
             self.help = if self.menu() {
                 None
@@ -91,21 +116,59 @@ impl Controller {
         }
     }
 
+    fn tune(&mut self, want: bool, now: Instant) -> bool {
+        if !want {
+            self.tuning = None;
+            return false;
+        }
+        now.duration_since(*self.tuning.get_or_insert(now)) >= Duration::from_millis(220)
+    }
+
+    pub fn routing(&self) -> bool {
+        self.tuning.is_some() && !self.suspended
+    }
+    pub fn awaiting_pause(&self) -> bool {
+        self.stopping
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(3))
+            && self.connected
+            && !self.state.ends_with("off")
+    }
+    fn permitted(&mut self, want: bool, front: bool, stop: bool, resume: bool) -> bool {
+        if stop || !front {
+            self.suspended |= self.tx.mode == 1 || want;
+        } else if resume && want {
+            self.suspended = false;
+        }
+        want && front && !self.suspended && !stop
+    }
     pub fn poll(&mut self, want: bool, input: Vec<(Instant, Skip)>) {
         self.acknowledge(protocol::read(protocol::APP));
         let before = self.tx.mode;
         let seq = self.tx.seq;
-        if want {
-            self.left = None;
+
+        let front = crate::pad::game_in_front();
+        let pressed = |key| {
+            input
+                .iter()
+                .any(|(at, k)| *k == key && crate::pad::fresh(*at))
+        };
+        let allowed = self.permitted(want, front, pressed(Skip::Suspend), pressed(Skip::Toggle));
+        let active = self.tune(allowed, Instant::now());
+        if active {
+            self.stopping = None;
+        } else if before == 1 {
+            self.stopping = Some(Instant::now());
+        }
+
+        if active {
             self.tx.mode = 1;
-        } else if self.left.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(650)
-        {
+        } else {
             self.tx.mode = 0;
             self.tx.data.clear();
             self.help = None;
         }
         for (at, key) in input {
-            if !want || !crate::pad::fresh(at) {
+            if !active || !crate::pad::fresh(at) {
                 continue;
             }
             if !self.connected || self.tx.data.len() >= 16 {
@@ -159,6 +222,9 @@ impl Controller {
                 .into(),
             );
         }
+        if self.suspended {
+            return ("Radio paused".into(), "8 Resume".into());
+        }
         let channel = if self.state.starts_with('c') {
             "JuiceVault Cuts"
         } else {
@@ -186,7 +252,10 @@ impl Controller {
         };
         (
             heading,
-            format!("7 Prev   8 {middle}   9 Next   Hold 8 Menu"),
+            format!(
+                "7 Prev   8 {middle}   9 Next   Hold 8 Menu   -/= Vol {}%",
+                VOLUME.load(Ordering::Relaxed)
+            ),
         )
     }
 }
@@ -216,6 +285,39 @@ mod tests {
             .display(("".into(), "".into()))
             .1
             .contains("7 / 9 Move   8 Select"));
+    }
+    #[test]
+
+    fn escape_and_focus_cannot_resume_on_their_own() {
+        let mut c = Controller::new();
+        assert!(!c.permitted(true, true, true, false));
+        assert!(!c.permitted(false, true, false, false));
+        assert!(!c.permitted(true, true, false, false));
+        assert!(c.permitted(true, true, false, true));
+        assert!(!c.permitted(true, false, false, true));
+        assert!(!c.permitted(true, true, false, false));
+        assert!(c.permitted(true, true, false, true));
+    }
+    #[test]
+    fn radio_off_and_volume() {
+        let mut c = Controller::new();
+        let now = Instant::now();
+        assert!(!c.tune(audible(true, true, false), now));
+        assert!(c.tune(true, now + Duration::from_millis(230)));
+        assert!(!c.tune(
+            audible(false, true, false),
+            now + Duration::from_millis(240)
+        ));
+        assert!(!c.tune(true, now + Duration::from_millis(250)));
+        assert!(!audible(true, false, false));
+        for _ in 0..25 {
+            assert_eq!(c.key(Skip::Softer), None);
+        }
+        assert_eq!(gain(), 0.);
+        for _ in 0..25 {
+            assert_eq!(c.key(Skip::Louder), None);
+        }
+        assert_eq!(gain(), 1.);
     }
     #[test]
     fn wheel_navigation_is_not_a_skip() {

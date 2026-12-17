@@ -676,6 +676,8 @@ pub fn source_error(stderr: &[u8]) -> &'static str {
 pub struct Runtime {
     #[cfg(windows)]
     pub(crate) radio: crate::game_radio::Radio,
+    #[cfg(windows)]
+    pub(crate) radio_installer: crate::game_radio::Installer,
     pub(crate) unreleased_world: crate::unreleased_world::State,
     pub modules: std::collections::BTreeMap<Id, std::sync::Arc<crate::mod_packages::Guest>>,
     pub package_busy: BTreeSet<Id>,

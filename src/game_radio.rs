@@ -264,7 +264,7 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(16.);
         ui.label("7   Previous        8   Play / Pause        9   Next");
-        ui.label("Hold 8 for stations. Move with 7 or 9 and select with 8.");
+        ui.label("Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.");
         ui.label(
             "Hold D-pad left   ·   Y  Station     X  Previous     A  Play / Pause     B  Next",
         );
@@ -347,88 +347,179 @@ pub(crate) fn check_controller(app: &mut App) {
     assert!(app.backend.take_player_commands().is_empty());
 }
 
-pub fn cards(app: &mut App, ui: &mut egui::Ui, filter: &str) {
-    let p = app.palette;
-    for (cuts, title, description, icon) in [
+pub fn details(cuts: bool) -> (&'static str, &'static str) {
+    if cuts {
         (
-            false,
-            "Vibefy Radio",
-            "Play your current queue in VIctory.",
-            Icon::Radio,
-        ),
-        (
-            true,
             "JuiceVault Cuts Radio",
-            "Shuffle Cut Files only. Your main queue is kept.",
-            Icon::Disc,
-        ),
-    ] {
-        if !format!("{title} {description} game controller")
-            .to_lowercase()
-            .contains(filter)
-        {
-            continue;
-        }
-        egui::Frame::new()
-            .fill(p.surface)
-            .stroke(egui::Stroke::new(1., p.outline))
-            .corner_radius(14)
-            .inner_margin(14)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(36.), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, 10., p.accent.gamma_multiply(0.13));
-                    theme::paint_icon(ui, icon, rect, 22., p.accent);
-                    let mut active = mask(app) & (if cuts { 2 } else { 1 }) != 0;
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 110.).max(100.));
-                        theme::text(ui, title, theme::bold(17.), p.text);
-                        ui.label(egui::RichText::new(description).color(p.secondary));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::soft_button(
-                            ui,
-                            &p,
-                            None,
-                            if active { "Enabled" } else { "Enable" },
-                            active,
-                        )
-                        .clicked()
-                        {
-                            active = !active;
-                            if cuts {
-                                app.settings.addons.cuts_radio = Some(active);
-                            } else {
-                                app.settings.addons.game_radio = Some(active);
-                            }
-                            app.mark_settings_dirty();
-                        }
-                    });
-                });
-            });
-        ui.add_space(8.);
+            "Shuffle Cut Files in VIctory without changing your main queue.",
+        )
+    } else {
+        (
+            "Vibefy Radio",
+            "Listen to your queue from the VIctory radio wheel. Hold 8 to switch stations.",
+        )
     }
-    if filter.is_empty() || "radio juicevault game victory".contains(filter) {
-        ui.horizontal_wrapped(|ui| {
-            ui.small("VIctory radio  ·  Hold 8 for stations  ·  7 / 9 to move  ·  8 to select");
-            ui.menu_button("Controls", |ui| {
-                ui.label("Choose Vibefy on the radio wheel.");
-                ui.label("Hold D-pad left and press");
-                ui.label("LB / L1             Controller menu");
-                ui.label("Y / Triangle    Change station");
-                ui.label("A / Cross        Play or pause");
-                ui.label("X / Square      Previous");
-                ui.label("B / Circle        Next");
-                ui.separator();
-                ui.label("7  Previous     8  Play / Pause     9  Next");
-                ui.label("Number row or NumPad with Num Lock on.");
-            });
-            if app.addons.radio.ignored != 0 && ui.button("Reconnect").clicked() {
-                app.addons.radio.ignored = 0;
+}
+
+pub fn enabled(app: &App, cuts: bool) -> bool {
+    mask(app) & (if cuts { 2 } else { 1 }) != 0
+}
+
+#[derive(Default)]
+pub(crate) struct Installer {
+    picker: Option<std::thread::JoinHandle<Option<std::path::PathBuf>>>,
+    chosen: Option<std::path::PathBuf>,
+    job: Option<std::thread::JoinHandle<std::io::Result<bool>>>,
+    cuts: bool,
+    last: Option<std::path::PathBuf>,
+}
+
+fn choose(app: &mut App, cuts: bool) {
+    let state = &mut app.addons.radio_installer;
+    state.cuts = cuts;
+    let last = state.last.clone();
+    state.picker = Some(std::thread::spawn(move || {
+        let mut picker = rfd::FileDialog::new().set_title("Choose the game's ASI mods folder");
+        if let Some(dir) = last
+            .or_else(|| {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|p| std::path::PathBuf::from(p).join("VIctoryBogdy/mods"))
+            })
+            .filter(|p| p.is_dir())
+        {
+            picker = picker.set_directory(dir);
+        }
+        picker.pick_folder()
+    }));
+}
+
+fn set_enabled(app: &mut App, cuts: bool, value: bool) {
+    if cuts {
+        app.settings.addons.cuts_radio = Some(value);
+    } else {
+        app.settings.addons.game_radio = Some(value);
+    }
+    app.mark_settings_dirty();
+}
+
+pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
+    let p = app.palette;
+    let active = enabled(app, cuts);
+    let state = &app.addons.radio_installer;
+    let busy = state.job.is_some() || state.picker.is_some() || state.chosen.is_some();
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            if theme::soft_button(ui, &p, None, "Install for game", true).clicked() {
+                choose(app, cuts);
             }
         });
+        if theme::soft_button(
+            ui,
+            &p,
+            None,
+            if active { "Disable" } else { "Enable" },
+            false,
+        )
+        .clicked()
+        {
+            set_enabled(app, cuts, !active);
+        }
+    });
+    ui.add_space(8.);
+    ui.horizontal_wrapped(|ui| {
+        ui.menu_button("Controls", |ui| {
+            ui.label("7   Previous     8   Play / Pause     9   Next");
+            ui.label("Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.");
+            ui.label("Number row or NumPad with Num Lock on.");
+            ui.separator();
+            ui.label("Hold D-pad left and press");
+            ui.label("LB / L1    Controller menu");
+            ui.label("Y / Triangle    Change station");
+            ui.label("A / Cross    Play or pause");
+            ui.label("X / Square    Previous");
+            ui.label("B / Circle    Next");
+        });
+        if app.addons.radio.ignored != 0 && ui.button("Reconnect").clicked() {
+            app.addons.radio.ignored = 0;
+        }
+    });
+}
+
+pub fn installer(app: &mut App, ctx: &egui::Context) {
+    let state = &mut app.addons.radio_installer;
+    if state.job.is_some() || state.picker.is_some() {
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+    if state.picker.as_ref().is_some_and(|p| p.is_finished()) {
+        state.chosen = state.picker.take().unwrap().join().unwrap_or(None);
+    }
+    if state.job.as_ref().is_some_and(|p| p.is_finished()) {
+        let cuts = state.cuts;
+        let result = state.job.take().unwrap().join();
+        match result {
+            Ok(Ok(new)) => {
+                set_enabled(app, cuts, true);
+                app.toast(if new {
+                    "Radio installed. Restart the game to use it."
+                } else {
+                    "Radio already installed in this folder."
+                });
+            }
+            Ok(Err(e)) => app.toast_error(format!("Radio installation failed. {e}")),
+            Err(_) => app.toast_error("Radio installation failed."),
+        }
+        return;
+    }
+    let Some(folder) = state.chosen.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut cancel = false;
+    let mut change = false;
+    let mut install = false;
+    egui::Window::new(format!("Install {}", details(state.cuts).0))
+        .id(egui::Id::new("radio-folder-confirm"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(390.)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.set_max_width(390.);
+            ui.label("Close the game first. Both stations use one native ASI plugin.");
+            ui.add_space(8.);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(folder.join("vi_radio.asi").display().to_string())
+                        .color(app.palette.accent),
+                )
+                .wrap(),
+            );
+            ui.collapsing("VI Radio 0.2.1 · License", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(130.)
+                    .show(ui, |ui| {
+                        ui.small(crate::radio_install::LICENSE);
+                    });
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                install = theme::soft_button(ui, &app.palette, None, "Install", true).clicked();
+                change =
+                    theme::soft_button(ui, &app.palette, None, "Change folder", false).clicked();
+                cancel = theme::soft_button(ui, &app.palette, None, "Cancel", false).clicked();
+            });
+        });
+    if !open || cancel || change || install {
+        state.chosen = None;
+    }
+    if install {
+        state.last = Some(folder.clone());
+        state.job = Some(std::thread::spawn(move || {
+            crate::radio_install::install(&folder)
+        }));
+    } else if change {
+        let cuts = state.cuts;
+        choose(app, cuts);
     }
 }

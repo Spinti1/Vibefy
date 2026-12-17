@@ -1,28 +1,58 @@
-//! Only the three radio controls, while the game is in front.
+//! Only the radio controls, while the game is in front.
 use crate::pad::Skip;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Keys {
-    previous: [bool; 3],
+    previous: [bool; 5],
     pressed: Option<Instant>,
     focused: bool,
+    escape: bool,
 }
 
 impl Keys {
     pub fn poll(&mut self, front: bool, now: Instant) -> Option<Skip> {
-        let mut keys = [false; 3];
+        let mut keys = [false; 5];
         if front {
-            for (i, key) in keys.iter_mut().enumerate() {
+            for (i, key) in keys[..3].iter_mut().enumerate() {
                 let down = |code| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(code) } < 0;
                 *key = down(0x37 + i as i32) || down(0x67 + i as i32);
             }
+            let held = |code| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(code) } < 0;
+            keys[3] = held(0xbd) || held(0x6d);
+            keys[4] = held(0xbb) || held(0x6b);
         }
-        self.update(front, keys, now)
+        let esc = front
+            && unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1b) }
+                < 0;
+        if !front || esc {
+            self.pressed = None;
+            let stop = self.focused && (!front || !self.escape);
+            self.escape = esc;
+            self.focused = false;
+            return stop.then_some(Skip::Suspend);
+        }
+        self.escape = false;
+        let prev = self.previous;
+        let active = front && self.focused;
+        self.previous[3..].copy_from_slice(&keys[3..]);
+        self.update(front, [keys[0], keys[1], keys[2]], now)
+            .or_else(|| {
+                if active && keys[3] != keys[4] {
+                    if keys[3] && !prev[3] {
+                        return Some(Skip::Softer);
+                    }
+                    if keys[4] && !prev[4] {
+                        return Some(Skip::Louder);
+                    }
+                }
+                None
+            })
     }
 
     fn update(&mut self, front: bool, down: [bool; 3], now: Instant) -> Option<Skip> {
-        let prev = std::mem::replace(&mut self.previous, down);
+        let prev = self.previous;
+        self.previous[..3].copy_from_slice(&down);
         if !std::mem::replace(&mut self.focused, front) || !front {
             self.pressed = None;
             return None;

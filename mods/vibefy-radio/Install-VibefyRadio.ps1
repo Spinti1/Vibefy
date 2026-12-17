@@ -39,6 +39,13 @@ if ($before -eq $fkeys -or ($Restore -and (Test-Path -LiteralPath $oldFkeys))) {
     $previous = $fkeys
     $oldRadio = $oldFkeys
 }
+$numberKeys = '5399C888890CC1B2C655B6DBF8F28096F77D85CF4C7B10BC4BB562BEFD5CB6ED'
+$oldNumberKeys = Join-Path $backup 'vibefy-radio-0.2.0-numberkeys.original'
+Test-RegularPath $oldNumberKeys
+if ($before -eq $numberKeys -or ($Restore -and (Test-Path -LiteralPath $oldNumberKeys))) {
+    $previous = $numberKeys
+    $oldRadio = $oldNumberKeys
+}
 if ($Restore) {
     if (!(Test-Path -LiteralPath $original)) {
         $original = $oldRadio

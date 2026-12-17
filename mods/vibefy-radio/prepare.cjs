@@ -81,7 +81,8 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     change('Some(0));         // Cross and Triangle are not used','Some(0x9000)); // Cross and Triangle');
   }
   if (name === 'pad.rs') {
-    change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help }');
+    change('fn game_in_front()', 'pub fn game_in_front()');
+    change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help, Softer, Louder, Suspend }');
     change('[(B, Skip::Next), (X, Skip::Previous)]','[(B, Skip::Next), (X, Skip::Previous), (0x1000, Skip::Toggle), (0x8000, Skip::Channel), (0x0100, Skip::Help)]');
     change('let mut last = [0u16; 4];','let mut last = [0u16; 4];\n    let mut keys = crate::keys::Keys::default();');
     change('let front = game_in_front();', [
@@ -105,16 +106,19 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
       if (start < 0 || end < 0) throw Error('Expected upstream block: '+from);
       source = source.slice(0,start)+text+'\n'+source.slice(end);
     }
+
+    change('by_radio || game_counts(plays, own, WORLD_RADIOS.load(Ordering::Relaxed))', 'crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed))');
+    change('let want = by_radio || by_game;', 'let want = crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed));');
     change('struct Link {','struct Link {\n    radio: crate::controller::Controller,');
     change('let mut l = Link {','let mut l = Link { radio: crate::controller::Controller::new(),');
     change('let song = song_text(title, artist, self.all.as_deref());','let song = self.radio.display(song_text(title, artist, self.all.as_deref()));');
     replaceBlock('    fn pause_spotify(', '    fn state(', '');
     replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','');
     replaceBlock('        let skips = crate::pad::take()', '        self.loud.file_measured', [
-      '        self.radio.poll(want, crate::pad::take());',
+      '        self.radio.poll(want && crate::inject::installed() && crate::beat::available(), crate::pad::take());',
       '        self.last_want = want;',
-      '        let routed = self.radio.connected && want && plays && crate::inject::installed() && crate::beat::available();',
-      '        self.vol.tick(routed, false, self.last_playing);',
+      '        let routed = self.radio.connected && self.radio.routing() && want && plays && crate::inject::installed() && crate::beat::available();',
+      '        self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);',
       '        if !self.radio.connected { self.publish_song("", ""); return Ok(()); }',
     ].join('\n'));
     replaceBlock('            if !skips.is_empty()', '        let props = s.TryGetMediaPropertiesAsync()', [
@@ -129,6 +133,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     if (/Try(?:Play|Pause|SkipNext|SkipPrevious)Async/.test(source)) throw Error('Unexpected second transport');
   }
   if (name === 'beat.rs' || name === 'inject.rs') change('"Spotify.exe"', 'crate::player::PROCESS');
+  if (name === 'inject.rs') change('let g = f(&GAIN);', 'let g = f(&GAIN) * crate::controller::gain();');
   if (name === 'inject.rs') change('"vi_radio_spotify_volume.txt"','"vi_radio_vibefy_volume.txt"');
   if (name === 'loud.rs') {
     const start = source.indexOf('pub(crate) fn spotify_prefs()');

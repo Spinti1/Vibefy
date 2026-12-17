@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.126" date="2026-12-17"><description><p>Shared layout for add-ons in the Mods catalogue.</p></description></release>
     <release version="0.4.125" date="2026-12-17"><description><p>Ignore duplicate media play requests while loading a local track.</p></description></release>
     <release version="0.4.115" date="2026-12-12"><description><p>Personal mixes, album artwork and Connect improvements.</p></description></release>
     <release version="0.4.114" date="2026-12-11"><description><p>Automatic return from Android and clearer Vibefy Connect controls.</p></description></release>

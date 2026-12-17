@@ -11,6 +11,8 @@ mod crossfade;
 pub mod juice_catalog;
 #[cfg(windows)]
 mod game_radio;
+#[cfg(windows)]
+mod radio_install;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod audio_match;
