@@ -1,24 +1,35 @@
-# Vibefy Radio 0.1.0 for Windows x64
+# Vibefy Radio 0.2.0 for Windows x64
 
 An optional native radio station for VIctory (game build 1.0.2.1). Uses the existing Vibefy Windows desktop player, Windows media controls and per-process audio on Windows 11. Only install it in a compatible offline game setup that already supports ASI plugins. This is native code running inside the game. Keep it out of the Vibefy WebAssembly mods directory.
 
 ## Install
 
 1. Close the game normally. Extract the complete ZIP into its own folder.
-2. For the standard VIctoryBogdy layout run **Install-VibefyRadio.ps1** with PowerShell. It verifies the plugin and backs up the original vi_radio 0.3.3-rc.1 outside the mods folder before replacing it. The original settings remain intact. If you have another layout, move your existing vi_radio.asi out of the game's mods folder and copy this package's vi_radio.asi there. Keep only one radio plugin enabled.
-3. In Vibefy for Windows, select this PC as the playback device. Start a track, then pause it so the media session is ready. Keep Vibefy open.
-4. Launch the game and tune to **Vibefy** on the radio wheel. The station uses your Vibefy queue. Switching away normally pauses it. Use the keyboard media keys or hold D-pad left and press B for next or X for previous (Circle or Square on DualSense).
+2. For the standard VIctoryBogdy layout run **Install-VibefyRadio.ps1** with PowerShell. The installer backs up supported originals and Vibefy Radio 0.1.0 outside the mods folder. For a custom layout, move your old radio out of the game's mods folder before copying vi_radio.asi there. Keep only one radio plugin installed.
+3. Use **Vibefy for Windows 0.4.125** with local output. In Mods enable Vibefy Radio for your current queue and JuiceVault Cuts Radio for shuffled Cut Files. They can be enabled independently. Both are available by default with the bridge installed. Start a track, pause it and leave Vibefy open. End any Jam first.
+4. Start VIctory. The desktop switches to a connection panel when the game reports its radio ready. Select **Vibefy** on the radio wheel. The two stations share one wheel slot. While the wheel is visible, the controller uses the song and artist lines. Leave the station to pause. The app unlocks on disconnect. Use **Disconnect for this game session** to take back control early. To reconnect use **Mods → Reconnect**.
+
+| Action | Keyboard | Hold D-pad left, then press |
+|---|---|---|
+| Open / close controller | Hold 8 | LB / L1 |
+| Switch station | Hold 8, choose with 7 or 9, tap 8 | Y / Triangle |
+| Previous / menu left | 7 | X / Square |
+| Play or pause / select | Tap 8 | A / Cross |
+| Next / menu right | 9 | B / Circle |
+
+Use the number row or NumPad with Num Lock on. The wheel's second line shows the current bindings and changes when you open the menu.
+
+Switching back from Cuts restores the original queue, shuffle order and playback position. The local bridge exchanges short-lived status and control messages under the user's LocalAppData folder. It sends no account details or media files over the network. The public Cuts catalogue and music playback still need internet access.
 
 The station reads the track and artist from Windows and shows the album cover when available. It uses local Windows process audio capture and temporarily lowers the player's direct audio while the game plays it. A local volume guard restores the previous mixer level on exit. No Spotify login or separate Vibefy password is required. Audio sent to a different device via Vibefy Connect is not available on this PC.
 
 Optional settings in **vibefy_radio.toml** next to the ASI, one per line:
 
     album_art = true
-    pause_on_start = true
     controller_skip = true
     world_radios = false
 
-Use **pause_on_start = false** to leave music already playing at startup alone. **album_art = false** keeps the Vibefy logo on the wheel. The original Spotify updater and Spotify-specific UI, file scanning and settings access are disabled.
+**album_art = false** keeps the Vibefy logo on the wheel. The original Spotify updater and Spotify-specific UI, file scanning and settings access are disabled.
 
 ## Restore
 

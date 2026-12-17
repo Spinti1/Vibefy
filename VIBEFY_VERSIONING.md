@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.115**. The imported Spotifast base was 0.14.2; its version is not the Vibefy version.
+Current source version: **0.4.125**. The imported Spotifast base was 0.14.2.
+
+0.4.125: Windows game radio controller, separate Vibefy and JuiceVault Cuts options in Mods, and protection against duplicate Play requests while loading.
 
 0.4.115: Account-specific Made For You mixes, private listening controls, public playlist search, album metadata and Connect improvements. Android version: 0.2.23.
 

@@ -5113,6 +5113,11 @@ impl App {
         };
         for command in commands {
             let playing = self.now_playing().is_some_and(|now| now.playing);
+            // Media sessions may advertise Paused while a source is resolving.
+            // A second Play must not toggle the engine out of Loading.
+            if matches!(command, MediaCommand::Play) && self.local.loading {
+                continue;
+            }
             let action = match command {
                 MediaCommand::Play => (!playing).then_some(Action::TogglePlay),
                 MediaCommand::Pause | MediaCommand::Stop => {
@@ -11894,6 +11899,15 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.addons.radio.locked && matches!(action,
+            Action::TogglePlay | Action::Next | Action::Previous | Action::Seek(_) |
+            Action::SeekBy(_) | Action::ShufflePlay(_) | Action::PlayUris { .. } |
+            Action::PlayFromRow { .. } | Action::PlaySearch { .. } | Action::PlaySearchMatch { .. } |
+            Action::ToggleShuffle | Action::CycleRepeat | Action::SetShuffle(_) | Action::SetRepeat(_)
+        ) {
+            return;
+        }
         if self.handle_device_sync_action(&action) {
             return;
         }
@@ -13970,7 +13984,15 @@ impl App {
         #[cfg(target_os = "macos")]
         self.handle_notch_commands();
         self.tick(ctx);
-        self.tick_device_sync(ctx);
+        #[cfg(windows)]
+        crate::game_radio::tick(self,ctx);
+        #[cfg(windows)]
+        let radio_active = self.addons.radio.locked;
+        #[cfg(not(windows))]
+        let radio_active = false;
+        if !radio_active {
+            self.tick_device_sync(ctx);
+        }
         self.note_listening();
         self.tick_listening_sync();
         let recommendations_focused = self.window_focused;
@@ -14336,6 +14358,11 @@ impl App {
     }
 
     pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        if self.addons.radio.locked {
+            crate::game_radio::connected_panel(self, ui);
+            return;
+        }
         self.tick_addons(ui.ctx());
         self.tick_personal_library();
         if let Some(due) = self.personal.phone_due {
@@ -14507,6 +14534,11 @@ impl App {
     fn save_session(&mut self) {
         self.session_dirty = false;
         self.last_session_save = Instant::now();
+        // A temporary broadcast must never become the user's startup queue.
+        #[cfg(windows)]
+        if self.addons.radio.in_cuts {
+            return;
+        }
         if let Some(now) = self.now_playing() {
             self.resume_context = self.playing_context_uri();
             self.resume_track = Some(now.uri.clone());
@@ -22288,6 +22320,13 @@ mod tests {
         );
         app.reveal_theme_changes = false;
         app
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn game_radio_ignores_duplicate_input_and_restores_control() {
+        let mut app = test_app("radio-wheel");
+        crate::game_radio::check_controller(&mut app);
     }
 
     #[test]

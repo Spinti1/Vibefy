@@ -64,7 +64,7 @@ impl Catalog {
             .collect()
     }
 
-    fn from_response(data: &serde_json::Value) -> Result<Self> {
+    pub(crate) fn from_response(data: &serde_json::Value) -> Result<Self> {
         let songs = data["songs"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Invalid JuiceVault index"))?;

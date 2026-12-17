@@ -9,6 +9,10 @@ $original = Join-Path $backup 'vi_radio.original'
 $target = Join-Path $mods 'vi_radio.asi'
 $package = Join-Path $PSScriptRoot 'vi_radio.asi'
 $known = '3D821B7E798A02C971B8798887CBE33C0ECEC3F03D0296A5DC7CF91CBC7A8104'
+$previous = '02ECB83152CACA003F5532976B24EBE1FF3837A05EE274024F521A68B57A475A'
+$oldRadio = Join-Path $backup 'vibefy-radio-0.1.0.original'
+$fkeys = '572E9F11DA7451AF16723951380EAE99483B43896B01AB44F615A7FD2BD2582D'
+$oldFkeys = Join-Path $backup 'vibefy-radio-0.2.0-fkeys.original'
 function Assert-GameClosed {
     if (Get-Process -Name 'victory*','game_scarlett_master' -ErrorAction SilentlyContinue) {
         throw 'Close VIctory normally before changing the radio. No game restart is forced.'
@@ -25,13 +29,21 @@ function Get-RadioHash([string]$Path) {
 }
 Assert-GameClosed
 if (!(Test-Path -LiteralPath $mods -PathType Container)) { throw 'VIctoryBogdy mods directory not found.' }
-foreach ($path in @($root,$mods,$backup,$original,$target,$package)) { Test-RegularPath $path }
+foreach ($path in @($root,$mods,$backup,$original,$oldRadio,$oldFkeys,$target,$package)) { Test-RegularPath $path }
 $expected = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vi_radio.sha256') -Raw).Trim()
 if ($expected -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-RadioHash $package) -ne $expected) {
     throw 'Package checksum mismatch. Extract the entire release ZIP again.'
 }
 $before = if (Test-Path -LiteralPath $target) { Get-RadioHash $target } else { '' }
+if ($before -eq $fkeys -or ($Restore -and (Test-Path -LiteralPath $oldFkeys))) {
+    $previous = $fkeys
+    $oldRadio = $oldFkeys
+}
 if ($Restore) {
+    if (!(Test-Path -LiteralPath $original)) {
+        $original = $oldRadio
+        $known = $previous
+    }
     if ($before -ne $expected -or (Get-RadioHash $original) -ne $known) {
         throw 'Cannot confirm the installed radio and its original backup.'
     }
@@ -39,6 +51,10 @@ if ($Restore) {
     $desired = $known
 } else {
     if ($before -eq $expected) { Write-Host 'Vibefy Radio is already installed.'; return }
+    if ($before -eq $previous) {
+        $original = $oldRadio
+        $known = $previous
+    }
     if ($before -and $before -ne $known) { throw 'Different vi_radio.asi found. It was left untouched.' }
     if ($before) {
         [void][IO.Directory]::CreateDirectory($backup)

@@ -547,6 +547,10 @@ pub enum PlaybackResume {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerCommand {
+    #[cfg(windows)]
+    StartCuts(Vec<LocalTrack>),
+    #[cfg(windows)]
+    LeaveCuts { play: bool },
     UpdateMetadata(LocalTrack),
     MetadataFailed(String),
     Toggle,
@@ -2371,6 +2375,8 @@ pub struct Engine {
     volume: Arc<AtomicU32>,
     generation: Arc<AtomicU64>,
     queue: Arc<Mutex<QueueState>>,
+    #[cfg(windows)]
+    radio_return: Mutex<Option<(QueueState, Option<LocalTrack>, u32)>>,
     cache: MatchCache,
     proxy: Arc<Mutex<crate::settings::ProxyConfig>>,
 }
@@ -2970,6 +2976,8 @@ impl Engine {
             volume,
             generation,
             queue,
+            #[cfg(windows)]
+            radio_return: Mutex::default(),
             cache,
             proxy,
         })
@@ -3498,7 +3506,52 @@ impl Engine {
     }
     pub fn command(&self, command: PlayerCommand) -> Result<()> {
         log::debug!("Player command received: {:?}", std::mem::discriminant(&command));
+        // Keep the entire queue (including reserved shuffle order and manual
+        // positions) in the engine, where the transition is serialized.
+        #[cfg(windows)]
+        let command = match command {
+            PlayerCommand::StartCuts(tracks) => {
+                if tracks.is_empty() || tracks.iter().any(|t| !t.uri.starts_with("vibefy:juicevault:")) {
+                    anyhow::bail!("No playable JuiceVault cuts");
+                }
+                let mut saved = self.radio_return.lock().unwrap();
+                if saved.is_some() { return Ok(()); }
+                let mut queue = self.queue.lock().unwrap();
+                let state = self.state.lock().unwrap();
+                *saved = Some((std::mem::take(&mut *queue), state.track.clone(), state.position_now()));
+                PlayerCommand::Load(LoadSpec {
+                    queue_tracks: tracks, play: true, shuffle: Some(true),
+                    repeat: Some(RepeatMode::Context), ..Default::default()
+                })
+            }
+            PlayerCommand::LeaveCuts { play } => {
+                let Some((original, track, position)) = self.radio_return.lock().unwrap().take() else { return Ok(()) };
+                {
+                    let mut queue = self.queue.lock().unwrap();
+                    let mut state = self.state.lock().unwrap();
+                    self.generation.fetch_add(1, Ordering::SeqCst);
+                    let _ = self.cmd_tx.send(AudioWorkerCmd::Stop);
+                    *queue = original;
+                    state.track = track;
+                    state.previous_track = None;
+                    state.source = None;
+                    state.playback = if state.track.is_some() { Playback::Paused } else { Playback::Stopped };
+                    state.position_ms = position;
+                    state.position_at = None;
+                    state.error = None;
+                    state.loading = false;
+                    state.track_sequence = state.track_sequence.wrapping_add(1);
+                    queue.sync_local(&mut state);
+                    (self.notify)(EngineEvent::State(state.clone()));
+                    if !play || state.track.is_none() { return Ok(()); }
+                }
+                PlayerCommand::SetPlaying(true)
+            }
+            other => other,
+        };
         match command {
+            #[cfg(windows)]
+            PlayerCommand::StartCuts(_) | PlayerCommand::LeaveCuts { .. } => unreachable!(),
             PlayerCommand::UpdateMetadata(track) => {
                 let (restart, position) = {
                     let mut queue = self.queue.lock().unwrap();
@@ -3872,6 +3925,30 @@ pub const AUDIO_KEY_REFUSED: &str = "Spotify refused an audio key";
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn game_radio_restores_position_shuffle_and_manual_queue() {
+        let root = std::env::temp_dir().join(format!("vibefy-radio-test-{}", rand::random::<u64>()));
+        let dirs = crate::paths::AppDirs {
+            config: root.join("config"), state: root.join("state"), cache: root.join("cache")
+        };
+        let config = crate::app::engine_config(&dirs, &crate::settings::Settings::default(),
+            crate::settings::ProxyConfig::Off, AudioTap::new(), crate::eq::shared());
+        let engine = Engine::connect(&config, None, Default::default(), (), Arc::new(|_| {}), None).await.unwrap();
+        let rows: Vec<_> = (0..5).map(|i| LocalTrack { uri:format!("local-{i}"),..Default::default() }).collect();
+        let original = QueueState { tracks:rows.clone(), current_index:1, shuffle:true,
+            shuffle_order:Some(vec![4,3]), manual_queue_count:1, ..Default::default() };
+        *engine.radio_return.lock().unwrap() = Some((original, Some(rows[1].clone()), 42_019));
+        engine.command(PlayerCommand::LeaveCuts { play:false }).unwrap();
+        let state = engine.state.lock().unwrap();
+        assert_eq!(state.playback, Playback::Paused);
+        assert_eq!(state.position_ms,42_019);
+        assert_eq!(state.track.as_ref(),Some(&rows[1]));
+        assert_eq!(state.upcoming_indices().collect::<Vec<_>>(),[2,4,3]);
+        drop(state);
+        drop(engine);
+    }
 
     #[test]
     fn idle_engine_does_not_hold_runtime_shutdown_open() {

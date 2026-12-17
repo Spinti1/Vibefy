@@ -41,6 +41,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     let filter = app.addons.filter.trim().to_lowercase();
+    #[cfg(windows)]
+    crate::game_radio::cards(app, ui, &filter);
     let mut visible: Vec<_> = addons::ALL
         .into_iter()
         .filter(|id| {
@@ -54,7 +56,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(12.0);
     ui.small(format!(
-        "{} of {} optional add-ons · 2 included lyrics mods · scroll to explore",
+        "{} of {} additional add-ons · 2 included lyrics mods · scroll to explore",
         visible.len(),
         addons::ALL.len() + 1
     ));

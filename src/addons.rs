@@ -100,6 +100,10 @@ pub struct Preferences {
     #[serde(deserialize_with = "read_ids")]
     pub installed: BTreeSet<Id>,
     pub unreleased_world: bool,
+    #[cfg(windows)]
+    pub game_radio: Option<bool>,
+    #[cfg(windows)]
+    pub cuts_radio: Option<bool>,
     #[serde(deserialize_with = "read_ids")]
     pub enabled: BTreeSet<Id>,
     #[serde(deserialize_with = "read_visualizer")]
@@ -133,6 +137,10 @@ impl Default for Preferences {
             ready_packages: BTreeSet::new(),
             installed: BTreeSet::new(),
             unreleased_world: false,
+            #[cfg(windows)]
+            game_radio: None,
+            #[cfg(windows)]
+            cuts_radio: None,
             enabled: BTreeSet::new(),
             visualizer: None,
             visual_style: 0,
@@ -666,6 +674,8 @@ pub fn source_error(stderr: &[u8]) -> &'static str {
 
 #[derive(Default)]
 pub struct Runtime {
+    #[cfg(windows)]
+    pub(crate) radio: crate::game_radio::Radio,
     pub(crate) unreleased_world: crate::unreleased_world::State,
     pub modules: std::collections::BTreeMap<Id, std::sync::Arc<crate::mod_packages::Guest>>,
     pub package_busy: BTreeSet<Id>,

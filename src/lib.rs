@@ -9,6 +9,8 @@ mod offline_audio;
 mod discord_presence;
 mod crossfade;
 pub mod juice_catalog;
+#[cfg(windows)]
+mod game_radio;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod audio_match;

@@ -17,6 +17,9 @@ const read = file => git('show', commit + ':' + file);
 write('LICENSE-vi_radio.txt',read('LICENSE'));
 write('assets/icon.png',fs.readFileSync(path.join(__dirname,'../../web/public/assets/icon.png')));
 write('asi/src/player.rs',fs.readFileSync(path.join(__dirname,'player.rs')));
+for (const name of ['controller.rs','protocol.rs','keys.rs']) {
+  write('asi/src/'+name,fs.readFileSync(path.join(__dirname,name)));
+}
 
 // Vibefy provides media metadata directly. Never query Spotify's UI, files,
 // preferences or mixer diagnostics. Don't install upstream Spotify updates.
@@ -59,10 +62,10 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     source = source.replaceAll(before,after);
   }
   if (name === 'lib.rs') {
-    source += '\nmod player;\n';
+    source += '\nmod player;\nmod protocol;\nmod controller;\nmod keys;\n';
     change('"Spotify"', '"Vibefy"');
     change('"vi_radio.log"', '"vibefy_radio.log"');
-    change('pub fn log(msg: &str) {', 'pub fn log(msg: &str) {\n    if msg.starts_with("link:") || msg.starts_with("song") { return; }');
+    change('pub fn log(msg: &str) {', 'pub fn log(msg: &str) {\n    if !["pad:", "beat:", "inject:", "guard:"].iter().any(|prefix| msg.starts_with(prefix)) { return; }\n    let cleaned = msg.replace("Spotify", "Vibefy"); let msg = &cleaned;');
   }
   if (name === 'songs.rs') change('"Spotify"', '"Vibefy"');
   if (name === 'icon.rs') {
@@ -71,6 +74,23 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
            '16834ef20d553cfcf01af3fa9a72aa1adc1d150035300567291202883657a672');
     change('embedded decoder must preserve the working legacy icon byte for byte', 'Vibefy icon pixels changed');
   }
+  if (name === 'Cargo.toml') change('"Win32_UI_WindowsAndMessaging"', '"Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"');
+  if (name === 'hidpad.rs') {
+    change('if b & 0x40 != 0 { x |= B; }','if report.get(at+1).is_some_and(|buttons| buttons & 1 != 0) { x |= 0x0100; }\n    if b & 0x40 != 0 { x |= B; }');
+    change('if b & 0x40 != 0', 'if b & 0x20 != 0 { x |= 0x1000; }\n    if b & 0x80 != 0 { x |= 0x8000; }\n    if b & 0x40 != 0');
+    change('Some(0));         // Cross and Triangle are not used','Some(0x9000)); // Cross and Triangle');
+  }
+  if (name === 'pad.rs') {
+    change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help }');
+    change('[(B, Skip::Next), (X, Skip::Previous)]','[(B, Skip::Next), (X, Skip::Previous), (0x1000, Skip::Toggle), (0x8000, Skip::Channel), (0x0100, Skip::Help)]');
+    change('let mut last = [0u16; 4];','let mut last = [0u16; 4];\n    let mut keys = crate::keys::Keys::default();');
+    change('let front = game_in_front();', [
+      'let front = game_in_front();',
+      '        if let Some(key) = keys.poll(front,Instant::now()) {',
+      '            presses().push((Instant::now(),key));',
+      '        }'
+    ].join('\n'));
+  }
   if (name === 'link.rs') {
     change('self.read_since = Some(Instant::now());','self.read_since = None;');
     change('id.to_string().to_lowercase().contains("spotify")','crate::player::is_vibefy(&id.to_string())',2);
@@ -78,6 +98,35 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     change('toml_bool(&toml, "normalize_local_files").unwrap_or(true)', 'false');
     change('toml_bool(&toml, "album_art").unwrap_or(false)', 'toml_bool(&toml, "album_art").unwrap_or(true)');
     source = source.replaceAll('spotify=', 'vibefy=');
+    // Transport is owned by Vibefy. Windows media sessions only supply artwork
+    // and metadata. Never replay Play while a decoder is buffering.
+    function replaceBlock(from, until, text) {
+      const start = source.indexOf(from), end = source.indexOf(until,start);
+      if (start < 0 || end < 0) throw Error('Expected upstream block: '+from);
+      source = source.slice(0,start)+text+'\n'+source.slice(end);
+    }
+    change('struct Link {','struct Link {\n    radio: crate::controller::Controller,');
+    change('let mut l = Link {','let mut l = Link { radio: crate::controller::Controller::new(),');
+    change('let song = song_text(title, artist, self.all.as_deref());','let song = self.radio.display(song_text(title, artist, self.all.as_deref()));');
+    replaceBlock('    fn pause_spotify(', '    fn state(', '');
+    replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','');
+    replaceBlock('        let skips = crate::pad::take()', '        self.loud.file_measured', [
+      '        self.radio.poll(want, crate::pad::take());',
+      '        self.last_want = want;',
+      '        let routed = self.radio.connected && want && plays && crate::inject::installed() && crate::beat::available();',
+      '        self.vol.tick(routed, false, self.last_playing);',
+      '        if !self.radio.connected { self.publish_song("", ""); return Ok(()); }',
+    ].join('\n'));
+    replaceBlock('            if !skips.is_empty()', '        let props = s.TryGetMediaPropertiesAsync()', [
+      '            self.publish_song("", "");',
+      '            return Ok(());',
+      '        };',
+      '        let status = s.GetPlaybackInfo()?.PlaybackStatus()?;',
+      '        let playing = status == Status::Playing;'
+    ].join('\n'));
+    replaceBlock('        // the station takes Spotify:', '        if !title.is_empty()', '        if title.is_empty() { self.publish_song("", ""); }');
+    replaceBlock('        let via = if by_radio', '        Ok(())','');
+    if (/Try(?:Play|Pause|SkipNext|SkipPrevious)Async/.test(source)) throw Error('Unexpected second transport');
   }
   if (name === 'beat.rs' || name === 'inject.rs') change('"Spotify.exe"', 'crate::player::PROCESS');
   if (name === 'inject.rs') change('"vi_radio_spotify_volume.txt"','"vi_radio_vibefy_volume.txt"');
