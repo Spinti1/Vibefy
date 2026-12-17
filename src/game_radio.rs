@@ -225,7 +225,9 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     }
     let mut radio = std::mem::take(&mut app.addons.radio);
     radio.last_poll = Some(Instant::now());
-    match protocol::read(GAME) {
+    let signal = protocol::read(GAME);
+    app.addons.radio_installer.live = signal.is_some();
+    match signal {
         Some(frame) => radio.step(app, frame),
         None if radio.locked => radio.release(app),
         None => {}
@@ -264,7 +266,9 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(16.);
         ui.label("7   Previous        8   Play / Pause        9   Next");
-        ui.label("Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.");
+        ui.label(
+            "Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
+        );
         ui.label(
             "Hold D-pad left   ·   Y  Station     X  Previous     A  Play / Pause     B  Next",
         );
@@ -351,12 +355,12 @@ pub fn details(cuts: bool) -> (&'static str, &'static str) {
     if cuts {
         (
             "JuiceVault Cuts Radio",
-            "Shuffle Cut Files in VIctory without changing your main queue.",
+            "Select Vibefy on the wheel. Hold 8 and choose JuiceVault Cuts.",
         )
     } else {
         (
             "Vibefy Radio",
-            "Listen to your queue from the VIctory radio wheel. Hold 8 to switch stations.",
+            "One Vibefy wheel slot for both stations. Hold 8 to switch.",
         )
     }
 }
@@ -367,7 +371,10 @@ pub fn enabled(app: &App, cuts: bool) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Installer {
-    picker: Option<std::thread::JoinHandle<Option<std::path::PathBuf>>>,
+    picker: Option<std::thread::JoinHandle<std::io::Result<Option<std::path::PathBuf>>>>,
+    checked: Option<Instant>,
+    copied: bool,
+    live: bool,
     chosen: Option<std::path::PathBuf>,
     job: Option<std::thread::JoinHandle<std::io::Result<bool>>>,
     cuts: bool,
@@ -379,17 +386,18 @@ fn choose(app: &mut App, cuts: bool) {
     state.cuts = cuts;
     let last = state.last.clone();
     state.picker = Some(std::thread::spawn(move || {
-        let mut picker = rfd::FileDialog::new().set_title("Choose the game's ASI mods folder");
+        let mut picker =
+            rfd::FileDialog::new().set_title("Choose the VIctory launcher or its mods folder");
         if let Some(dir) = last
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA")
-                    .map(|p| std::path::PathBuf::from(p).join("VIctoryBogdy/mods"))
-            })
             .filter(|p| p.is_dir())
+            .or_else(crate::radio_install::default_root)
         {
             picker = picker.set_directory(dir);
         }
-        picker.pick_folder()
+        picker
+            .pick_folder()
+            .map(|p| crate::radio_install::destination(&p))
+            .transpose()
     }));
 }
 
@@ -402,10 +410,23 @@ fn set_enabled(app: &mut App, cuts: bool, value: bool) {
     app.mark_settings_dirty();
 }
 
+pub fn status(app: &App, cuts: bool) -> &'static str {
+    if !enabled(app, cuts) {
+        "Disabled"
+    } else if app.addons.radio.locked {
+        "Connected to game"
+    } else if app.addons.radio_installer.copied {
+        "Installed · waiting for game"
+    } else {
+        "Plugin not verified"
+    }
+}
+
 pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
     let p = app.palette;
     let active = enabled(app, cuts);
     let state = &app.addons.radio_installer;
+    let copied = state.copied;
     let busy = state.job.is_some() || state.picker.is_some() || state.chosen.is_some();
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!busy, |ui| {
@@ -427,9 +448,21 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
     });
     ui.add_space(8.);
     ui.horizontal_wrapped(|ui| {
+        ui.menu_button("Check radio", |ui| {
+            ui.set_max_width(290.);
+            if app.addons.radio_installer.live {
+                ui.label("The game is communicating with Vibefy. Look for one Vibefy slot. Hold 8 to switch stations.");
+            } else if copied {
+                ui.label("Plugin found, no signal from the game. Load a save using the same VIctory launcher. Check ASI support and game build 1.0.2.1.");
+            } else {
+                ui.label("Choose Install for game, then select the launcher folder containing victory-amd.exe. Enabling a station alone does not install it.");
+            }
+        });
         ui.menu_button("Controls", |ui| {
             ui.label("7   Previous     8   Play / Pause     9   Next");
-            ui.label("Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.");
+            ui.label(
+                "Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
+            );
             ui.label("Number row or NumPad with Num Lock on.");
             ui.separator();
             ui.label("Hold D-pad left and press");
@@ -447,22 +480,44 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
 
 pub fn installer(app: &mut App, ctx: &egui::Context) {
     let state = &mut app.addons.radio_installer;
+    if state
+        .checked
+        .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
+    {
+        state.checked = Some(Instant::now());
+        state.copied = state
+            .last
+            .clone()
+            .or_else(|| crate::radio_install::default_root().map(|p| p.join("mods")))
+            .is_some_and(|p| crate::radio_install::installed(&p));
+    }
     if state.job.is_some() || state.picker.is_some() {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
     if state.picker.as_ref().is_some_and(|p| p.is_finished()) {
-        state.chosen = state.picker.take().unwrap().join().unwrap_or(None);
+        match state.picker.take().unwrap().join() {
+            Ok(Ok(folder)) => state.chosen = folder,
+            Ok(Err(e)) => {
+                app.toast_error(e.to_string());
+                return;
+            }
+            Err(_) => {
+                app.toast_error("Could not open folder picker.");
+                return;
+            }
+        }
     }
     if state.job.as_ref().is_some_and(|p| p.is_finished()) {
         let cuts = state.cuts;
         let result = state.job.take().unwrap().join();
         match result {
             Ok(Ok(new)) => {
+                state.copied = true;
                 set_enabled(app, cuts, true);
                 app.toast(if new {
-                    "Radio installed. Restart the game to use it."
+                    "Plugin copied. Start VIctory and look for the Vibefy station."
                 } else {
-                    "Radio already installed in this folder."
+                    "Plugin verified. Start the game from this launcher with ASI support."
                 });
             }
             Ok(Err(e)) => app.toast_error(format!("Radio installation failed. {e}")),
@@ -486,7 +541,9 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_max_width(390.);
-            ui.label("Close the game first. Both stations use one native ASI plugin.");
+            ui.label(
+                "Close the game first. Both stations share one Vibefy slot. Hold 8 to switch.",
+            );
             ui.add_space(8.);
             ui.add(
                 egui::Label::new(

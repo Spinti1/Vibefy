@@ -9,7 +9,59 @@ use std::{
 const BRIDGE: &[u8] = include_bytes!("../mods/vibefy-radio/vi_radio.asi");
 pub const LICENSE: &str = include_str!("../mods/vibefy-radio/LICENSE-vi_radio.txt");
 
+pub fn default_root() -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VIctoryBogdy");
+    (path.is_absolute() && launcher(&path)).then_some(path)
+}
+
+fn launcher(dir: &Path) -> bool {
+    ["victory-amd.exe", "victory.exe"]
+        .iter()
+        .any(|name| dir.join(name).is_file())
+}
+
+// Resolve inside the picker worker. Never use the game content folder as a
+// substitute for the launcher's ASI directory.
+pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
+    let folder = if launcher(dir) {
+        dir.join("mods")
+    } else if dir
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mods"))
+        && dir.parent().is_some_and(launcher)
+    {
+        dir.to_owned()
+    } else {
+        return Err(io::Error::other(
+            "Choose the VIctory launcher folder containing victory-amd.exe or its mods folder. The game data folder cannot load this plugin.",
+        ));
+    };
+    match fs::symlink_metadata(&folder) {
+        Ok(info) if info.is_dir() && !info.is_symlink() => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        _ => {
+            return Err(io::Error::other(
+                "The mods path is not a regular directory.",
+            ));
+        }
+    }
+    Ok(folder)
+}
+
+pub fn installed(folder: &Path) -> bool {
+    let file = folder.join("vi_radio.asi");
+    fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == BRIDGE.len() as u64)
+        && fs::read(file).is_ok_and(|b| b == BRIDGE)
+}
+
 pub fn install(folder: &Path) -> io::Result<bool> {
+    let verified = destination(folder)?;
+    if verified != folder {
+        return Err(io::Error::other("Confirm the launcher mods folder first."));
+    }
+    if !folder.exists() {
+        fs::create_dir(folder)?;
+    }
     let path = folder.join("vi_radio.asi");
     match fs::symlink_metadata(&path) {
         Ok(info) => {
@@ -68,9 +120,21 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir(&folder).unwrap();
+
+        let root = folder;
+        assert!(destination(&root).is_err());
+        assert!(install(&root).is_err());
+        let exe = root.join("victory-amd.exe");
+        fs::write(&exe, b"test").unwrap();
+        let folder = destination(&root).unwrap();
+        assert_eq!(folder, root.join("mods"));
+        assert!(!folder.exists());
+        assert!(!installed(&folder));
         let path = folder.join("vi_radio.asi");
         assert!(install(&folder).unwrap());
         assert_eq!(fs::read(&path).unwrap().as_slice(), BRIDGE);
+        assert!(installed(&folder));
+        assert_eq!(destination(&folder).unwrap(), folder);
         assert!(!install(&folder).unwrap());
         fs::write(&path, b"existing plugin").unwrap();
         assert_eq!(
@@ -80,5 +144,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"existing plugin");
         fs::remove_file(path).unwrap();
         fs::remove_dir(folder).unwrap();
+        fs::remove_file(exe).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }

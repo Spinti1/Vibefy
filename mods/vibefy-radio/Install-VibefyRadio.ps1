@@ -1,8 +1,12 @@
 # Windows PowerShell 5.1+; run from the fully extracted package.
 [CmdletBinding()]
-param([switch]$Restore)
+param([switch]$Restore, [string]$LauncherFolder)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'VIctoryBogdy'
+if ($LauncherFolder) {
+    $root = (Resolve-Path -LiteralPath $LauncherFolder).Path
+    if ((Split-Path -Leaf $root) -eq 'mods') { $root = Split-Path -Parent $root }
+}
 $mods = Join-Path $root 'mods'
 $backup = Join-Path $root 'VibefyRadioBackup'
 $original = Join-Path $backup 'vi_radio.original'
@@ -28,11 +32,18 @@ function Get-RadioHash([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 Assert-GameClosed
-if (!(Test-Path -LiteralPath $mods -PathType Container)) { throw 'VIctoryBogdy mods directory not found.' }
+if (!$Restore -and !(Test-Path -LiteralPath (Join-Path $root 'victory-amd.exe') -PathType Leaf) -and
+    !(Test-Path -LiteralPath (Join-Path $root 'victory.exe') -PathType Leaf)) {
+    throw 'VIctory launcher not found. Use -LauncherFolder with the folder containing victory-amd.exe, or choose Install for game in Vibefy Mods.'
+}
 foreach ($path in @($root,$mods,$backup,$original,$oldRadio,$oldFkeys,$target,$package)) { Test-RegularPath $path }
 $expected = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'vi_radio.sha256') -Raw).Trim()
 if ($expected -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-RadioHash $package) -ne $expected) {
     throw 'Package checksum mismatch. Extract the entire release ZIP again.'
+}
+if (!$Restore -and !(Test-Path -LiteralPath $mods)) {
+    [void][IO.Directory]::CreateDirectory($mods)
+    Test-RegularPath $mods
 }
 $before = if (Test-Path -LiteralPath $target) { Get-RadioHash $target } else { '' }
 if ($before -eq $fkeys -or ($Restore -and (Test-Path -LiteralPath $oldFkeys))) {

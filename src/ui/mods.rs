@@ -297,7 +297,7 @@ fn radio_card(app: &mut App, ui: &mut egui::Ui, cuts: bool, width: f32) {
     let (name, description) = crate::game_radio::details(cuts);
     let active = crate::game_radio::enabled(app, cuts);
     let icon = if cuts { Icon::Disc } else { Icon::Radio };
-    let status = if active { "Enabled" } else { "Disabled" };
+    let status = crate::game_radio::status(app, cuts);
     card_frame(ui, app.palette, width, icon, name, description, status, active, |ui| {
         crate::game_radio::buttons(app, ui, cuts);
     });

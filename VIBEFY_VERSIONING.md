@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.126**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.127**. The imported Spotifast base was 0.14.2.
+
+0.4.127: Resolve the launcher mods directory on clean installations and distinguish a copied radio from a live connection.
 
 0.4.126: Windows Mods catalogue cards for both radio stations, with a shared offline game plugin installer and folder chooser. Radio 0.2.1 adds volume keys and suspends playback on Escape or focus loss.
 
