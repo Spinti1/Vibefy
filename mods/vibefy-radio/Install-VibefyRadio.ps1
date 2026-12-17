@@ -7,6 +7,43 @@ if ($LauncherFolder) {
     $root = (Resolve-Path -LiteralPath $LauncherFolder).Path
     if ((Split-Path -Leaf $root) -eq 'mods') { $root = Split-Path -Parent $root }
 }
+if ((Split-Path -Leaf $root) -eq 'launcher' -and (Split-Path -Leaf (Split-Path -Parent $root)) -eq 'VIctoryBogdy') {
+    $root = Split-Path -Parent $root
+}
+if ((Split-Path -Leaf $root) -eq 'VIctoryBogdy') {
+    $launcher = Join-Path $root 'launcher'
+    $config = Join-Path $launcher 'config.json'
+    $libraries = @()
+    $selected = ''
+    if (Test-Path -LiteralPath $config -PathType Leaf) {
+        if ((Get-Item -LiteralPath $config).Length -gt 2097152) { throw 'Bogdy config is too large.' }
+        $settings = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+        $selected = ([string]$settings.selected).Trim()
+        $custom = ([string]$settings.install_dir).Trim()
+        if ($custom -match '^[a-z]:[\\/]') { $libraries += $custom }
+    }
+    $libraries += Join-Path $launcher 'versions'
+    $found = @{}
+    if ($selected -and ($selected -cnotmatch '^v[a-zA-Z0-9.-]{0,47}$' -or $selected.EndsWith('.'))) {
+        throw 'Invalid version in the Bogdy launcher. Select the version folder manually.'
+    }
+    foreach ($library in $libraries) {
+        if (!(Test-Path -LiteralPath $library -PathType Container)) { continue }
+        $tags = if ($selected) { $selected } else { Get-ChildItem -LiteralPath $library -Directory | Select-Object -ExpandProperty Name }
+        foreach ($tag in $tags) {
+            if ($tag -cnotmatch '^v[a-zA-Z0-9.-]{0,47}$' -or $tag.EndsWith('.') -or $found.ContainsKey($tag)) { continue }
+            $candidate = Join-Path $library $tag
+            if (Test-Path -LiteralPath (Join-Path $candidate 'victory-amd.exe') -PathType Leaf) { $found[$tag] = $candidate }
+        }
+    }
+    if ($found.Count -eq 1) {
+        $root = @($found.Values)[0]
+        Write-Host "VIctory AMD by Bogdy - $root"
+    } elseif ($found.Count -gt 1 -or $selected -or ((Test-Path -LiteralPath $launcher) -and
+        !(Test-Path -LiteralPath (Join-Path $root 'victory-amd.exe')) -and !(Test-Path -LiteralPath (Join-Path $root 'victory.exe')))) {
+        throw 'Select an installed engine version in Bogdy or pass its folder with -LauncherFolder.'
+    }
+}
 $mods = Join-Path $root 'mods'
 $backup = Join-Path $root 'VibefyRadioBackup'
 $original = Join-Path $backup 'vi_radio.original'

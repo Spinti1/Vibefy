@@ -11,36 +11,133 @@ pub const LICENSE: &str = include_str!("../mods/vibefy-radio/LICENSE-vi_radio.tx
 
 pub fn default_root() -> Option<std::path::PathBuf> {
     let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VIctoryBogdy");
-    (path.is_absolute() && radio_root(&path)).then_some(path)
+    (path.is_absolute() && path.is_dir()).then_some(path)
 }
 
-fn radio_root(dir: &Path) -> bool {
-    // The launcher may live elsewhere or have a different filename.
-    if dir
-        .file_name()
-        .is_some_and(|s| s.eq_ignore_ascii_case("VIctoryBogdy"))
-    {
-        return dir.is_dir();
-    }
+// The Bogdy launcher's shared mods directory is not the engine's ASI directory.
+// Follow the selected version in the custom library first, then the default.
+fn engine(dir: &Path) -> bool {
     ["victory-amd.exe", "victory.exe"]
         .iter()
         .any(|name| dir.join(name).is_file())
 }
+fn named(dir: &Path, name: &str) -> bool {
+    dir.file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case(name))
+}
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 48
+        && tag.starts_with('v')
+        && !tag.ends_with('.')
+        && tag
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+}
+fn resolve_profile(profile: &Path) -> io::Result<std::path::PathBuf> {
+    let launcher = profile.join("launcher");
+    let config = launcher.join("config.json");
+    let mut roots = Vec::new();
+    let mut selected = String::new();
+    if config.try_exists()? {
+        let f = fs::File::open(&config)?;
+        if f.metadata()?.len() > 2_097_152 {
+            return Err(io::Error::other("Bogdy configuration too large."));
+        }
+        let settings: serde_json::Value = serde_json::from_reader(f).map_err(|_| {
+            io::Error::other(
+                "Cannot read Bogdy settings. Select the installed version folder manually.",
+            )
+        })?;
+        selected = settings["selected"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if let Some(path) = settings["install_dir"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let root = Path::new(path);
+            if root.is_absolute() && !path.starts_with(['\\', '/']) {
+                roots.push(root.to_owned());
+            }
+        }
+    }
+    roots.push(launcher.join("versions"));
+    if !selected.is_empty() {
+        if !valid_tag(&selected) {
+            return Err(io::Error::other(
+                "Invalid Bogdy version. Select the engine folder manually.",
+            ));
+        }
+        for root in &roots {
+            let path = root.join(&selected);
+            if path.join("victory-amd.exe").is_file() {
+                return Ok(path);
+            }
+        }
+        return Err(io::Error::other(format!(
+            "Bogdy {selected} is not installed. Choose the folder containing victory-amd.exe."
+        )));
+    }
+    let mut only = None;
+    for root in roots {
+        if !root.try_exists()? {
+            continue;
+        }
+        for entry in fs::read_dir(root)? {
+            let path = entry?.path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(valid_tag)
+                && path.join("victory-amd.exe").is_file()
+            {
+                if only
+                    .as_ref()
+                    .is_some_and(|p: &std::path::PathBuf| p.file_name() != path.file_name())
+                {
+                    return Err(io::Error::other(
+                        "Several Bogdy versions found. Select the version in the launcher or choose its folder.",
+                    ));
+                }
+                only.get_or_insert(path);
+            }
+        }
+    }
+    if let Some(path) = only {
+        return Ok(path);
+    }
+    if launcher.is_dir() && !engine(profile) {
+        return Err(io::Error::other(
+            "Install a game version in Bogdy or select its engine folder.",
+        ));
+    }
+    Ok(profile.to_owned())
+}
 
-// Resolve inside the picker worker. Never use the game content folder as a
-// substitute for the launcher's ASI directory.
+pub fn default_mods() -> io::Result<Option<std::path::PathBuf>> {
+    default_root().map(|p| destination(&p)).transpose()
+}
+
 pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
-    let folder = if radio_root(dir) {
-        dir.join("mods")
-    } else if dir
-        .file_name()
-        .is_some_and(|s| s.eq_ignore_ascii_case("mods"))
-        && dir.parent().is_some_and(radio_root)
-    {
-        dir.to_owned()
+    let mut root = if named(dir, "mods") || named(dir, "launcher") {
+        dir.parent().unwrap_or(dir)
+    } else {
+        dir
+    };
+    if named(root, "versions") && root.parent().is_some_and(|p| named(p, "launcher")) {
+        root = root.parent().and_then(Path::parent).unwrap_or(root);
+    }
+    let folder = if named(root, "VIctoryBogdy") && root.is_dir() {
+        resolve_profile(root)?.join("mods")
+    } else if engine(root) {
+        root.join("mods")
     } else {
         return Err(io::Error::other(
-            "Choose VIctoryBogdy, its mods folder, or a supported VIctory launcher folder.",
+            "Choose VIctoryBogdy or the version folder containing victory-amd.exe.",
         ));
     };
     match fs::symlink_metadata(&folder) {
@@ -173,5 +270,51 @@ mod tests {
         fs::remove_dir(folder).unwrap();
         fs::remove_file(exe).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn launcher_selected_version_and_library_priority() {
+        let temp = std::env::temp_dir().join(format!("vibefy-bogdy-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        let profile = temp.join("VIctoryBogdy");
+        let shared = profile.join("mods");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("vi_radio.asi"), b"previous shared copy").unwrap();
+        let launcher = profile.join("launcher");
+        let versions = launcher.join("versions");
+        let extra = temp.join("custom library");
+        let first = versions.join("v2.4.0");
+        let active = versions.join("v2.5.0");
+        let custom = extra.join("v2.5.0");
+        let add = |p: &Path| {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("victory-amd.exe"), b"test").unwrap();
+        };
+        add(&first);
+        assert_eq!(destination(&shared).unwrap(), first.join("mods"));
+        add(&active);
+        assert!(destination(&profile).is_err());
+        let select = |version: &str| {
+            let config = serde_json::json!({"selected":version,"install_dir":extra});
+            fs::write(launcher.join("config.json"), config.to_string()).unwrap();
+        };
+        select("v2.5.0");
+        assert_eq!(destination(&shared).unwrap(), active.join("mods"));
+        add(&custom);
+        let target = destination(&profile).unwrap();
+        assert_eq!(target, custom.join("mods"));
+        assert!(install(&target).unwrap());
+        assert!(installed(&target));
+        assert_eq!(
+            fs::read(shared.join("vi_radio.asi")).unwrap(),
+            b"previous shared copy"
+        );
+        assert!(!active.join("mods").exists());
+        select("v2.4.0");
+        assert_eq!(destination(&launcher).unwrap(), first.join("mods"));
+        for bad in ["v2.6.0", "v../outside"] {
+            select(bad);
+            assert!(destination(&profile).is_err());
+        }
+        fs::remove_dir_all(&temp).unwrap();
     }
 }

@@ -381,13 +381,20 @@ pub(crate) struct Installer {
     last: Option<std::path::PathBuf>,
 }
 
-fn choose(app: &mut App, cuts: bool) {
+fn choose(app: &mut App, cuts: bool, manual: bool) {
     let state = &mut app.addons.radio_installer;
     state.cuts = cuts;
     let last = state.last.clone();
     state.picker = Some(std::thread::spawn(move || {
-        let mut picker =
-            rfd::FileDialog::new().set_title("Choose VIctoryBogdy or its mods folder");
+        if !manual
+            && let Ok(Some(folder)) = crate::radio_install::default_mods()
+            && folder
+                .parent()
+                .is_some_and(|p| p.join("victory-amd.exe").is_file())
+        {
+            return Ok(Some(folder));
+        }
+        let mut picker = rfd::FileDialog::new().set_title("Choose VIctoryBogdy or its mods folder");
         if let Some(dir) = last
             .filter(|p| p.is_dir())
             .or_else(crate::radio_install::default_root)
@@ -431,7 +438,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!busy, |ui| {
             if theme::soft_button(ui, &p, None, "Install for game", true).clicked() {
-                choose(app, cuts);
+                choose(app, cuts, false);
             }
         });
         if theme::soft_button(
@@ -455,7 +462,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
             } else if copied {
                 ui.label("Plugin found, no signal from the game. Load a save using the same VIctory launcher. Check ASI support and game build 1.0.2.1.");
             } else {
-                ui.label("Choose Install for game, then select VIctoryBogdy or its mods folder. Enabling a station alone does not install it.");
+                ui.label("Choose Install for game, then confirm the selected Bogdy version or choose its victory-amd.exe folder. Enabling a station alone does not install it.");
             }
         });
         ui.menu_button("Controls", |ui| {
@@ -485,10 +492,10 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
     {
         state.checked = Some(Instant::now());
-        state.copied = state
-            .last
-            .clone()
-            .or_else(|| crate::radio_install::default_root().map(|p| p.join("mods")))
+        state.copied = crate::radio_install::default_mods()
+            .ok()
+            .flatten()
+            .or_else(|| state.last.clone())
             .is_some_and(|p| crate::radio_install::installed(&p));
     }
     if state.job.is_some() || state.picker.is_some() {
@@ -541,6 +548,16 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_max_width(390.);
+            if let Some(name) = folder
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .filter(|s| {
+                    s.starts_with('v') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                })
+            {
+                ui.strong(format!("VIctory AMD by Bogdy · {name}"));
+            }
             ui.label(
                 "Close the game first. Both stations share one Vibefy slot. Hold 8 to switch.",
             );
@@ -577,6 +594,6 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         }));
     } else if change {
         let cuts = state.cuts;
-        choose(app, cuts);
+        choose(app, cuts, true);
     }
 }
