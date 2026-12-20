@@ -417,7 +417,16 @@ pub fn actions_row(
                     } else if let Some(source) = uri.strip_prefix("local-collection:") {
                         ui.set_min_width(200.0);
                         ui.set_max_width(300.0);
-                        if let Some(index) = app
+                        if let Some(mix) = app.personal.recommendations.playlist(source) {
+                            if widgets::menu_item(ui, &palette, Some(Icon::Plus), "Save copy") {
+                                app.actions.push(Action::Personal(crate::personal_library::Action::CreateFrom(mix.tracks.clone())));
+                            }
+                            if widgets::menu_item(ui, &palette, Some(Icon::ListMusic), "Add playlist to queue") {
+                                app.actions.push(Action::QueueMany {
+                                    songs: mix.tracks.iter().map(|t| (t.uri.clone(), t.title.clone())).collect(),
+                                });
+                            }
+                        } else if let Some(index) = app
                             .addons
                             .collections
                             .iter()
@@ -820,7 +829,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let context = view_context(&table.context, entry.view_uris.as_ref());
     let sorted = sort.is_some();
     // Positional playlist edits require the displayed rows to match server order.
-    let local_playlist = matches!(&table.page, Page::LocalCollection(source) if crate::juice_catalog::section(source).is_none());
+    let local_playlist = matches!(&table.page, Page::LocalCollection(source) if crate::juice_catalog::section(source).is_none() && !source.starts_with(crate::recommendations::PREFIX));
     let move_playlist = (sort.is_none() && needle.is_empty())
         .then(|| match &table.context {
             RowContext::Context { uri, .. } if local_playlist => Some(uri.clone()),
@@ -4866,6 +4875,7 @@ mod tests {
 pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
     let page = Page::LocalCollection(source.into());
     let archive = crate::juice_catalog::section(source);
+    let generated = source.starts_with(crate::recommendations::PREFIX);
     let (title, image, owner, duration, count, revision, items) = if let Some((key, title)) = archive {
         if !app.settings.addons.active(crate::addons::Id::JuiceVault) {
             ui.label("JuiceVault is disabled.");
@@ -4897,18 +4907,18 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
         let image = catalog.rows(key).next().and_then(|t| t.cover_url.clone());
         (title.to_owned(), image, "JuiceVault".to_owned(), duration, items.len() as u32, revision, items)
     } else {
-        if !app.offline && !app.addons.artwork_checked.contains(source) {
+        if !generated && !app.offline && !app.addons.artwork_checked.contains(source) {
             app.actions.push(Action::SourceArtwork(source.into()));
         }
-        let Some(saved) = app.source_collection(source) else {
-            ui.heading("Playlist removed");
-            ui.label("This local playlist is no longer saved.");
+        let Some(saved) = app.personal.recommendations.playlist(source).or_else(|| app.source_collection(source)) else {
+            ui.heading(if generated { "Mix unavailable" } else { "Playlist removed" });
+            if !generated { ui.label("This local playlist is no longer saved."); }
             if theme::soft_button(ui, &app.palette, Some(Icon::House), "Open Home", false).clicked() {
                 app.actions.push(Action::Open(Page::Home));
             }
             return;
         };
-        let revision = app.addons.collections_revision;
+        let revision = if generated { app.personal.recommendations.revision } else { app.addons.collections_revision };
         let cache_id = egui::Id::new(("source-playlist-rows", &page));
         let cached = ui.data(|data| data.get_temp::<(u64, Arc<Vec<TableItem>>)>(cache_id));
         let items = if let Some((_, items)) = cached.filter(|(stored, _)| *stored == revision) {
@@ -4963,7 +4973,7 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
             round: false,
         },
     );
-    if archive.is_none() { super::personal_library::controls(app, ui, source); }
+    if !generated && archive.is_none() { super::personal_library::controls(app, ui, source); }
     let filter_id = egui::Id::new(("source-playlist-filter", &page));
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))

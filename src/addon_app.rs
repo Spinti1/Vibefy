@@ -846,7 +846,7 @@ impl App {
         let tracks = if crate::juice_catalog::section(source).is_some() {
             self.addons.juice_catalog.data.as_ref().and_then(|index| index.ordered(uris))
         } else {
-            let Some(saved) = self.source_collection(source) else { return };
+            let Some(saved) = self.personal.recommendations.playlist(source).or_else(|| self.source_collection(source)) else { return };
             uris.iter().map(|uri| saved.tracks.iter().find(|track| &track.uri == uri).cloned()).collect()
         };
         let Some(tracks) = tracks else { return };

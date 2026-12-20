@@ -24,7 +24,8 @@ pub(crate) struct State {
     allowed_at: Option<Instant>,
     visible: bool,
     dirty: bool,
-    selected: Option<usize>,
+    playlists: Vec<crate::addons::Collection>,
+    pub(crate) revision: u64,
     options: bool,
     warning: bool,
     confirm: bool,
@@ -232,7 +233,7 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                     state.pending.retain(|entry| entry["cmd"] != "events");
                 }
                 state.data = data;
-                state.selected = None;
+                state.rebuild_playlists();
                 let empty = state.data["mixes"].as_array().is_none_or(Vec::is_empty);
                 state.refresh = Some(now + Duration::from_secs(if empty {300} else {21600})).max(state.allowed_at);
             }
@@ -258,7 +259,7 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
         return;
     }
     if state.pending.is_empty()
-        && (state.refresh.is_none() || (home || state.dirty) && !state.options && state.selected.is_none())
+        && (state.refresh.is_none() || (home || state.dirty) && !state.options)
     {
         let force = state.refresh.is_none_or(|due| due <= now);
         if force || state.allowed_at.is_none_or(|at| at <= now) {
@@ -381,78 +382,41 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
                         m["updated"].as_str().unwrap_or_default())).size(11.).color(app.palette.secondary)).truncate().selectable(false));
                 });
             }).response.interact(egui::Sense::click()).on_hover_text(m["description"].as_str().unwrap_or_default());
-            if response.clicked(){s.selected=Some(i);}
+            if response.clicked() && let Some(list)=s.playlists.get(i) {
+                app.actions.push(Action::Open(crate::model::Page::LocalCollection(list.source.clone())));
+            }
         }
     });
-    let Some(mix) = s.selected.and_then(|i| mixes.get(i)).cloned() else {
-        return;
-    };
-    let mut tracks: Vec<_> = mix["tracks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            serde_json::from_value::<crate::device_sync::Track>(v.clone())
-                .ok()?
-                .playback()
-        })
-        .collect();
-    let mut open = true;
-    let mut play = None;
-    egui::Window::new(mix["name"].as_str().unwrap_or_default())
-        .id(egui::Id::new("taste-list"))
-        .open(&mut open)
-        .vscroll(true)
-        .show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Play").clicked() {
-                    play = Some(0)
-                }
-                if ui.button("Shuffle").clicked() {
-                    use rand::seq::SliceRandom;
-                    tracks.shuffle(&mut rand::rng());
-                    play = Some(0)
-                }
-                if ui.button("Queue").clicked() {
-                    app.actions.push(Action::QueueMany {
-                        songs: tracks
-                            .iter()
-                            .map(|t| (t.uri.clone(), t.title.clone()))
-                            .collect(),
-                    });
-                }
-                if ui.button("Save copy").clicked() {
-                    app.actions.push(Action::Personal(
-                        crate::personal_library::Action::CreateFrom(tracks.clone()),
-                    ));
-                }
-            });
-            for (i, t) in tracks.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.button("Not interested").clicked() {
-                        s.signal(t, "hide", true);
-                        s.schedule(json!({"cmd":"read"}));
-                        s.selected = None;
-                    }
-                    if ui
-                        .selectable_label(false, format!("{} · {}", t.title, t.artists[0].name))
-                        .clicked()
-                    {
-                        play = Some(i as u32);
-                    }
-                });
+}
+pub(crate) const PREFIX: &str = "made-for-you:";
+
+impl State {
+    fn rebuild_playlists(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.playlists = self.data["mixes"].as_array().into_iter().flatten().map(|mix| {
+            let title = mix["name"].as_str().unwrap_or_default().to_owned();
+            let key = egui::Id::new((&self.scope, &title)).value();
+            let tracks = mix["tracks"].as_array().into_iter().flatten().filter_map(|v| {
+                serde_json::from_value::<crate::device_sync::Track>(v.clone()).ok()?.playback()
+            }).collect();
+            crate::addons::Collection {
+                title, tracks, source: format!("{PREFIX}{key:x}"),
+                owner: Some("Made For You".into()), image: None,
             }
-        });
-    if !open {
-        s.selected = None
+        }).collect();
     }
-    if let Some(index) = play {
-        app.actions.push(Action::PlayUris {
-            uris: tracks.iter().map(|t| t.uri.clone()).collect(),
-            index,
-        });
+
+    pub(crate) fn playlist(&self, source: &str) -> Option<&crate::addons::Collection> {
+        if !source.starts_with(PREFIX) || self.data["prefs"]["disabled"] == true { return None; }
+        self.playlists.iter().find(|list| list.source == source)
+    }
+
+    pub(crate) fn hide_song(&mut self, song: &LocalTrack) {
+        self.signal(song, "hide", true);
+        self.schedule(json!({"cmd":"read"}));
     }
 }
+
 pub(crate) fn lookup(s: &State, uri: &str) -> Option<LocalTrack> {
     let id = uri.strip_prefix("vibefy:youtube:")?;
     let v = s.data["mixes"]
@@ -468,6 +432,21 @@ pub(crate) fn lookup(s: &State, uri: &str) -> Option<LocalTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mix_pages_follow_names_and_stay_scoped_to_the_account() {
+        let mut state = State { scope: Some("first".into()), ..Default::default() };
+        state.data = json!({"mixes":[{"name":"On Repeat","tracks":[
+            {"id":"abcdefghijk","title":"Title","artist":"Artist","duration":130}
+        ]},{"name":"Daily Mix","tracks":[]}]});
+        state.rebuild_playlists();
+        let source = state.playlists[0].source.clone();
+        state.data["mixes"].as_array_mut().unwrap().reverse();
+        state.rebuild_playlists();
+        assert_eq!(state.playlist(&source).unwrap().tracks[0].uri,"vibefy:youtube:abcdefghijk");
+        state.scope = Some("second".into());
+        state.rebuild_playlists();
+        assert!(state.playlist(&source).is_none());
+    }
     #[test]
     fn never_sends_local_paths() {
         assert!(entry("local:file", "Private", "Artist", "Album", 123).is_none());

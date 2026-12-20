@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.129**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.130**. The imported Spotifast base was 0.14.2.
+
+0.4.130: Made For You mixes use the standard playlist page on Windows, web and Android 0.2.35.
 
 0.4.129: Install radio into the selected Bogdy engine version, including custom libraries.
 

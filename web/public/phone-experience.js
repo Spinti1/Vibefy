@@ -16,7 +16,7 @@
  $('play-collection').before(shuffle);
  const remove=action('Remove local copy','trash-2',()=>{$('edit-playlist-dialog').close();$('remove-collection').click();});
  remove.classList.add('phone-remove');$('edit-playlist-dialog').append(remove);
- function playlist(){const c=bridge.selected();actions.hidden=!!c?.archive;add.hidden=!!c?.shared?.follow;shuffle.disabled=!c?.tracks?.length;edit.disabled=!!c?.shared?.follow;}
+ function playlist(){const c=bridge.selected();actions.hidden=!!(c?.archive||c?.mix);add.hidden=!!c?.shared?.follow;shuffle.disabled=!c?.tracks?.length;edit.disabled=!!c?.shared?.follow;}
  document.addEventListener('vibefy-collection-open',playlist);window.addEventListener('popstate',playlist);playlist();
 
  const extras=node('div',null,'phone-now-extras');

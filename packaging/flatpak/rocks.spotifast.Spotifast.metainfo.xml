@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.130" date="2026-12-20"><description><p>Open Made For You mixes as full playlists.</p></description></release>
     <release version="0.4.129" date="2026-12-17"><description><p>Resolve the active engine directory in VIctory AMD by Bogdy.</p></description></release>
     <release version="0.4.128" date="2026-12-17"><description><p>Recognize the VIctoryBogdy mods directory independently of the launcher filename.</p></description></release>
     <release version="0.4.127" date="2026-12-17"><description><p>Detect the VIctory launcher folder and verify the game radio installation.</p></description></release>

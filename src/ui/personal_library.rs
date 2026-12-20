@@ -294,6 +294,15 @@ pub fn song_menu(
     );
     if let Some(crate::model::RowContext::Context { uri, .. } | crate::model::RowContext::View { context_uri:uri, .. }) = context
         && let Some(Page::LocalCollection(source)) = Page::decode(uri)
+        && source.starts_with(crate::recommendations::PREFIX)
+        && tracks.len() == 1
+        && super::widgets::menu_item(ui, &palette, Some(Icon::Minus), "Not interested")
+    {
+        app.personal.recommendations.hide_song(&tracks[0]);
+        ui.close();
+    }
+    if let Some(crate::model::RowContext::Context { uri, .. } | crate::model::RowContext::View { context_uri:uri, .. }) = context
+        && let Some(Page::LocalCollection(source)) = Page::decode(uri)
         && app.source_collection(&source).is_some()
         && tracks.len() == 1
     {

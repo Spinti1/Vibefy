@@ -254,8 +254,8 @@ where
 fn page_tint(app: &mut App) -> Option<Color32> {
     let page = app.page().clone();
     let image = match &page {
-        Page::LocalCollection(source) => app
-            .source_collection(source)
+        Page::LocalCollection(source) => app.personal.recommendations.playlist(source)
+            .or_else(|| app.source_collection(source))
             .and_then(|saved| saved.cover())
             .map(str::to_owned),
         Page::Playlist(id) => app

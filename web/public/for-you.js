@@ -3,6 +3,7 @@
  const account=window.vibefyYouTube, library=window.vibefyWebLibrary;
  const home=document.getElementById('for-you'), dialog=document.getElementById('taste-dialog');
  if(!account||!library||!home||!dialog)return;
+ const playlists=new Map();
  let version, data, current, pending=[], busy=false, loading=false, due=0, revision=0;
  let checkAt=0, allowedAt=0, dirty=false;
  const visible=()=>!document.hidden&&!document.getElementById('home-view')?.hidden&&!dialog.open;
@@ -68,7 +69,15 @@
  function signal(t,kind,value){
   if(active()||kind==='hide'&&connected()){enqueue(entry(t,kind,value));void flush()}
  }
- window.vibefyTaste={record,signal,changed,refresh,skip(){
+ window.vibefyTaste={record,signal,changed,refresh,
+  playlist(id){return connected()?playlists.get(id):undefined},
+  saveCopy(id){
+   const mix=connected()&&playlists.get(id);
+   if(!mix)return;
+   try{library.save({id:'local:'+crypto.randomUUID(),title:mix.title,created:Date.now(),tracks:mix.tracks.map(t=>({...t}))});library.toast('Playlist saved')}
+   catch(e){library.toast(e.message)}
+  },
+  skip(){
   if(active()&&current&&current.e.seconds>0&&window.vibefyDeviceSync?.isOutput()!==false){
    enqueue({...current.e,skip:true});current=null;
   }
@@ -100,29 +109,9 @@
    button(row,'Exclude',()=>load({cmd:'exclude',id:e.id}));
   }
  }
- function detail(m){
-  open(m.name);el(dialog,'p',m.description);
-  const play=(tracks,index=0)=>{dialog.close();library.play(tracks,index)};
-  const bar=el(dialog,'div','','taste-controls');
-  button(bar,'Play',()=>play(m.tracks));
-  button(bar,'Shuffle',()=>{
-   const t=m.tracks.slice();for(let i=t.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[t[i],t[j]]=[t[j],t[i]]}play(t);
-  });
-  button(bar,'Queue',()=>{for(const t of m.tracks)window.vibefyPlayerBridge.addQueue(t);dialog.close()});
-  button(bar,'Save copy',()=>{
-   try{library.save({id:'local:'+crypto.randomUUID(),title:m.name,created:Date.now(),tracks:m.tracks});dialog.close();library.toast('Playlist saved')}
-   catch(e){library.toast(e.message)}
-  });
-  m.tracks.forEach((t,i)=>{
-   const row=el(dialog,'div','','taste-bar');
-   button(row,t.title+' · '+t.artist,()=>play(m.tracks,i),'taste-song');
-   button(row,'Not interested',async()=>{
-    try{await account.forYou({cmd:'events',events:[entry(t,'hide')]},version);window.vibefyDeviceSync?.notifyTaste?.();dialog.close();load()}
-    catch{library.toast('Could not update your preferences')}
-   });
-  });
- }
  function render(){
+  const previous=new Map([...playlists.values()].map(c=>[c.title,c.id]));
+  playlists.clear();
   home.replaceChildren();home.hidden=!connected();if(home.hidden)return;
   const bar=el(home,'div','','taste-bar');el(bar,'h2','Made For You');
   if(!data){el(home,'small','Reconnecting…');return}
@@ -131,7 +120,9 @@
   const cards=el(home,'div','','taste-cards');
   if(!data.mixes?.length)el(cards,'small','Your mixes will appear as you listen.');
   for(const m of data.mixes||[]){
-   const b=button(cards,'',()=>detail(m),'taste-card');
+   const id=previous.get(m.name)||'mix:'+crypto.randomUUID();
+   playlists.set(id,{id,title:m.name,tracks:m.tracks,mix:true,description:m.description});
+   const b=button(cards,'',()=>library.open(id),'taste-card');
    const art=el(b,'div','','taste-cover'),url=m.tracks.find(t=>t.image)?.image;
    if(url){const img=el(art,'img');img.alt='';img.loading='lazy';img.src=library.art(url);img.onerror=()=>img.remove()}
    el(b,'strong',m.name);b.title=m.description;el(b,'small',m.tracks.length+' songs · '+m.updated);
@@ -166,6 +157,9 @@
  }
  function accountChanged(){
   if(version!==account.sessionVersion||!account.connected){
+   const wasMix=library.selected?.()?.mix || [...playlists.keys()].some(id=>location.hash==='#library/'+encodeURIComponent(id));
+   playlists.clear();
+   if(wasMix)library.open(null);
    revision++;loading=false;version=account.sessionVersion;data=current=null;pending=[];due=checkAt=allowedAt=0;dirty=false;
    home.replaceChildren();home.hidden=true;dialog.close();dialog.replaceChildren();
   }

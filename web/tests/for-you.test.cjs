@@ -121,3 +121,58 @@ test('Made For You lives next to accounts with automatic mixes and privacy check
  assert.deepEqual(fields.map(n=>n.children[0].type),['checkbox','checkbox']);
  assert.doesNotMatch(source,/Favourite artists|Choose favourite/);
 });
+
+test('a mix opens in the library without persisting it and a copy is independent',async()=>{
+ const x=setup();await next();
+ const library=x.window.vibefyWebLibrary;
+ let opened,copy;
+ Object.assign(library,{open:id=>opened=id,save:c=>copy=c,toast:()=>{}});
+ x.account.sessionVersion++;
+ x.account.forYou=async()=>({prefs:{},mixes:[{name:'On Repeat',tracks:[x.track],updated:'today'}]});
+ x.handlers['vibefy-account']();await next();
+ x.dom['for-you'].children[1].children[0].onclick();
+ assert.match(opened,/^mix:/);
+ assert.ok(!x.dom['taste-dialog'].open);
+ const taste=x.window.vibefyTaste,mix=taste.playlist(opened);
+ assert.equal(mix.title,'On Repeat');
+ assert.equal(mix.tracks[0].id,x.track.id);
+ assert.equal(copy,undefined);
+ taste.saveCopy(opened);
+ assert.match(copy.id,/^local:/);
+ copy.tracks[0].title='Changed';
+ assert.equal(mix.tracks[0].title,'Song');
+ x.account.connected=false;
+ x.handlers['vibefy-account']();
+ assert.equal(taste.playlist(opened),undefined);
+});
+
+test('mix detail uses the standard playlist controls and plays the displayed order',()=>{
+ const player=fs.readFileSync(path.resolve(__dirname,'../public/player.js'),'utf8');
+ const nodes=new Map();
+ function $(id){
+  if(!nodes.has(id))nodes.set(id,{classList:{toggle(){}},before(){},value:''});
+  return nodes.get(id);
+ }
+ const mix={id:'mix:1',mix:true,title:'Daily Mix',tracks:[
+  {title:'Zulu',artist:'Singer',duration:30,image:'cover'},
+  {title:'Alpha',artist:'Singer',duration:60}
+ ]};
+ let play,played,rows;
+ const c={$,window:{vibefyTaste:{playlist:id=>id===mix.id?mix:null}},state:{collections:[]},
+  renderRail(){},selectedCollection:mix.id,artwork:x=>x,songCount:String,playlistDuration:String,
+  renderTracks:(box,list,fn)=>{rows=list;play=fn},start:(list,i)=>played=list[i]};
+ vm.createContext(c);
+ vm.runInContext(player.slice(player.indexOf('function playlistView('),player.indexOf("$('library-filter').oninput="))+
+   player.slice(player.indexOf('function collection()'),player.indexOf("$('library-back').onclick=")),c);
+ $('playlist-sort').value='title';
+ c.renderCollection();
+ assert.equal($('collection-title').textContent,mix.title);
+ assert.equal($('collection-cover').src,'cover');
+ assert.match($('collection-subtitle').textContent,/Made For You/);
+ assert.equal($('edit-collection').hidden,true);
+ assert.equal($('save-mix-copy').hidden,false);
+ assert.equal(rows[0].title,'Alpha');
+ play(0);assert.equal(played.title,'Alpha');
+ $('playlist-filter').value='Zulu';c.renderPlaylistTracks();
+ assert.equal(rows.length,1);play(0);assert.equal(played.title,'Zulu');
+});

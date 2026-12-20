@@ -124,3 +124,10 @@ button.unreleased-row{width:100%;background:transparent;border:0;text-align:left
 }
 
 @media(max-width:900px){.collection-tile,.collection-tile img{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}#youtube-frame.persistent-phone-player{position:fixed;left:0;bottom:0;width:240px;height:135px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden}#youtube-frame.persistent-phone-player iframe{width:240px;height:135px}}
+
+@media (min-width:901px){
+ .playlist-actions #save-mix-copy:not([hidden]) ~ #playlist-shuffle{display:inline-flex}
+}
+@media (max-width:900px){
+ .playlist-actions #save-mix-copy{margin-right:auto;min-height:44px}
+}

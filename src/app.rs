@@ -4045,6 +4045,7 @@ impl App {
                 .iter()
                 .find(|list| list.source == source)
                 .map(|list| list.title.clone())
+                .or_else(|| self.personal.recommendations.playlist(source).map(|p| p.title.clone()))
                 .or_else(|| crate::juice_catalog::section(source).map(|(_, title)| title.to_owned()))
                 .unwrap_or_else(|| gettext(self.locale, "Playlist").into_owned());
             return Some(PlayingFrom {
@@ -9301,7 +9302,7 @@ impl App {
                 if state.data.as_ref().is_none_or(|catalog| catalog.stale()) {
                     self.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
                 }
-            } else {
+            } else if !source.starts_with(crate::recommendations::PREFIX) {
                 self.start_source_artwork(source);
             }
         }
