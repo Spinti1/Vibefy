@@ -206,8 +206,12 @@ impl VisualConfig {
         self.smoothing = finite(self.smoothing, 0.35, 0., 1.);
         self.speed = finite(self.speed, 1., 0.25, 2.);
         self.cover_scale = finite(self.cover_scale, 1., 0.5, 1.6);
-        self.juice_theme = self.juice_theme.min(4);
-        self.detail = self.detail.clamp(24, 96);
+        self.juice_theme = self.juice_theme.min(5);
+        self.detail = if matches!(self.style, 12..=15) {
+            self.detail.clamp(16, 128)
+        } else {
+            self.detail.clamp(24, 96)
+        };
         self.fps = self.fps.clamp(15, 60);
         self
     }
@@ -720,6 +724,7 @@ pub struct Runtime {
     pub history_time: f64,
     pub waveform: Vec<f32>,
     pub bands: Vec<f32>,
+    pub juice_bins: Vec<f32>,
     pub visual_track: Option<String>,
     pub beat: BeatDetector,
     pub active_tracks: Vec<LocalTrack>,

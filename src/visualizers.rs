@@ -39,9 +39,10 @@ mod release_update_tests {
             a[13] = effect.style as f32;
             a[20] = 96.;
             a[22] = 1.;
+            a[256..512].fill(0.65);
             let loud = render(effect.id, &a);
-            assert!(loud.len() < 1500 && loud.len() > 100);
-            a[64..192].fill(0.);
+            assert!(loud.len() < 1500 && loud.len() >= 96);
+            a[256..512].fill(0.);
             let quiet = render(effect.id, &a);
             assert!(loud.iter().zip(quiet).any(|(a, b)| a.values != b.values));
         }
@@ -329,7 +330,12 @@ pub fn render(id: Id, input: &[f32]) -> Vec<Draw> {
         } else {
             1.
         };
-        let (cx, cy, size) = (x + w / 2., y + h / 2. - 20., dim * 0.22 * 1.15 * scale);
+        let offset = if matches!(frame.n(13) as u8, 12..=15) {
+            0.
+        } else {
+            20.
+        };
+        let (cx, cy, size) = (x + w / 2., y + h / 2. - offset, dim * 0.22 * 1.15 * scale);
         // Append once, after the effect/particles, so the image stays visible.
         let size = size.min(dim * 0.5);
         let cx = cx.clamp(x + size / 2., x + w - size / 2.);
@@ -421,83 +427,113 @@ impl Frame<'_> {
         self.draw(3, [x, y, w, h, 2., alpha, -1., 0.]);
     }
     fn juice(&mut self, mode: u8, x: f32, y: f32, w: f32, h: f32) {
-        let n = self.detail();
-        let time = self.n(4);
-        let pulse = self.n(17).clamp(0., 1.);
-        let center = self.n(22) > 0.;
-        let (cx, cy) = (x + w * 0.5, y + h * 0.48);
-        let slot = w * 0.94 / n as f32;
-        let level = |frame: &Self, i: usize| {
-            let k = if center { (2 * i).abs_diff(n - 1) } else { i };
-            frame.band(k, n).sqrt()
+        let n = (self.n(20) as usize).clamp(16, 128);
+        let mirror = self.n(22) > 0. && matches!(mode, 12 | 15);
+        let count = if mirror { n.div_ceil(2) } else { n };
+        let mut levels = [0.; 128];
+        // The extension averages overlapping logarithmic ranges up to 72% of Nyquist.
+        // Use the unquantized FFT, not the already clipped Winamp columns.
+        let mut bin = 1;
+        for (i, level) in levels[..count].iter_mut().enumerate() {
+            let next = 184_f32.powf((i + 1) as f32 / count as f32) as usize;
+            let end = next.max(bin + 1);
+            let avg =
+                (bin..=end).map(|k| self.n(256 + k as i32)).sum::<f32>() / (end - bin + 1) as f32;
+            let tilt = 1. + 0.45 * (i as f32 / count as f32).powf(0.75);
+            *level = (avg.clamp(0., 1.).powf(1.1) * tilt * 0.75 * self.n(12)).clamp(0., 0.88);
+            bin = next;
+        }
+        let value = |i: usize| {
+            levels[if mirror {
+                (2 * i).abs_diff(n - 1) / 2
+            } else {
+                i
+            }]
         };
+        let dim = w.min(h);
+        let pad = (dim * 0.04).min(28.);
+        let width = w - 2. * pad;
+        let slot = width / n as f32;
+        let cy = y + h * 0.5;
+        let floor = y + h - pad;
         match mode {
             12 | 15 => {
-                let base = if mode == 12 { cy } else { y + h * 0.84 };
+                let base = if mode == 12 { cy } else { floor };
+                let max = base - y - pad;
+                let half = (slot * 0.39 - 0.45)
+                    .min((slot - 2.8) * 0.5)
+                    .max(slot * 0.19);
                 for i in 0..n {
-                    let v = level(self, i);
-                    let left = x + w * 0.03 + slot * (i as f32 + 0.12);
-                    let height = h * (0.008 + v * if mode == 12 { 0.34 } else { 0.68 });
-                    for sign in [-1., 1.] {
-                        if mode == 15 && sign > 0. {
-                            break;
-                        }
-                        for j in 0..6 {
-                            let f = j as f32 / 6.;
-                            let top =
-                                base + sign * height * f - if sign < 0. { height / 6. } else { 0. };
-                            self.rect(left, top, slot * 0.76, height / 6., 0.23 + f * 0.85);
-                        }
-                        self.dot(
-                            left + slot * 0.38,
-                            base + sign * (height + h * 0.012),
-                            slot.min(12.) * 0.16,
-                            0.55 + pulse * 0.4,
-                        );
+                    let cx = x + pad + (i as f32 + 0.5) * slot;
+                    let len = (max * value(i)).max(2.5).min(max);
+                    self.draw(9, [cx, base, cx, base - len, half, 1., 0., 0.]);
+                    if mode == 12 {
+                        self.draw(9, [cx, base, cx, base + len, half, 0.85, 0., 0.]);
                     }
                 }
             }
             13 => {
-                for layer in (0..6).rev() {
-                    let z = layer as f32;
-                    self.line(if layer == 0 { 3. } else { 1.6 }, 0.95 / (1. + z * 0.65));
-                    for i in 0..n {
-                        let f = i as f32 / (n - 1) as f32;
-                        let v = (level(self, i.saturating_sub(1))
-                            + 2. * level(self, i)
-                            + level(self, (i + 1).min(n - 1)))
-                            * 0.25;
-                        let wave = (f * TAU * 2. + time * 1.5 - z * 0.45).sin();
-                        self.point(
-                            x + w * f,
-                            cy + h * (0.18 + z * 0.028 - v * 0.52 + wave * (0.02 + pulse * 0.04)),
+                // Quadratic spans meet at the midpoint between adjacent samples.
+                let dx = width / (n - 1) as f32;
+                for i in 0..n {
+                    let a = value(i.saturating_sub(1));
+                    let b = value(i);
+                    let c = value((i + 1).min(n - 1));
+                    for step in 0..8 {
+                        if (i == 0 && step < 4) || (i == n - 1 && step > 4) {
+                            continue;
+                        }
+                        let t = step as f32 / 8.;
+                        let amp = b + 0.5 * ((a - b) * (1. - t).powi(2) + (c - b) * t * t);
+                        let px = x + pad + dx * (i as f32 + t - 0.5);
+                        self.draw(
+                            10,
+                            [
+                                px,
+                                floor - (h - 2. * pad) * amp - 2.,
+                                floor,
+                                h - 2. * pad,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                            ],
                         );
                     }
-                    self.end();
                 }
             }
             _ => {
-                let dim = w.min(h);
-                let radius = dim * (0.30 + pulse * 0.025);
-                let width = (dim * 0.85 / n as f32).clamp(1., 8.);
+                let cx = x + w * 0.5;
+                let square = self.n(16) > 0.;
+                let half = if square {
+                    dim * 0.1265 * self.n(21).clamp(0.5, 1.6)
+                } else {
+                    dim * 0.22
+                };
+                let r = (TAU * half / n as f32 * 0.28).clamp(0.65, 7.);
+                let gap = (dim * 0.018).clamp(4., 12.) + r;
                 for i in 0..n {
-                    let angle = TAU * i as f32 / n as f32 + time * 0.12;
-                    let (dy, dx) = angle.sin_cos();
-                    let v = level(self, i);
-                    let tip = radius + dim * (0.012 + v * 0.105);
-                    self.segment(
-                        cx + radius * dx,
-                        cy + radius * dy,
-                        cx + tip * dx,
-                        cy + tip * dy,
-                        width,
-                        0.45 + v * 0.55,
-                    );
-                    self.dot(
-                        cx + dx * (tip + dim * 0.016),
-                        cy + dy * (tip + dim * 0.016),
-                        width * 0.36,
-                        0.8,
+                    let (dy, dx) = (TAU * i as f32 / n as f32 - PI * 0.5).sin_cos();
+                    let edge = if square {
+                        half / dx.abs().max(dy.abs())
+                    } else {
+                        half
+                    };
+                    let start = edge + gap;
+                    let limit = (dim * 0.49 - r) / dx.abs().max(dy.abs()) - start;
+                    let end = start + (dim * 0.22 * value(i)).max(4.).min(limit.max(0.));
+                    self.draw(
+                        9,
+                        [
+                            cx + dx * start,
+                            cy + dy * start,
+                            cx + dx * end,
+                            cy + dy * end,
+                            r,
+                            1.,
+                            0.,
+                            0.,
+                        ],
                     );
                 }
             }

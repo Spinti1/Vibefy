@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.131**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.132**. The imported Spotifast base was 0.14.2.
+
+0.4.132: Reworked JuiceVault spectrum, gradients, Neon and 16 to 128 bars on Windows.
 
 0.4.131: Four JuiceVault visualizers and Vibefy Radio 0.2.2 for Windows.
 

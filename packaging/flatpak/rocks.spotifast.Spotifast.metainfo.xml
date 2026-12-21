@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.132" date="2026-12-21"><description><p>Refined JuiceVault visualizers with smooth gradients, cover-aware rays and improved spectrum response.</p></description></release>
     <release version="0.4.131" date="2026-12-21"><description><p>JuiceVault visualizers and improved radio playback controls.</p></description></release>
     <release version="0.4.130" date="2026-12-20"><description><p>Open Made For You mixes as full playlists.</p></description></release>
     <release version="0.4.129" date="2026-12-17"><description><p>Resolve the active engine directory in VIctory AMD by Bogdy.</p></description></release>

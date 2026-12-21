@@ -555,6 +555,16 @@ impl Default for WideAnalyser {
 }
 
 impl WideAnalyser {
+    /// Reuse the current 512-point transform, before the classic Winamp bar clipping.
+    pub(crate) fn smooth_spectrum(&self, out: &mut Vec<f32>, retention: f32) {
+        let keep = if out.is_empty() { 0. } else { retention };
+        out.resize(SPECTRUM_BINS, 0.);
+        for (prev, &amp) in out.iter_mut().zip(&self.spectrum) {
+            let normalized = amp / (FFT_SAMPLES as f32 * CHANNEL_SUM * SPEC_SCALE);
+            *prev += (normalized - *prev) * (1. - keep);
+        }
+    }
+
     /// Moves the bars towards the spectrum of `samples` (mono, -1 to 1,
     /// `WIDE_SAMPLES` of them): up at once, as Winamp's, and down at its
     /// rate for the time since the last step.

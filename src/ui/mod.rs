@@ -36,6 +36,7 @@ mod track_peek;
 mod unreleased_world;
 mod update;
 mod visualizer_style;
+mod juice_visual;
 pub mod widgets;
 pub mod winamp;
 

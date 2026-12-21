@@ -25,6 +25,7 @@ pub(super) fn audio(app: &mut App, ctx: &egui::Context) {
         app.addons.visual_track = track;
         app.addons.ridges.clear();
         app.addons.bands.clear();
+        app.addons.juice_bins.clear();
         app.addons.waveform.clear();
         app.addons.beat = Default::default();
         app.addons.analyser = Default::default();
@@ -43,6 +44,18 @@ pub(super) fn audio(app: &mut App, ctx: &egui::Context) {
         .settings
         .addons
         .visual(app.settings.addons.visualizer.unwrap_or(Id::Vivy));
+    if matches!(config.style, 12..=15) && config.juice_enabled {
+        // Match Web Audio smoothing at 60 Hz and preserve its decay at lower FPS.
+        let keep = config
+            .smoothing
+            .min(0.99)
+            .powf(60. * elapsed * config.speed);
+        app.addons
+            .analyser
+            .smooth_spectrum(&mut app.addons.juice_bins, keep);
+    } else {
+        app.addons.juice_bins.clear();
+    }
     let blend = if config.smoothing == 0. {
         1.
     } else {
@@ -105,7 +118,14 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             let appearance = app.settings.visualizer_background.clone();
             super::music_background::paint(app, ui, rect, &appearance);
             let painter = ui.painter().with_clip_rect(rect);
-            super::mod_host::render(app, ui, mode, rect, &[]);
+            let mut effect_rect = rect;
+            if matches!(config.style, 12..=15) {
+                effect_rect.min.y += (rect.height() * 0.16).min(48.);
+                if config.show_title {
+                    effect_rect.max.y -= (rect.height() * 0.25).min(88.);
+                }
+            }
+            super::mod_host::render(app, ui, mode, effect_rect, &[]);
             fullscreen_controls(app, ui, mode);
             if !playing(app) {
                 ui.label(
@@ -233,7 +253,14 @@ fn fullscreen_controls(app: &mut App, ui: &mut egui::Ui, mode: Id) {
                     let juice = mode == Id::SoundVisualizer && matches!(config.style, 12..=15);
                     if juice {
                         ui.checkbox(&mut config.juice_enabled, "Enable visualizer");
-                        let themes = ["Ice", "Purple", "Fire", "Green", "Cover colors"];
+                        let themes = [
+                            "Ice",
+                            "Purple Haze",
+                            "Fire",
+                            "Juice Green",
+                            "Cover colors",
+                            "Neon",
+                        ];
                         egui::ComboBox::from_label("Color theme")
                             .selected_text(themes[config.juice_theme as usize])
                             .show_ui(ui, |ui| {
@@ -245,13 +272,19 @@ fn fullscreen_controls(app: &mut App, ui: &mut egui::Ui, mode: Id) {
                                     );
                                 }
                             });
-                        ui.add(egui::Slider::new(&mut config.detail, 24..=96).text("Bars"));
+                        ui.add(
+                            egui::Slider::new(&mut config.detail, 16..=128)
+                                .step_by(8.)
+                                .text("Bars"),
+                        );
                         ui.add(
                             egui::Slider::new(&mut config.smoothing, 0.0..=1.0)
                                 .text("Smoothing")
                                 .fixed_decimals(2),
                         );
-                        ui.checkbox(&mut config.mirror_center, "Mirror from center");
+                        if matches!(config.style, 12 | 15) {
+                            ui.checkbox(&mut config.mirror_center, "Mirror from center");
+                        }
                     }
                     ui.add(
                         egui::Slider::new(&mut config.intensity, 0.2..=3.0)
@@ -420,14 +453,18 @@ mod release_update_tests {
             );
         }
         for effect in crate::visualizers::JUICE_EFFECTS {
-            assert_eq!(tree.nodes.iter().any(|(_, n)| n.value().or(n.label()) == Some(effect.label)), juice);
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.value().or(n.label()) == Some(effect.label)),
+                juice
+            );
         }
         let target = tree
             .nodes
             .iter()
             .find_map(|(_, n)| {
-                (n.value().or(n.label()) == Some(label))
-                    .then(|| n.bounds().unwrap())
+                (n.value().or(n.label()) == Some(label)).then(|| n.bounds().unwrap())
             })
             .unwrap();
         frame(click(pos2(
