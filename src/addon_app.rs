@@ -645,7 +645,7 @@ impl App {
                 config = config.sanitized();
                 config.style = config.style.min(
                     if self.settings.addons.visualizer == Some(Id::SoundVisualizer) {
-                        11
+                        15
                     } else {
                         1
                     },

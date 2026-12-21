@@ -1,10 +1,10 @@
-# Vibefy Radio 0.2.1 for Windows x64
+# Vibefy Radio 0.2.2 for Windows x64
 
 An optional native radio station for VIctory (game build 1.0.2.1). Uses the existing Vibefy Windows desktop player, Windows media controls and per-process audio on Windows 11. Only install it in a compatible offline game setup that already supports ASI plugins. This is native code running inside the game. Keep it out of the Vibefy WebAssembly mods directory.
 
 ## Install
 
-On Windows with Vibefy 0.4.129 or later, close the game and open **Mods**. Choose **Install for game** on either radio card. For VIctory AMD by Bogdy, first select an installed version in the launcher. Vibefy resolves the version from launcher/config.json and looks in install_dir first, then launcher/versions. Confirm the mods directory beside the selected victory-amd.exe. Repeat installation after changing engine versions. Use Change folder to choose a version manually. A portable launcher folder containing victory-amd.exe or victory.exe also works. Confirm the displayed path. The mods folder is created if missing. The game data directory is separate. Use **Check radio** after loading a save to distinguish an installed file from an active connection. The stations share one plugin. The installer skips identical copies and leaves different plugins untouched. Move a different vi_radio.asi out of the mods folder before installing the new one. The bundled plugin is the Windows x64 artifact from Vibefy Radio 0.2.1, SHA-256 `eca43573b9615e16d95e6f334d8a3906a38bb0022b0596d7d9e8721cde88eaa3`.
+On Windows with Vibefy 0.4.129 or later, close the game and open **Mods**. Choose **Install for game** on either radio card. For VIctory AMD by Bogdy, first select an installed version in the launcher. Vibefy resolves the version from launcher/config.json and looks in install_dir first, then launcher/versions. Confirm the mods directory beside the selected victory-amd.exe. Repeat installation after changing engine versions. Use Change folder to choose a version manually. A portable launcher folder containing victory-amd.exe or victory.exe also works. Confirm the displayed path. The mods folder is created if missing. The game data directory is separate. Use **Check radio** after loading a save to distinguish an installed file from an active connection. The stations share one plugin. The installer skips identical copies and leaves different plugins untouched. Move a different vi_radio.asi out of the mods folder before installing the new one. The bundled plugin is the Windows x64 artifact from Vibefy Radio 0.2.2, SHA-256 `ba2c7b4d743a55da0fdefc03cd7a3af7d61e1dfc23ca4290ea2e3e95b5d97f4e`.
 
 ### Standalone ZIP
 
@@ -20,6 +20,8 @@ On Windows with Vibefy 0.4.129 or later, close the game and open **Mods**. Choos
 | Previous / menu left | 7 | X / Square |
 | Play or pause / select | Tap 8 | A / Cross |
 | Next / menu right | 9 | B / Circle |
+
+Manual pause stays in effect through brief mixer interruptions. Leaving the station or switching Radio Off cancels playback immediately. The local radio log records mode changes without track names.
 
 Press - or = to lower or raise radio volume by 5% (also NumPad minus and plus). Escape and focus loss suspend active radio playback. Return to the game and tap 8 on the station to resume. Use the number row or NumPad with Num Lock on. The wheel's second line shows the current bindings and changes when you open the menu.
 

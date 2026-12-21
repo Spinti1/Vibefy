@@ -65,7 +65,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     source += '\nmod player;\nmod protocol;\nmod controller;\nmod keys;\n';
     change('"Spotify"', '"Vibefy"');
     change('"vi_radio.log"', '"vibefy_radio.log"');
-    change('pub fn log(msg: &str) {', 'pub fn log(msg: &str) {\n    if !["pad:", "beat:", "inject:", "guard:"].iter().any(|prefix| msg.starts_with(prefix)) { return; }\n    let cleaned = msg.replace("Spotify", "Vibefy"); let msg = &cleaned;');
+    change('pub fn log(msg: &str) {', 'pub fn log(msg: &str) {\n    if !["radio:", "pad:", "beat:", "inject:", "guard:"].iter().any(|prefix| msg.starts_with(prefix)) { return; }\n    let cleaned = msg.replace("Spotify", "Vibefy"); let msg = &cleaned;');
   }
   if (name === 'songs.rs') change('"Spotify"', '"Vibefy"');
   if (name === 'icon.rs') {
@@ -109,15 +109,16 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
 
     change('by_radio || game_counts(plays, own, WORLD_RADIOS.load(Ordering::Relaxed))', 'crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed))');
     change('let want = by_radio || by_game;', 'let want = crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed));');
+    change('if want_now() != l.last_want', 'if l.radio.fast_poll() || want_now() != l.last_want');
     change('struct Link {','struct Link {\n    radio: crate::controller::Controller,');
     change('let mut l = Link {','let mut l = Link { radio: crate::controller::Controller::new(),');
     change('let song = song_text(title, artist, self.all.as_deref());','let song = self.radio.display(song_text(title, artist, self.all.as_deref()));');
     replaceBlock('    fn pause_spotify(', '    fn state(', '');
-    replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','');
+    replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','    l.radio.shutdown();');
     replaceBlock('        let skips = crate::pad::take()', '        self.loud.file_measured', [
-      '        self.radio.poll(want && crate::inject::installed() && crate::beat::available(), crate::pad::take());',
+      '        let ready = crate::inject::installed() && crate::beat::available();\n        self.radio.poll(by_radio && ready, want && ready, crate::pad::take());',
       '        self.last_want = want;',
-      '        let routed = self.radio.connected && self.radio.routing() && want && plays && crate::inject::installed() && crate::beat::available();',
+      '        let routed = self.radio.connected && self.radio.routing() && ready;',
       '        self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);',
       '        if !self.radio.connected { self.publish_song("", ""); return Ok(()); }',
     ].join('\n'));

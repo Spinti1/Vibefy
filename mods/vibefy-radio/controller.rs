@@ -16,6 +16,8 @@ pub fn audible(selected: bool, playing: bool, world: bool) -> bool {
 pub struct Controller {
     tx: Frame,
     suspended: bool,
+    paused: bool,
+    lost_signal: Option<Instant>,
     stopping: Option<Instant>,
     last: Option<Instant>,
     tuning: Option<Instant>,
@@ -30,6 +32,8 @@ impl Controller {
     pub fn new() -> Self {
         Self {
             suspended: false,
+            paused: false,
+            lost_signal: None,
             stopping: None,
             tx: Frame {
                 session: protocol::now(),
@@ -125,7 +129,7 @@ impl Controller {
     }
 
     pub fn routing(&self) -> bool {
-        self.tuning.is_some() && !self.suspended
+        self.tuning.is_some() && !self.suspended && !self.paused
     }
     pub fn awaiting_pause(&self) -> bool {
         self.stopping
@@ -141,42 +145,98 @@ impl Controller {
         }
         want && front && !self.suspended && !stop
     }
-    pub fn poll(&mut self, want: bool, input: Vec<(Instant, Skip)>) {
+
+    pub fn fast_poll(&self) -> bool {
+        self.lost_signal.is_some()
+            || (self.routing() && self.tx.mode == 0 && self.connected)
+            || self.awaiting_pause()
+    }
+    // Only bridge brief mixer dropouts on the same station. Radio Off,
+    // station changes and loss of capture must stop immediately.
+    fn advance(
+        &mut self,
+        selected: bool,
+        audible: bool,
+        front: bool,
+        input: &[(Instant, Skip)],
+        now: Instant,
+    ) {
+        let want = if selected && !audible && self.tuning.is_some() {
+            now.duration_since(*self.lost_signal.get_or_insert(now)) < Duration::from_millis(350)
+        } else {
+            self.lost_signal = None;
+            audible
+        };
+        let pressed = |key| input.iter().any(|(_, k)| *k == key);
+        let resuming = self.suspended && pressed(Skip::Toggle);
+        let allowed = self.permitted(want, front, pressed(Skip::Suspend), resuming);
+        let ready = self.tune(allowed, now);
+        if !allowed {
+            self.help = None;
+            self.tx.data.clear();
+        }
+        if (!selected && !audible && front && !self.suspended) || (resuming && allowed) {
+            self.paused = false;
+        }
+        if allowed && self.connected && !resuming {
+            for &(_, key) in input {
+                if self.tx.data.len() >= 16 {
+                    break;
+                }
+                // During tuning allow pause and volume, but do not acknowledge
+                // skips before the desktop can process them.
+                if !ready && !matches!(key, Skip::Toggle | Skip::Softer | Skip::Louder) {
+                    continue;
+                }
+                let Some(cmd) = self.key(key) else { continue };
+                if cmd == 't'
+                    && (self.paused
+                        || !ready
+                        || !matches!(self.state.get(1..), Some("error" | "pause")))
+                {
+                    self.paused = !self.paused;
+                    if self.paused {
+                        self.tx.data.clear();
+                    }
+                    continue;
+                }
+                self.paused = false;
+                self.tx.data.push(cmd);
+                self.tx.seq += 1;
+            }
+        }
+        let active = ready && !self.paused && self.connected;
+        if active {
+            self.stopping = None;
+        } else if self.tx.mode == 1 {
+            self.stopping = Some(now);
+        }
+        self.tx.mode = u8::from(active);
+    }
+
+    pub fn shutdown(&mut self) {
+        self.tx.mode = 0;
+        self.tx.data.clear();
+        let _ = protocol::write(protocol::GAME, &self.tx);
+    }
+
+    pub fn poll(&mut self, selected: bool, audible: bool, mut input: Vec<(Instant, Skip)>) {
         self.acknowledge(protocol::read(protocol::APP));
         let before = self.tx.mode;
         let seq = self.tx.seq;
-
-        let front = crate::pad::game_in_front();
-        let pressed = |key| {
-            input
-                .iter()
-                .any(|(at, k)| *k == key && crate::pad::fresh(*at))
-        };
-        let allowed = self.permitted(want, front, pressed(Skip::Suspend), pressed(Skip::Toggle));
-        let active = self.tune(allowed, Instant::now());
-        if active {
-            self.stopping = None;
-        } else if before == 1 {
-            self.stopping = Some(Instant::now());
-        }
-
-        if active {
-            self.tx.mode = 1;
-        } else {
-            self.tx.mode = 0;
-            self.tx.data.clear();
-            self.help = None;
-        }
-        for (at, key) in input {
-            if !active || !crate::pad::fresh(at) {
-                continue;
-            }
-            if !self.connected || self.tx.data.len() >= 16 {
-                continue;
-            }
-            let Some(cmd) = self.key(key) else { continue };
-            self.tx.data.push(cmd);
-            self.tx.seq += 1;
+        input.retain(|(at, _)| crate::pad::fresh(*at));
+        self.advance(
+            selected,
+            audible,
+            crate::pad::game_in_front(),
+            &input,
+            Instant::now(),
+        );
+        if before != self.tx.mode {
+            crate::log(&format!(
+                "radio: mode={} selected={} audible={} manual_pause={} suspended={} connected={}",
+                self.tx.mode, selected, audible, self.paused, self.suspended, self.connected
+            ));
         }
         if before != self.tx.mode
             || seq != self.tx.seq
@@ -188,6 +248,7 @@ impl Controller {
                 self.last = Some(Instant::now());
             } else {
                 self.connected = false;
+                self.last = None;
             }
         }
     }
@@ -230,7 +291,12 @@ impl Controller {
         } else {
             "Vibefy"
         };
-        let label = match self.state.get(1..) {
+        let status = if self.paused {
+            Some("pause")
+        } else {
+            self.state.get(1..)
+        };
+        let label = match status {
             Some("empty") => "Choose a queue in Vibefy",
             Some("load") => "Tuning in...",
             Some("error") => "Unavailable",
@@ -238,7 +304,7 @@ impl Controller {
             Some("off") => "Select radio",
             _ => "",
         };
-        let middle = match self.state.get(1..) {
+        let middle = match status {
             Some("play" | "load") => "Pause",
             Some("error") => "Retry",
             _ => "Play",
@@ -354,5 +420,94 @@ mod tests {
         c.acknowledge(None);
         assert!(c.tx.data.is_empty());
         assert!(!c.connected);
+    }
+    fn tuned() -> (Controller, Instant) {
+        let mut c = Controller::new();
+        c.connected = true;
+        c.state = "vplay".into();
+        let start = Instant::now();
+        c.advance(true, true, true, &[], start);
+        assert_eq!(c.tx.mode, 0);
+        let at = start + Duration::from_millis(250);
+        c.advance(true, true, true, &[], at);
+        assert_eq!(c.tx.mode, 1);
+        (c, at)
+    }
+
+    #[test]
+    fn paused_during_loading_stays_paused_until_resume() {
+        let (mut c, t) = tuned();
+        c.state = "vload".into();
+        c.advance(true, true, true, &[(t, Skip::Toggle)], t);
+        assert_eq!(c.tx.mode, 0);
+        assert!(!c.routing());
+        c.advance(true, false, true, &[], t);
+        c.advance(true, false, true, &[], t + Duration::from_secs(1));
+        for n in 2..6 {
+            c.advance(true, true, true, &[], t + Duration::from_secs(n));
+            assert_eq!(c.tx.mode, 0);
+        }
+        c.advance(
+            true,
+            true,
+            true,
+            &[(t, Skip::Toggle)],
+            t + Duration::from_secs(6),
+        );
+        assert_eq!(c.tx.mode, 1);
+        assert!(c.tx.data.is_empty());
+    }
+    #[test]
+    fn rapid_taps_do_not_depend_on_desktop_ack() {
+        let (mut c, t) = tuned();
+        c.advance(true, true, true, &[(t, Skip::Toggle), (t, Skip::Toggle)], t);
+        assert_eq!(c.tx.mode, 1);
+        assert!(c.tx.data.is_empty());
+        c.advance(true, true, true, &[(t, Skip::Toggle)], t);
+        assert_eq!(c.tx.mode, 0);
+        c.advance(true, true, true, &[(t, Skip::Next)], t);
+        assert_eq!((c.tx.mode, c.tx.data.as_str()), (1, "n"));
+    }
+    #[test]
+    fn emitter_gap_but_not_radio_off_is_debounced() {
+        let (mut c, t) = tuned();
+        c.advance(true, false, true, &[], t);
+        c.advance(true, false, true, &[], t + Duration::from_millis(300));
+        assert_eq!(c.tx.mode, 1);
+        c.advance(true, true, true, &[], t + Duration::from_millis(320));
+        assert_eq!(c.tx.mode, 1);
+        c.advance(false, false, true, &[], t + Duration::from_millis(330));
+        assert_eq!(c.tx.mode, 0);
+        assert!(!c.routing());
+        c.advance(true, true, true, &[], t + Duration::from_millis(340));
+        assert_eq!(c.tx.mode, 0);
+    }
+    #[test]
+    fn escape_and_alt_tab_consume_resume_once() {
+        for front in [true, false] {
+            let (mut c, t) = tuned();
+            c.advance(true, true, front, &[(t, Skip::Suspend), (t, Skip::Next)], t);
+            assert_eq!(c.tx.mode, 0);
+            c.advance(true, true, true, &[], t + Duration::from_secs(2));
+            assert_eq!(c.tx.mode, 0);
+            c.advance(
+                true,
+                true,
+                true,
+                &[(t, Skip::Toggle)],
+                t + Duration::from_secs(3),
+            );
+            c.advance(true, true, true, &[], t + Duration::from_secs(4));
+            assert_eq!(c.tx.mode, 1);
+            assert!(c.tx.data.is_empty());
+        }
+    }
+    #[test]
+    fn loss_of_connection_never_leaves_play_requested() {
+        let (mut c, t) = tuned();
+        c.acknowledge(None);
+        c.advance(true, true, true, &[(t, Skip::Next)], t);
+        assert_eq!(c.tx.mode, 0);
+        assert!(c.tx.data.is_empty());
     }
 }

@@ -29,6 +29,28 @@ mod release_update_tests {
         input
     }
     #[test]
+    fn juice_visualizers_require_the_mod_and_react_to_audio() {
+        let mut p = Preferences::default();
+        p.set(Id::JuiceVault, true);
+        for effect in JUICE_EFFECTS {
+            assert!(select(&mut p, effect.id, effect.style));
+            assert_eq!(selected(&p), effect);
+            let mut a = input(900., 500.);
+            a[13] = effect.style as f32;
+            a[20] = 96.;
+            a[22] = 1.;
+            let loud = render(effect.id, &a);
+            assert!(loud.len() < 1500 && loud.len() > 100);
+            a[64..192].fill(0.);
+            let quiet = render(effect.id, &a);
+            assert!(loud.iter().zip(quiet).any(|(a, b)| a.values != b.values));
+        }
+        p.set(Id::JuiceVault, false);
+        assert_eq!(selected(&p).style, 0);
+        assert_eq!(available(&p).count(), EFFECTS.len());
+    }
+
+    #[test]
     fn builtin_visualizers_render_all_available_effects_without_mod_packages() {
         assert_eq!(EFFECTS.len(), 8);
         for (width, height) in [(1200., 760.), (320., 240.)] {
@@ -241,17 +263,45 @@ pub const EFFECTS: [Effect; 8] = [
         label: "SoundVisualizer · Strings",
     },
 ];
+pub const JUICE_EFFECTS: [Effect; 4] = [
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 12,
+        label: "JuiceVault · Mirror Bars",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 13,
+        label: "JuiceVault · Neon Tide",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 14,
+        label: "JuiceVault · Orbit",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 15,
+        label: "JuiceVault · Skyline",
+    },
+];
+
+pub fn available(p: &Preferences) -> impl Iterator<Item = Effect> {
+    let extra = p.active(Id::JuiceVault);
+    EFFECTS
+        .into_iter()
+        .chain(JUICE_EFFECTS.into_iter().filter(move |_| extra))
+}
+
 pub fn selected(preferences: &Preferences) -> Effect {
     let id = preferences.visualizer.unwrap_or(Id::Vivy);
     let style = preferences.visual(id).style;
-    EFFECTS
-        .iter()
+    available(preferences)
         .find(|v| v.id == id && v.style == style)
-        .copied()
         .unwrap_or(EFFECTS[0])
 }
 pub fn select(preferences: &mut Preferences, id: Id, style: u8) -> bool {
-    if !EFFECTS.iter().any(|v| v.id == id && v.style == style) {
+    if !available(preferences).any(|v| v.id == id && v.style == style) {
         return false;
     }
     preferences.visualizer = Some(id);
@@ -370,14 +420,99 @@ impl Frame<'_> {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
         self.draw(3, [x, y, w, h, 2., alpha, -1., 0.]);
     }
+    fn juice(&mut self, mode: u8, x: f32, y: f32, w: f32, h: f32) {
+        let n = self.detail();
+        let time = self.n(4);
+        let pulse = self.n(17).clamp(0., 1.);
+        let center = self.n(22) > 0.;
+        let (cx, cy) = (x + w * 0.5, y + h * 0.48);
+        let slot = w * 0.94 / n as f32;
+        let level = |frame: &Self, i: usize| {
+            let k = if center { (2 * i).abs_diff(n - 1) } else { i };
+            frame.band(k, n).sqrt()
+        };
+        match mode {
+            12 | 15 => {
+                let base = if mode == 12 { cy } else { y + h * 0.84 };
+                for i in 0..n {
+                    let v = level(self, i);
+                    let left = x + w * 0.03 + slot * (i as f32 + 0.12);
+                    let height = h * (0.008 + v * if mode == 12 { 0.34 } else { 0.68 });
+                    for sign in [-1., 1.] {
+                        if mode == 15 && sign > 0. {
+                            break;
+                        }
+                        for j in 0..6 {
+                            let f = j as f32 / 6.;
+                            let top =
+                                base + sign * height * f - if sign < 0. { height / 6. } else { 0. };
+                            self.rect(left, top, slot * 0.76, height / 6., 0.23 + f * 0.85);
+                        }
+                        self.dot(
+                            left + slot * 0.38,
+                            base + sign * (height + h * 0.012),
+                            slot.min(12.) * 0.16,
+                            0.55 + pulse * 0.4,
+                        );
+                    }
+                }
+            }
+            13 => {
+                for layer in (0..6).rev() {
+                    let z = layer as f32;
+                    self.line(if layer == 0 { 3. } else { 1.6 }, 0.95 / (1. + z * 0.65));
+                    for i in 0..n {
+                        let f = i as f32 / (n - 1) as f32;
+                        let v = (level(self, i.saturating_sub(1))
+                            + 2. * level(self, i)
+                            + level(self, (i + 1).min(n - 1)))
+                            * 0.25;
+                        let wave = (f * TAU * 2. + time * 1.5 - z * 0.45).sin();
+                        self.point(
+                            x + w * f,
+                            cy + h * (0.18 + z * 0.028 - v * 0.52 + wave * (0.02 + pulse * 0.04)),
+                        );
+                    }
+                    self.end();
+                }
+            }
+            _ => {
+                let dim = w.min(h);
+                let radius = dim * (0.30 + pulse * 0.025);
+                let width = (dim * 0.85 / n as f32).clamp(1., 8.);
+                for i in 0..n {
+                    let angle = TAU * i as f32 / n as f32 + time * 0.12;
+                    let (dy, dx) = angle.sin_cos();
+                    let v = level(self, i);
+                    let tip = radius + dim * (0.012 + v * 0.105);
+                    self.segment(
+                        cx + radius * dx,
+                        cy + radius * dy,
+                        cx + tip * dx,
+                        cy + tip * dy,
+                        width,
+                        0.45 + v * 0.55,
+                    );
+                    self.dot(
+                        cx + dx * (tip + dim * 0.016),
+                        cy + dy * (tip + dim * 0.016),
+                        width * 0.36,
+                        0.8,
+                    );
+                }
+            }
+        }
+    }
+
     fn render_sound(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let mode = match self.n(13) as u8 {
-            style @ (0 | 1 | 5 | 6 | 8 | 9) => style,
+            style @ (0 | 1 | 5 | 6 | 8 | 9 | 12..=15) => style,
             _ => 0,
         };
         let t = self.n(4); // Playback time freezes while paused, independent of UI repaints.
         let cy = y + h / 2.;
         match mode {
+            12..=15 => self.juice(mode, x, y, w, h),
             0 | 1 => {
                 // bars.js / centerbars.js
                 let count = self.detail();

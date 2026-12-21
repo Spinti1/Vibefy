@@ -167,6 +167,9 @@ pub struct VisualConfig {
     pub detail: u16,
     pub cover_scale: f32,
     pub artwork_colors: bool,
+    pub juice_enabled: bool,
+    pub juice_theme: u8,
+    pub mirror_center: bool,
 }
 impl Default for VisualConfig {
     fn default() -> Self {
@@ -183,6 +186,9 @@ impl Default for VisualConfig {
             detail: 64,
             cover_scale: 1.0,
             artwork_colors: true,
+            juice_enabled: true,
+            juice_theme: 0,
+            mirror_center: true,
         }
     }
 }
@@ -200,6 +206,7 @@ impl VisualConfig {
         self.smoothing = finite(self.smoothing, 0.35, 0., 1.);
         self.speed = finite(self.speed, 1., 0.25, 2.);
         self.cover_scale = finite(self.cover_scale, 1., 0.5, 1.6);
+        self.juice_theme = self.juice_theme.min(4);
         self.detail = self.detail.clamp(24, 96);
         self.fps = self.fps.clamp(15, 60);
         self
@@ -228,7 +235,10 @@ impl Preferences {
             Id::SoundVisualizer => self.soundvisualizer.unwrap_or_default(),
             _ => self.vivy.unwrap_or(fallback),
         };
-        if id == Id::SoundVisualizer && !matches!(config.style, 0 | 1 | 5 | 6 | 8 | 9) {
+        if id == Id::SoundVisualizer
+            && !matches!(config.style, 0 | 1 | 5 | 6 | 8 | 9)
+            && !(matches!(config.style, 12..=15) && self.active(Id::JuiceVault))
+        {
             config.style = 0;
         }
         config.sanitized()

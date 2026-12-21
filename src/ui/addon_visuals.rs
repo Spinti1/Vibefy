@@ -163,7 +163,10 @@ fn effect_selector(
         .width((ui.available_width() - 210.).clamp(110., 240.))
         .height(420.)
         .show_ui(ui, |ui| {
-            for effect in crate::visualizers::EFFECTS {
+            for effect in crate::visualizers::available(preferences) {
+                if effect.style == 12 {
+                    ui.separator();
+                }
                 if ui
                     .selectable_label(effect == selected, effect.label)
                     .clicked()
@@ -227,17 +230,42 @@ fn fullscreen_controls(app: &mut App, ui: &mut egui::Ui, mode: Id) {
                 } else {
                     let original = app.settings.addons.visual(mode);
                     let mut config = original;
+                    let juice = mode == Id::SoundVisualizer && matches!(config.style, 12..=15);
+                    if juice {
+                        ui.checkbox(&mut config.juice_enabled, "Enable visualizer");
+                        let themes = ["Ice", "Purple", "Fire", "Green", "Cover colors"];
+                        egui::ComboBox::from_label("Color theme")
+                            .selected_text(themes[config.juice_theme as usize])
+                            .show_ui(ui, |ui| {
+                                for (index, label) in themes.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut config.juice_theme,
+                                        index as u8,
+                                        *label,
+                                    );
+                                }
+                            });
+                        ui.add(egui::Slider::new(&mut config.detail, 24..=96).text("Bars"));
+                        ui.add(
+                            egui::Slider::new(&mut config.smoothing, 0.0..=1.0)
+                                .text("Smoothing")
+                                .fixed_decimals(2),
+                        );
+                        ui.checkbox(&mut config.mirror_center, "Mirror from center");
+                    }
                     ui.add(
                         egui::Slider::new(&mut config.intensity, 0.2..=3.0)
-                            .text("Strength")
-                            .show_value(false),
+                            .text(if juice { "Intensity" } else { "Strength" })
+                            .show_value(juice),
                     );
                     ui.add(
                         egui::Slider::new(&mut config.speed, 0.25..=2.0)
                             .text("Speed")
                             .show_value(false),
                     );
-                    ui.checkbox(&mut config.artwork_colors, "Match cover colors");
+                    if !juice {
+                        ui.checkbox(&mut config.artwork_colors, "Match cover colors");
+                    }
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut config.show_title, "Song title");
                         ui.checkbox(&mut config.show_cover, "Cover");
@@ -255,16 +283,18 @@ fn fullscreen_controls(app: &mut App, ui: &mut egui::Ui, mode: Id) {
                                 .text("Brightness")
                                 .show_value(false),
                         );
-                        ui.add(
-                            egui::Slider::new(&mut config.smoothing, 0.0..=1.0)
-                                .text("Smoothness")
-                                .show_value(false),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut config.detail, 24..=96)
-                                .text("Detail")
-                                .show_value(false),
-                        );
+                        if !juice {
+                            ui.add(
+                                egui::Slider::new(&mut config.smoothing, 0.0..=1.0)
+                                    .text("Smoothness")
+                                    .show_value(false),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut config.detail, 24..=96)
+                                    .text("Detail")
+                                    .show_value(false),
+                            );
+                        }
                         ui.add(egui::Slider::new(&mut config.fps, 15..=60).text("FPS"))
                             .on_hover_text("Lower values reduce graphics work.");
                         if ui.small_button("Reset visualizer").clicked() {
@@ -316,9 +346,15 @@ mod release_update_tests {
     use super::*;
     #[test]
     fn builtin_visualizer_arrow_opens_all_effects_and_click_selects_an_effect() {
+        check_selector(false, "SoundVisualizer · Strings", 9);
+        check_selector(true, "JuiceVault · Mirror Bars", 12);
+    }
+
+    fn check_selector(juice: bool, label: &str, style: u8) {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut p = crate::addons::Preferences::default();
+        p.set(Id::JuiceVault, juice);
         let mut selector = Rect::NOTHING;
         let mut frame = |events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -383,11 +419,14 @@ mod release_update_tests {
                 effect.label
             );
         }
+        for effect in crate::visualizers::JUICE_EFFECTS {
+            assert_eq!(tree.nodes.iter().any(|(_, n)| n.value().or(n.label()) == Some(effect.label)), juice);
+        }
         let target = tree
             .nodes
             .iter()
             .find_map(|(_, n)| {
-                (n.value().or(n.label()) == Some("SoundVisualizer · Strings"))
+                (n.value().or(n.label()) == Some(label))
                     .then(|| n.bounds().unwrap())
             })
             .unwrap();
@@ -397,6 +436,6 @@ mod release_update_tests {
         )));
         drop(frame);
         assert_eq!(p.visualizer, Some(Id::SoundVisualizer));
-        assert_eq!(p.visual(Id::SoundVisualizer).style, 9);
+        assert_eq!(p.visual(Id::SoundVisualizer).style, style);
     }
 }

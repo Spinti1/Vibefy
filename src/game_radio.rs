@@ -569,7 +569,7 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
                 )
                 .wrap(),
             );
-            ui.collapsing("VI Radio 0.2.1 · License", |ui| {
+            ui.collapsing("VI Radio 0.2.2 · License", |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(130.)
                     .show(ui, |ui| {

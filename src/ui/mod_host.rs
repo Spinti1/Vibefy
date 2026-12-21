@@ -15,6 +15,9 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
         return;
     }
     let config = app.settings.addons.visual(id);
+    if id == Id::SoundVisualizer && matches!(config.style, 12..=15) && !config.juice_enabled {
+        return;
+    }
     let mut storage = [0.; 512 + 24 * 128];
     let input = &mut storage[..if visual { 512 + 24 * 128 } else { 32 }];
     input[..4].copy_from_slice(&[rect.left(), rect.top(), rect.width(), rect.height()]);
@@ -45,6 +48,7 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
         input[4] *= config.speed;
         input[20] = config.detail as f32;
         input[21] = config.cover_scale;
+        input[22] = f32::from(config.mirror_center);
     }
     if visual {
         for (i, v) in app.addons.bands.iter().take(128).enumerate() {
@@ -79,7 +83,40 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
         .gamma_multiply(config.brightness.clamp(0.2, 1.));
     let mut points = Vec::new();
     let colors = super::visualizer_style::Colors::from_art(
-        if config.artwork_colors {
+        if id == Id::SoundVisualizer && matches!(config.style, 12..=15) && config.juice_theme < 4 {
+            Some(match config.juice_theme {
+                0 => &[
+                    [51, 100, 255],
+                    [45, 219, 255],
+                    [209, 248, 255],
+                    [45, 219, 255],
+                    [51, 100, 255],
+                ][..],
+                1 => &[
+                    [99, 52, 244],
+                    [194, 102, 255],
+                    [255, 77, 160],
+                    [194, 102, 255],
+                    [99, 52, 244],
+                ][..],
+                2 => &[
+                    [224, 33, 83],
+                    [255, 106, 28],
+                    [255, 222, 92],
+                    [255, 106, 28],
+                    [224, 33, 83],
+                ][..],
+                _ => &[
+                    [4, 146, 119],
+                    [37, 232, 146],
+                    [190, 255, 164],
+                    [37, 232, 146],
+                    [4, 146, 119],
+                ][..],
+            })
+        } else if config.artwork_colors
+            || (id == Id::SoundVisualizer && matches!(config.style, 12..=15))
+        {
             app.visualizer_art_palette()
         } else {
             None
