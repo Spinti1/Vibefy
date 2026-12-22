@@ -17,7 +17,7 @@ const read = file => git('show', commit + ':' + file);
 write('LICENSE-vi_radio.txt',read('LICENSE'));
 write('assets/icon.png',fs.readFileSync(path.join(__dirname,'../../web/public/assets/icon.png')));
 write('asi/src/player.rs',fs.readFileSync(path.join(__dirname,'player.rs')));
-for (const name of ['controller.rs','protocol.rs','keys.rs']) {
+for (const name of ['controller.rs','protocol.rs','keys.rs','tablet_bus.rs','tablet_overlay.rs']) {
   write('asi/src/'+name,fs.readFileSync(path.join(__dirname,name)));
 }
 
@@ -62,6 +62,9 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     source = source.replaceAll(before,after);
   }
   if (name === 'lib.rs') {
+    change('use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};','mod tablet_overlay; mod tablet_bus;\nuse windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};');
+    change('if !RUNNING.swap(true, Ordering::SeqCst) {','if !RUNNING.swap(true, Ordering::SeqCst) { tablet_overlay::register(hinst,true);');
+    change('} else if reason == DLL_PROCESS_DETACH {','} else if reason == DLL_PROCESS_DETACH { if reserved.is_null(){tablet_overlay::register(hinst,false);}');
     source += '\nmod player;\nmod protocol;\nmod controller;\nmod keys;\n';
     change('"Spotify"', '"Vibefy"');
     change('"vi_radio.log"', '"vibefy_radio.log"');
@@ -82,8 +85,14 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     change('Some(0));         // Cross and Triangle are not used','Some(0x9000)); // Cross and Triangle');
   }
   if (name === 'pad.rs') {
+    change('        std::thread::sleep(POLL);', [
+      '        let pad_left = last.iter().any(|b| b & DPAD_LEFT != 0)',
+      '            || (hid.is_some() && hid_last.is_some_and(|b| b & DPAD_LEFT != 0));',
+      '        keys.radio(front, pad_left, Instant::now());',
+      '        std::thread::sleep(POLL);'
+    ].join('\n'));
     change('fn game_in_front()', 'pub fn game_in_front()');
-    change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help, Softer, Louder, Suspend }');
+    change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help, Softer, Louder, Suspend, Menu }');
     change('[(B, Skip::Next), (X, Skip::Previous)]','[(B, Skip::Next), (X, Skip::Previous), (0x1000, Skip::Toggle), (0x8000, Skip::Channel), (0x0100, Skip::Help)]');
     change('let mut last = [0u16; 4];','let mut last = [0u16; 4];\n    let mut keys = crate::keys::Keys::default();');
     change('let front = game_in_front();', [
@@ -117,7 +126,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     replaceBlock('    fn pause_spotify(', '    fn state(', '');
     replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','    l.radio.shutdown();');
     replaceBlock('        let skips = crate::pad::take()', '        self.loud.file_measured', [
-      '        let ready = crate::inject::installed() && crate::beat::available();\n        self.radio.poll(by_radio && ready, want && ready, crate::pad::take());',
+      '        let ready = crate::inject::installed() && crate::beat::available();\n        self.radio.poll(by_radio && ready, clone != 0 && cur == clone, want && ready, crate::pad::take());',
       '        self.last_want = want;',
       '        let routed = self.radio.connected && self.radio.routing() && ready;',
       '        self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);',
@@ -132,11 +141,27 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     ].join('\n'));
     replaceBlock('        // the station takes Spotify:', '        if !title.is_empty()', '        if title.is_empty() { self.publish_song("", ""); }');
     replaceBlock('        let via = if by_radio', '        Ok(())','');
-    change('self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);','self.vol.tick(routed, self.radio.awaiting_pause(), routed);');
+    change('self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);','self.vol.tick(routed, self.radio.awaiting_pause(), crate::inject::feeding());');
     change('if self.mgr.is_none() {','if self.radio.connected { self.publish_song("", ""); return Ok(()); }\n        if self.mgr.is_none() {');
     if (/Try(?:Play|Pause|SkipNext|SkipPrevious)Async/.test(source)) throw Error('Unexpected second transport');
   }
   if (name === 'beat.rs' || name === 'inject.rs') change('"Spotify.exe"', 'crate::player::PROCESS');
+  if (name === 'inject.rs') {
+    change('pub fn feeding() -> bool', [
+      'pub fn radio_ready() -> bool {',
+      '    feeding() && crate::beat::now_s() >= f64::from_bits(HOLD_UNTIL.load(Ordering::Acquire))',
+      '}',
+      'pub fn feeding() -> bool'
+    ].join('\n'));
+    change('        COMP.store((1.0 / V_LOW).to_bits(), Ordering::SeqCst);', [
+      '        // Never arm playback if an output failed to accept the low volume.',
+      '        if sess.iter().any(|v| !matches!(v.GetMasterVolume(), Ok(n) if n <= V_LOW * 1.5) || !matches!(v.GetMute(), Ok(m) if !m.as_bool())) {',
+      '            FEED.store(false, Ordering::Release);',
+      '            return;',
+      '        }',
+      '        COMP.store((1.0 / V_LOW).to_bits(), Ordering::SeqCst);'
+    ].join('\n'));
+  }
   if (name === 'inject.rs') change('let g = f(&GAIN);', 'let g = f(&GAIN) * crate::controller::gain();');
   if (name === 'inject.rs') change('"vi_radio_spotify_volume.txt"','"vi_radio_vibefy_volume.txt"');
   if (name === 'loud.rs') {

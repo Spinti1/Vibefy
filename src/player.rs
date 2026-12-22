@@ -687,6 +687,17 @@ fn publish_audio_position(
     true
 }
 
+// Unlike desktop, the standalone radio has no metadata enrichment callback.
+fn standalone_radio() -> bool {
+    static RADIO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RADIO.get_or_init(|| cfg!(windows) &&
+        std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--radio-tablet")))
+}
+fn radio_direct_id(track: &LocalTrack) -> bool {
+    standalone_radio() && track.uri.strip_prefix("vibefy:youtube:")
+        .is_some_and(crate::addons::valid_video_id)
+}
+
 fn audio_failed(
     state: &Mutex<LocalState>,
     notify: &Notify,
@@ -737,7 +748,8 @@ impl UnavailableRecovery {
             return false;
         }
         let unavailable = error.is_some_and(|error| {
-            error.contains("This source is unavailable or restricted.")
+            matches!(error, "Radio: missing recording details" | "Radio: recording start timed out")
+                || error.contains("This source is unavailable or restricted.")
                 || error.contains("This track is not available in your region.")
                 || error.contains("This track is DRM-protected and cannot be played in Vibefy.")
                 || error.contains("No matching YouTube recording found after comparing")
@@ -1947,7 +1959,7 @@ async fn prepare_track_audio(
         return cache.persist_audio(&key, output.stdout).await.map(Arc::new);
     }
     anyhow::ensure!(
-        track.has_recording_metadata(),
+        track.has_recording_metadata() || radio_direct_id(track),
         "Spotify track details are still loading; no YouTube search was made"
     );
     let spotify_id = extract_spotify_id(&track.uri);
@@ -2550,6 +2562,12 @@ impl Engine {
                 worker_buffer_ms,
                 worker_audio,
             );
+            // The standalone radio must expose a silent Windows audio session
+            // before the game authorizes its first audible track.
+            #[cfg(windows)]
+            if standalone_radio() {
+                let _ = sink.start();
+            }
             let mut converter = Converter::new(None);
             let mut f64_samples = Vec::<f64>::new();
 
@@ -3194,7 +3212,11 @@ impl Engine {
             notify(EngineEvent::State(s.clone()));
         }
 
-        if !track.has_recording_metadata() {
+        if !track.has_recording_metadata() && !radio_direct_id(&track) {
+            if standalone_radio() {
+                audio_failed(&state, &notify, &generation_atomic, generation, "Radio: missing recording details");
+                return true;
+            }
             log::info!("Waiting for Spotify metadata before resolving audio");
             return true;
         }
@@ -3274,6 +3296,13 @@ impl Engine {
                 result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish), retry.as_ref().and_then(|v|v.2.as_deref())) => result,
                 _ = async {
                     while current_gen.load(Ordering::SeqCst) == generation {
+                        // Only bound the initial wait. A live progressive stream must finish.
+                        if standalone_radio() && !began.load(Ordering::Acquire)
+                            && audio_started.elapsed() >= Duration::from_secs(15) {
+                            audio_failed(&state_clone, &notify_clone, &current_gen, generation,
+                                "Radio: recording start timed out");
+                            break;
+                        }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 } => return,
@@ -3452,8 +3481,13 @@ impl Engine {
                 2,
             );
         } else {
-            let _ = cmd_tx.send(AudioWorkerCmd::Stop);
             let mut s = state.lock().unwrap();
+            // Cancel a pending resolver as well as a running decoder at queue end.
+            generation_atomic.fetch_add(1, Ordering::SeqCst);
+            let _ = cmd_tx.send(AudioWorkerCmd::Stop);
+            s.loading = false;
+            s.source = None;
+            s.error = None;
             s.playback = Playback::Stopped;
             s.position_ms = 0;
             s.position_at = None;

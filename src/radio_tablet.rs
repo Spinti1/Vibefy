@@ -8,6 +8,8 @@ use crate::{
 };
 #[path = "../mods/vibefy-radio/protocol.rs"]
 mod protocol;
+#[path = "../mods/vibefy-radio/tablet_bus.rs"]
+mod tablet_bus;
 use egui::{Color32 as C, FontId, Rect, pos2, vec2};
 use std::{
     path::PathBuf,
@@ -16,6 +18,8 @@ use std::{
 };
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Page {
+    Search,
+    Settings,
     #[default]
     Main,
     Lists,
@@ -25,6 +29,7 @@ enum Page {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Memory {
+    unlinked: bool,
     source: String,
     uri: String,
     offset: u32,
@@ -33,13 +38,22 @@ struct Memory {
     shuffle: bool,
     repeat: String,
 }
+#[path = "radio_panel.rs"]
+mod panel;
 struct Tablet {
+    panel: panel::Panel,
+    selected_song: Option<(Collection, usize)>,
     engine: Engine,
     local: LocalState,
     session: u64,
     seq: u64,
     last: Instant,
     refresh: bool,
+    bus: Option<tablet_bus::Bus>,
+    clicks: u32,
+    down: bool,
+    pixels: Vec<u32>,
+    last_render: Instant,
     shown: bool,
     tuned: bool,
     volume: u8,
@@ -53,10 +67,26 @@ struct Tablet {
     message: Option<(Instant, String)>,
     checkpoint: Instant,
     away: Option<Instant>,
-    cover: Option<(String, egui::TextureHandle)>,
-    loading: String,
+    surface: Option<bool>,
+    brand: egui::TextureHandle,
+    badge: egui::TextureHandle,
+    covers: std::collections::BTreeMap<String, egui::TextureHandle>,
+    requests: std::cell::RefCell<Vec<String>>,
+    fetching: std::collections::BTreeMap<String, Instant>,
+    art_client: Option<reqwest::Client>,
+    slots: Arc<tokio::sync::Semaphore>,
     images: mpsc::Receiver<(String, egui::ColorImage)>,
     send: mpsc::Sender<(String, egui::ColorImage)>,
+}
+fn brand_image(size: u32) -> egui::ColorImage {
+    let mark = image::load_from_memory(include_bytes!("../web/public/assets/icon.png"))
+        .expect("Vibefy icon")
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied(
+        [mark.width() as usize, mark.height() as usize],
+        mark.as_raw(),
+    )
 }
 fn clock(ms: u32) -> String {
     format!("{}:{:02}", ms / 60000, ms / 1000 % 60)
@@ -69,7 +99,9 @@ fn title(t: &LocalTrack) -> &str {
     }
 }
 fn lists(t: &Tablet) -> impl Iterator<Item = &Collection> {
-    t.lists.iter().filter(|l| !l.tracks.is_empty())
+    t.lists.iter().filter(|l| {
+        !l.tracks.is_empty() && (t.panel.group == 0 || panel::group(l) == t.panel.group)
+    })
 }
 fn liked(t: &Tablet) -> bool {
     t.local
@@ -127,7 +159,10 @@ impl Tablet {
         self.checkpoint = Instant::now();
     }
     fn play(&mut self, c: Collection, restore: bool) {
-        if c.tracks.is_empty() || !self.tuned {
+        self.play_from(c, restore, 0)
+    }
+    fn play_from(&mut self, c: Collection, restore: bool, start: usize) {
+        if start >= c.tracks.len() || !self.tuned {
             return;
         }
         let index = if restore {
@@ -141,14 +176,14 @@ impl Tablet {
             0
         };
         self.memory.source = c.source;
-        self.memory.uri = c.tracks[index.unwrap_or(0)].uri.clone();
+        self.memory.uri = c.tracks[index.unwrap_or(start)].uri.clone();
         self.memory.offset = pos;
         self.failed = false;
         self.cmd(Player::Load(LoadSpec {
             play: true,
             autoplay: true,
             position_ms: pos,
-            offset_index: Some(index.unwrap_or(0) as u32),
+            offset_index: Some(index.unwrap_or(start) as u32),
             shuffle: Some(self.memory.shuffle),
             repeat: Some(RepeatMode::from_api(&self.memory.repeat)),
             queue_tracks: c.tracks,
@@ -156,6 +191,10 @@ impl Tablet {
         }))
     }
     fn resume(&mut self) {
+        if let Some((c, index)) = self.selected_song.take() {
+            self.play_from(c, false, index);
+            return;
+        }
         if self.local.track.is_some() {
             if let Some(at) = self.away.take()
                 && self.memory.live
@@ -210,8 +249,30 @@ impl Tablet {
         let mut tap = "stay".to_string();
 
         match action {
+            Action::Link => self.link(),
+            Action::Group(i) => self.panel.group = i,
+            Action::Clear => {
+                self.panel.query.clear();
+                self.panel.edit('\x08');
+            }
+            Action::Tap(s) if self.tuned && matches!(s.as_str(), "prev" | "next") => {
+                self.pending = None;
+                self.cmd(if s == "next" {
+                    Player::Next
+                } else {
+                    Player::Previous
+                });
+                self.refresh = true;
+                return;
+            }
             Action::Tap(s) => tap = s,
-            Action::Tab(p) => self.page = p,
+            Action::Tab(p) => {
+                self.page = p;
+                if let Some(b) = &self.bus {
+                    b.search_focus(p == Page::Search);
+                }
+                return;
+            }
             Action::Seek(p) => self.cmd(Player::Seek(p)),
             Action::Select(Page::Main, 6) => {
                 if let Some(t) = self.local.track.clone() {
@@ -230,6 +291,27 @@ impl Tablet {
             }
             Action::Select(Page::Main, 4) => self.cmd(Player::Shuffle(!self.local.shuffle)),
             Action::Select(Page::Main, 5) => self.cmd(Player::Repeat(self.local.repeat.next())),
+            Action::Select(Page::Search, i) => {
+                if i > 0 && i <= self.panel.results.len() {
+                    let c = Collection {
+                        source: "radio:search".into(),
+                        title: "Search".into(),
+                        owner: None,
+                        image: None,
+                        tracks: self.panel.results.clone(),
+                    };
+                    self.pending = None;
+                    if self.cuts {
+                        self.station()
+                    }
+                    if self.tuned {
+                        self.play_from(c, false, i - 1)
+                    } else {
+                        self.selected_song = Some((c, i - 1));
+                        tap = "toggle".into()
+                    }
+                }
+            }
             Action::Select(_, _) if !self.tuned => {
                 self.message = Some((Instant::now(), "Resume the radio first".into()))
             }
@@ -270,14 +352,14 @@ impl Tablet {
         );
     }
     fn sync(&mut self, ctx: &egui::Context, f: protocol::Frame) {
-        if let Some(s) = self.engine.jam_state().upgrade() {
-            let s = s.lock().unwrap();
+        if let Some(state) = self.engine.jam_state().upgrade()
+            && let Ok(s) = state.try_lock()
+        {
             if std::mem::take(&mut self.refresh)
                 || s.track_sequence != self.local.track_sequence
                 || self.local.queue_index != s.queue_index
                 || self.local.queue_tracks.len() != s.queue_tracks.len()
                 || s.shuffle != self.local.shuffle
-                || self.seq != f.seq
                 || self.local.repeat != s.repeat
                 || self.local.track != s.track
                 || self.local.shuffle_upcoming != s.shuffle_upcoming
@@ -297,17 +379,27 @@ impl Tablet {
         let hud = protocol::read("hud-v1")
             .filter(|h| h.session == self.session)
             .unwrap_or_default();
-        let visible = hud.mode > 0;
+        let visible = hud.mode == 1 && matches!(hud.data.as_str(), "tablet" | "pausedtablet");
+        if self.surface.is_none() && tablet_surface(false) {
+            self.surface = Some(false);
+        }
         if visible != self.shown {
             self.shown = visible;
-            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(!visible));
+            if !visible && self.page == Page::Search {
+                self.page = Page::Lists;
+            }
             if visible {
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(anchor(
-                    ctx.pixels_per_point(),
-                )));
+                self.panel.last_check = None;
+            }
+            if visible {
+                self.message = None;
+                self.last_render = Instant::now() - Duration::from_secs(1);
+            } else {
+                self.down = false;
             }
             ctx.request_repaint();
         }
+        self.panel_tick();
         self.volume = hud.seq.min(100) as u8;
         if hud.data == "suspended" || hud.data == "pausedtablet" {
             self.away = None;
@@ -387,87 +479,87 @@ impl Tablet {
         }
     }
     fn art(&mut self, ctx: &egui::Context) {
-        let Some(url) = self.local.track.as_ref().and_then(|t| {
-            t.art_url
-                .as_ref()
-                .or(t.cover_url.as_ref())
-                .or(t.art_small_url.as_ref())
-        }) else {
-            self.cover = None;
-            self.loading.clear();
-            return;
-        };
         while let Ok((id, image)) = self.images.try_recv() {
-            if &id == url {
-                self.cover = Some((
-                    id,
-                    ctx.load_texture("radio-cover", image, Default::default()),
-                ))
+            self.fetching.remove(&id);
+            if self.covers.len() >= 32 {
+                let keep = self.local.track.as_ref().and_then(art_url);
+                if let Some(k) = self
+                    .covers
+                    .keys()
+                    .find(|k| Some(k.as_str()) != keep)
+                    .cloned()
+                {
+                    self.covers.remove(&k);
+                }
             }
+            self.covers
+                .insert(id, ctx.load_texture("radio-art", image, Default::default()));
         }
-        if self.loading == *url {
-            return;
-        }
-        self.cover = None;
-        self.loading = url.clone();
-        let url = url.clone();
-        let tx = self.send.clone();
-        tokio::spawn(async move {
-            let Ok(parsed) = reqwest::Url::parse(&url) else {
-                return;
-            };
-            if parsed.scheme() != "https"
-                || !parsed.host_str().is_some_and(|h| {
-                    [
-                        "ytimg.com",
-                        "googleusercontent.com",
-                        "scdn.co",
-                        "ggpht.com",
-                        "juicevault.xyz",
-                        "mzstatic.com",
-                    ]
-                    .iter()
-                    .any(|d| h == *d || h.ends_with(&format!(".{d}")))
-                })
-            {
-                return;
+        self.fetching
+            .retain(|_, at| at.elapsed() < Duration::from_secs(30));
+        for url in std::mem::take(self.requests.get_mut()) {
+            if self.covers.contains_key(&url) || self.fetching.contains_key(&url) {
+                continue;
             }
-            let Ok(client) = reqwest::Client::builder()
-                .timeout(Duration::from_secs(6))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            else {
-                return;
+            let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+                break;
             };
-            let Ok(mut response) = client.get(parsed).send().await else {
-                return;
+            self.fetching.insert(url.clone(), Instant::now());
+            let Some(client) = self.art_client.clone() else {
+                break;
             };
-            let mut bytes = Vec::new();
-            while let Ok(Some(chunk)) = response.chunk().await {
-                if bytes.len() + chunk.len() > 3_000_000 {
+            let tx = self.send.clone();
+            tokio::spawn(async move {
+                let _slot = permit;
+                let Ok(parsed) = reqwest::Url::parse(&url) else {
+                    return;
+                };
+                if parsed.scheme() != "https"
+                    || !parsed.host_str().is_some_and(|h| {
+                        [
+                            "ytimg.com",
+                            "googleusercontent.com",
+                            "scdn.co",
+                            "ggpht.com",
+                            "juicevault.xyz",
+                            "mzstatic.com",
+                        ]
+                        .iter()
+                        .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+                    })
+                {
                     return;
                 }
-                bytes.extend_from_slice(&chunk)
-            }
-            let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-            let Ok(mut reader) = reader.with_guessed_format() else {
-                return;
-            };
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(3000);
-            limits.max_image_height = Some(3000);
-            reader.limits(limits);
-            if let Ok(image) = reader.decode() {
-                let im = image.thumbnail(360, 360).into_rgba8();
-                let _ = tx.send((
-                    url,
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [im.width() as usize, im.height() as usize],
-                        im.as_raw(),
-                    ),
-                ));
-            }
-        });
+                let Ok(mut response) = client.get(parsed).send().await else {
+                    return;
+                };
+                let mut bytes = Vec::new();
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if bytes.len() + chunk.len() > 3_000_000 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk)
+                }
+                let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+                let Ok(mut reader) = reader.with_guessed_format() else {
+                    return;
+                };
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(3000);
+                limits.max_image_height = Some(3000);
+                reader.limits(limits);
+                if let Ok(image) = reader.decode() {
+                    let im = image.thumbnail(360, 360).into_rgba8();
+                    let _ = tx.send((
+                        url,
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [im.width() as usize, im.height() as usize],
+                            im.as_raw(),
+                        ),
+                    ));
+                }
+            });
+        }
     }
 }
 use crate::theme::{Icon, paint_icon};
@@ -510,22 +602,97 @@ fn button(ui: &mut egui::Ui, id: &str, r: Rect, icon: Icon, c: C, bg: C, size: f
     paint_icon(ui, icon, r, size, c);
     response.clicked()
 }
+fn art_url(t: &LocalTrack) -> Option<&str> {
+    t.art_url
+        .as_deref()
+        .or(t.cover_url.as_deref())
+        .or(t.art_small_url.as_deref())
+}
 fn cover(app: &Tablet, ui: &mut egui::Ui, t: Option<&LocalTrack>, r: Rect, radius: f32) {
-    ui.painter().rect_filled(r, radius, TILE);
-    if let Some((_, image)) = &app.cover
-        && t.is_some()
-        && t == app.local.track.as_ref()
+    let url = t.and_then(art_url);
+    if let Some(key) = url
+        && let Some(image) = app.covers.get(key)
     {
         egui::Image::new(image)
             .corner_radius(radius)
             .paint_at(ui, r);
+        return;
+    }
+    if let Some(key) = url {
+        let mut requests = app.requests.borrow_mut();
+        if requests.len() < 10 && !requests.iter().any(|k| k == key) {
+            requests.push(key.into());
+        }
+    }
+    if r.width() < 80. {
+        ui.painter().rect_filled(r, radius, TILE);
+    }
+    if r.width() > 80. {
+        let p = ui.painter();
+        let center = r.center();
+        let glow = if app.cuts {
+            C::from_rgb(255, 132, 184)
+        } else {
+            C::from_rgb(62, 238, 201)
+        };
+        for i in 0..53 {
+            let x = i as f32 - 26.;
+            let h = 3. + (x * 0.49).sin().abs() * 14. + (x * 0.87).sin().abs() * 8.;
+            p.rect_filled(
+                rect(center.x + x * 4.4 - 1., center.y - h, 2., 2. * h),
+                1,
+                glow.gamma_multiply(0.52),
+            );
+        }
+        p.circle_filled(center, 77., C::from_rgb(7, 11, 18));
+        for n in 0..14 {
+            p.circle_stroke(
+                center,
+                36. + n as f32 * 2.9,
+                egui::Stroke::new(1., C::from_rgb(25, 34, 44)),
+            );
+        }
+        p.circle_stroke(center, 75., egui::Stroke::new(1., glow.gamma_multiply(0.6)));
+        p.circle_filled(center, 32., C::from_rgb(1, 3, 7));
+        egui::Image::new(&app.badge)
+            .corner_radius(10.)
+            .paint_at(ui, Rect::from_center_size(center, vec2(40., 40.)));
     } else {
-        paint_icon(ui, Icon::Radio, r, r.width() * 0.45, DIM);
+        let seed = t.map_or(0, |t| t.uri.bytes().fold(0u8, |a, b| a.wrapping_add(b)));
+        let color = [
+            C::from_rgb(63, 215, 196),
+            C::from_rgb(247, 131, 166),
+            C::from_rgb(155, 146, 253),
+            C::from_rgb(255, 189, 124),
+        ][seed as usize % 4];
+        ui.painter()
+            .rect_filled(r, radius, color.gamma_multiply(0.20));
+        paint_icon(ui, Icon::ListMusic, r, 18., color);
     }
 }
 // Only change our own tablet's activation style. A pointer click must not
 // switch the foreground application and suspend the car radio.
-fn no_activate() {
+// Cloaking removes the entire native surface, including the compositor border,
+// while the player continues processing transport commands.
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        attr: u32,
+        data: *const u32,
+        len: u32,
+    ) -> i32;
+    fn DwmGetWindowAttribute(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        attr: u32,
+        data: *mut u32,
+        len: u32,
+    ) -> i32;
+}
+fn tablet_surface(show: bool) -> bool {
+    const DWMWA_CLOAK: u32 = 13;
+    const DWMWA_CLOAKED: u32 = 14;
+    const DWMWA_BORDER_COLOR: u32 = 34;
     let name: Vec<u16> = WINDOW.encode_utf16().chain([0]).collect();
     unsafe {
         let hwnd = win::FindWindowW(std::ptr::null(), name.as_ptr());
@@ -534,30 +701,39 @@ fn no_activate() {
             || win::GetWindowThreadProcessId(hwnd, &mut pid) == 0
             || pid != std::process::id()
         {
-            return;
+            return false;
         }
         let flags = win::GetWindowLongW(hwnd, win::GWL_EXSTYLE);
         if flags & win::WS_EX_NOACTIVATE as i32 == 0 {
             win::SetWindowLongW(hwnd, win::GWL_EXSTYLE, flags | win::WS_EX_NOACTIVATE as i32);
         }
-    }
-}
-fn anchor(scale: f32) -> egui::Pos2 {
-    let mut bounds = windows_sys::Win32::Foundation::RECT::default();
-    unsafe {
-        let hwnd = win::GetForegroundWindow();
-        if !hwnd.is_null() && win::GetWindowRect(hwnd, &mut bounds) != 0 {
-            return pos2(
-                bounds.left as f32 / scale
-                    + ((bounds.right - bounds.left) as f32 / scale - 686.).max(0.) * 0.92,
-                bounds.top as f32 / scale
-                    + ((bounds.bottom - bounds.top) as f32 / scale - 426.).max(0.) * 0.65,
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &0xfffffffe, 4);
+        let hide = u32::from(!show);
+        let ok = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &hide, 4) >= 0;
+        let mut actual = 0;
+        let verified = ok
+            && DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut actual, 4) >= 0
+            && (actual & 1) == hide;
+        if !verified {
+            win::ShowWindow(
+                hwnd,
+                if show {
+                    win::SW_SHOWNOACTIVATE
+                } else {
+                    win::SW_HIDE
+                },
             );
         }
+        if std::env::var_os("VIBEFY_RADIO_TEST_SURFACE").is_some() {
+            eprintln!("radio surface show={show} cloak_verified={verified}");
+        }
+        true
     }
-    pos2(24., 72.)
 }
 enum Action {
+    Link,
+    Group(usize),
+    Clear,
     Tap(String),
     Select(Page, usize),
     Tab(Page),
@@ -591,18 +767,15 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     p.circle_filled(pos2(7.5, 213.), 2.6, TILE);
     p.circle_filled(pos2(7., 212.), 0.9, DIM);
     p.rect_filled(rect(299., 416., 88., 2.), 1, DIM);
-    for (a, b) in [((36., 36.), (44., 50.)), ((44., 50.), (54., 34.))] {
-        p.line_segment(
-            [pos2(a.0, a.1), pos2(b.0, b.1)],
-            egui::Stroke::new(5., accent),
-        );
-    }
-    text(ui, 62., 42., 85., 19., WHITE, "vibefy");
+    egui::Image::new(&app.brand)
+        .corner_radius(9.)
+        .paint_at(ui, rect(29., 24., 36., 36.));
+    text(ui, 72., 42., 80., 21., WHITE, "Vibefy");
     let playing = r.tuned && q.playback == crate::player::Playback::Playing;
-    p.circle_filled(pos2(152., 42.), 3., if playing { accent } else { DIM });
+    p.circle_filled(pos2(149., 42.), 3., if playing { accent } else { DIM });
     text(
         ui,
-        162.,
+        158.,
         42.,
         100.,
         12.,
@@ -615,28 +788,77 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             "PAUSED"
         },
     );
-    let station = rect(311., 26., 157., 32.);
-    p.rect_filled(station, 16, TILE);
-    paint_icon(ui, Icon::Radio, rect(320., 30., 24., 24.), 16., accent);
-    text(
-        ui,
-        350.,
-        42.,
-        114.,
-        13.,
-        WHITE,
-        if r.cuts {
-            "JuiceVault Cuts"
+    let search = rect(259., 25., 207., 34.);
+    let editing = h.page == Page::Search;
+    p.rect_filled(
+        search,
+        17,
+        if editing {
+            C::from_rgb(27, 58, 63)
         } else {
-            "Vibefy Radio"
+            TILE
         },
     );
+    paint_icon(ui, Icon::Search, rect(268., 30., 24., 24.), 16., accent);
+    let label = if h.panel.query.is_empty() {
+        if editing {
+            "Type a song or artist"
+        } else {
+            "Search music"
+        }
+    } else {
+        h.panel.query.as_str()
+    };
+    text(
+        ui,
+        298.,
+        42.,
+        137.,
+        13.,
+        if editing { WHITE } else { DIM },
+        label,
+    );
     if ui
-        .interact(station, ui.id().with("station"), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .interact(
+            rect(259., 25., 176., 34.),
+            ui.id().with("search"),
+            egui::Sense::click(),
+        )
         .clicked()
     {
-        action = Some(Action::Select(Page::Main, 3))
+        action = Some(Action::Tab(Page::Search))
+    }
+    if editing
+        && button(
+            ui,
+            "clear",
+            rect(435., 28., 28., 28.),
+            Icon::X,
+            DIM,
+            TILE,
+            14.,
+        )
+    {
+        action = Some(Action::Clear)
+    }
+    if button(
+        ui,
+        "settings",
+        rect(217., 25., 34., 34.),
+        Icon::Settings,
+        if h.page == Page::Settings {
+            accent
+        } else {
+            WHITE
+        },
+        TILE,
+        17.,
+    ) {
+        action = Some(Action::Tab(if h.page == Page::Settings {
+            Page::Lists
+        } else {
+            Page::Settings
+        }))
     }
     paint_icon(ui, Icon::Volume2, rect(481., 30., 24., 24.), 18., DIM);
     let volume = rect(511., 27., 92., 30.);
@@ -697,22 +919,25 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         210.,
         13.,
         DIM,
-        &t.map(|x| x.artist_names()).unwrap_or_default(),
+        &t.map(|x| x.artist_names())
+            .unwrap_or_else(|| "Vibefy Radio".into()),
     );
     let saved = liked(app);
-    if button(
-        ui,
-        "like",
-        rect(247., 253., 34., 34.),
-        if saved {
-            Icon::HeartFilled
-        } else {
-            Icon::Heart
-        },
-        accent,
-        C::TRANSPARENT,
-        19.,
-    ) {
+    if t.is_some()
+        && button(
+            ui,
+            "like",
+            rect(247., 253., 34., 34.),
+            if saved {
+                Icon::HeartFilled
+            } else {
+                Icon::Heart
+            },
+            accent,
+            C::TRANSPARENT,
+            19.,
+        )
+    {
         action = Some(Action::Select(Page::Main, 6))
     }
     let len = q.playback_duration_ms();
@@ -730,6 +955,23 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         accent,
     );
     let bar = ui.interact(seek, ui.id().with("seek"), egui::Sense::click_and_drag());
+    if len > 0 {
+        let x = if bar.dragged() {
+            bar.interact_pointer_pos()
+                .map_or(44., |pt| pt.x.clamp(44., 278.))
+        } else {
+            44. + 234. * (pos as f32 / len as f32).min(1.)
+        };
+        p.circle_filled(
+            pos2(x, 308.),
+            if bar.hovered() || bar.dragged() {
+                5.
+            } else {
+                3.
+            },
+            WHITE,
+        );
+    }
     if (bar.clicked() || bar.drag_stopped())
         && len > 0
         && let Some(pt) = bar.interact_pointer_pos()
@@ -801,10 +1043,10 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     ) {
         action = Some(Action::Select(Page::Main, 5))
     }
-    let page = if h.page == Page::Lists || h.page == Page::Main {
+    let page = if h.page == Page::Main {
         Page::Lists
     } else {
-        Page::Queue
+        h.page
     };
     for (i, (tab, label)) in [(Page::Lists, "Playlists"), (Page::Queue, "Up next")]
         .into_iter()
@@ -833,28 +1075,84 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             action = Some(Action::Tab(tab))
         }
     }
-    let live = app.memory.live;
     if button(
         ui,
-        "live",
-        rect(546., 74., 34., 34.),
-        Icon::Clock,
-        if live { accent } else { DIM },
+        "cuts",
+        rect(536., 74., 34., 34.),
+        Icon::Radio,
+        if r.cuts { accent } else { DIM },
         TILE,
-        16.,
-    ) {
-        action = Some(Action::Select(Page::Main, 9))
+        17.,
+    ) || ui
+        .interact(
+            rect(572., 74., 81., 34.),
+            ui.id().with("cuts-label"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
+        action = Some(Action::Select(Page::Main, 3))
     }
     text(
         ui,
-        586.,
+        578.,
         91.,
-        79.,
-        12.,
-        DIM,
-        if live { "Live clock" } else { "Pause away" },
+        80.,
+        13.,
+        if r.cuts { accent } else { WHITE },
+        "JV Cuts",
     );
-    let count = if page == Page::Lists {
+    if page == Page::Settings {
+        return panel::settings(app, ui, accent).or(action);
+    }
+    let search_page = page == Page::Search;
+    let (top, height) = if page == Page::Lists {
+        let mut left = 310.;
+        for (i, name) in panel::GROUPS.iter().enumerate() {
+            if i > 0
+                && !app
+                    .lists
+                    .iter()
+                    .any(|c| !c.tracks.is_empty() && panel::group(c) == i)
+            {
+                continue;
+            }
+            let width = [35., 61., 74., 62., 83.][i];
+            let area = rect(left, 116., width, 26.);
+            let active = i == app.panel.group;
+            p.rect_filled(
+                area,
+                13,
+                if active {
+                    C::from_rgb(29, 65, 68)
+                } else {
+                    TILE
+                },
+            );
+            text(
+                ui,
+                left + 8.,
+                129.,
+                width - 10.,
+                12.,
+                if active { accent } else { DIM },
+                name,
+            );
+            if ui
+                .interact(area, ui.id().with(("group", i)), egui::Sense::click())
+                .clicked()
+            {
+                action = Some(Action::Group(i))
+            }
+            left += width + 5.;
+        }
+        (153., 196.)
+    } else {
+        (119., 249.)
+    };
+    let count = if search_page {
+        app.panel.results.len()
+    } else if page == Page::Lists {
         lists(app).count()
     } else {
         q.upcoming_indices().count()
@@ -867,7 +1165,17 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             319.,
             15.,
             DIM,
-            if page == Page::Queue {
+            if search_page {
+                if app.panel.error {
+                    "Search unavailable · Enter to retry"
+                } else if app.panel.due.is_some() || app.panel.receive.is_some() {
+                    "Searching…"
+                } else if app.panel.query.is_empty() {
+                    "Type a song or artist"
+                } else {
+                    "No songs found"
+                }
+            } else if page == Page::Queue {
                 "No more tracks in queue"
             } else {
                 "No saved playlists yet"
@@ -875,18 +1183,21 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         );
     }
     ui.scope_builder(
-        egui::UiBuilder::new().max_rect(rect(310., 119., 348., 249.)),
+        egui::UiBuilder::new().max_rect(rect(310., top, 348., height)),
         |ui| {
-            ui.set_clip_rect(rect(310., 119., 348., 249.));
+            ui.set_clip_rect(rect(310., top, 348., height));
             ui.spacing_mut().item_spacing.y = 4.;
             egui::ScrollArea::vertical()
-                .id_salt(("tablet", page == Page::Lists))
-                .max_height(249.)
+                .id_salt(("tablet", page as u8, app.panel.group))
+                .max_height(height)
                 .show_rows(ui, 46., count, |ui, range| {
                     let mut collections = lists(app).skip(range.start);
                     let mut tracks = q.upcoming_indices().skip(range.start);
                     for i in range {
-                        let (song, name, by) = if page == Page::Lists {
+                        let (song, name, by) = if search_page {
+                            let song = &app.panel.results[i];
+                            (Some(song), title(song), song.artist_names())
+                        } else if page == Page::Lists {
                             let Some(list) = collections.next() else {
                                 break;
                             };
@@ -911,10 +1222,20 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
                                 egui::Sense::click(),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let active = if page == Page::Lists {
+                            !r.cuts
+                                && lists(app)
+                                    .nth(i)
+                                    .is_some_and(|l| l.source == app.memory.source)
+                        } else {
+                            false
+                        };
                         p.with_clip_rect(ui.clip_rect()).rect_filled(
                             row,
                             9,
-                            if hit.hovered() {
+                            if active {
+                                C::from_rgb(25, 57, 58)
+                            } else if hit.hovered() {
                                 TILE
                             } else {
                                 C::from_rgb(22, 28, 39)
@@ -933,7 +1254,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
                             row.top() + 15.,
                             232.,
                             14.,
-                            WHITE,
+                            if active { accent } else { WHITE },
                             name,
                         );
                         text(ui, row.left() + 52., row.top() + 32., 232., 12., DIM, &by);
@@ -944,7 +1265,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
                             ui,
                             &format!("row-{i}"),
                             rect(row.right() - 39., row.top() + 6., 34., 34.),
-                            if page == Page::Lists {
+                            if page != Page::Queue {
                                 Icon::PlayFilled
                             } else {
                                 Icon::ListPlus
@@ -972,7 +1293,11 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         .filter(|(at, _)| at.elapsed() < Duration::from_secs(3))
         .map(|(_, m)| m.clone())
         .unwrap_or_else(|| {
-            if page == Page::Queue {
+            if app.tuned && app.local.error.is_some() {
+                "Recording unavailable · Try Next".into()
+            } else if search_page {
+                format!("{count} songs")
+            } else if page == Page::Queue {
                 format!("{count} upcoming   ·   +   Play next")
             } else {
                 format!("{count} playlists")
@@ -983,6 +1308,53 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
 }
 
 impl eframe::App for Tablet {
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        let Some(bus) = &self.bus else { return };
+        let (point, clicks, wheel) = bus.pointer();
+        let pressed = clicks != self.clicks;
+        self.clicks = clicks;
+        if !self.shown {
+            return;
+        }
+        let modifiers = egui::Modifiers::default();
+        let Some((x, y, down)) = point else {
+            if self.down {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: pos2(-10., -10.),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                });
+                self.down = false;
+            }
+            raw.events.push(egui::Event::PointerGone);
+            return;
+        };
+        let pos = pos2(x as f32, y as f32);
+        raw.events.push(egui::Event::PointerMoved(pos));
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        if !self.down && pressed && !down {
+            raw.events.push(click(true));
+            raw.events.push(click(false));
+        } else if down != self.down {
+            raw.events.push(click(down));
+        }
+        self.down = down;
+        if wheel != 0 {
+            raw.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                delta: vec2(0., wheel.clamp(-1200, 1200) as f32 * 0.65),
+                modifiers,
+            });
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if let Some(f) = fresh(self.session) {
             self.sync(ctx, f)
@@ -990,15 +1362,63 @@ impl eframe::App for Tablet {
             self.cmd(Player::SetPlaying(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.shown { 75 } else { 120 }));
+        ctx.request_repaint_after(Duration::from_millis(if self.shown { 16 } else { 75 }));
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         if self.shown {
-            no_activate();
+            // Only our offscreen framebuffer is copied. No desktop capture or image files.
+            let frame = ui.ctx().input(|i| {
+                i.events.iter().find_map(|e| {
+                    if let egui::Event::Screenshot { image, .. } = e {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let (Some(image), Some(bus)) = (frame, &self.bus) {
+                let [width, height] = image.size;
+                if width == tablet_bus::W && height == tablet_bus::H {
+                    for (dst, pixel) in self.pixels.iter_mut().zip(&image.pixels) {
+                        let [r, g, b, a] = pixel.to_array();
+                        *dst = u32::from_le_bytes([b, g, r, a]);
+                    }
+                    bus.send(&self.pixels);
+                } else if width > 0 && height > 0 {
+                    for (n, dst) in self.pixels.iter_mut().enumerate() {
+                        let x = (n % tablet_bus::W) * width / tablet_bus::W;
+                        let y = (n / tablet_bus::W) * height / tablet_bus::H;
+                        let [r, g, b, a] = image.pixels[y * width + x].to_array();
+                        *dst = u32::from_le_bytes([b, g, r, a]);
+                    }
+                    bus.send(&self.pixels);
+                }
+            }
+            if self.last_render.elapsed()
+                >= Duration::from_millis(
+                    if ui.ctx().input(|i| {
+                        i.pointer.is_moving()
+                            || i.pointer.any_down()
+                            || i.smooth_scroll_delta != egui::Vec2::ZERO
+                    }) {
+                        30
+                    } else {
+                        70
+                    },
+                )
+            {
+                self.last_render = Instant::now();
+                ui.ctx()
+                    .send_viewport_cmd(
+                        egui::ViewportCommand::Screenshot(egui::UserData::default()),
+                    );
+            }
             if let Some(action) = draw(self, ui) {
+                self.last_render = Instant::now() - Duration::from_secs(1);
+                ui.ctx().request_repaint();
                 self.input(action)
             }
         }
@@ -1041,8 +1461,14 @@ pub fn run(session: u64) -> eframe::Result<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let mut lists =
-        crate::addons::load_collections(&AppDirs::installed().state.join("library-playlists.json"));
+    let mut panel = panel::Panel::default();
+    let mut lists = if memory.unlinked {
+        Vec::new()
+    } else {
+        let path = AppDirs::installed().state.join("library-playlists.json");
+        panel.stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        crate::addons::load_collections(&path)
+    };
     lists.insert(
         0,
         Collection {
@@ -1056,13 +1482,14 @@ pub fn run(session: u64) -> eframe::Result<()> {
     let (send, images) = mpsc::channel();
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW)
+        .with_position(pos2(-16000., -16000.))
         .with_active(false)
         .with_decorations(false)
         .with_resizable(false)
         .with_transparent(true)
         .with_taskbar(false)
         .with_mouse_passthrough(true)
-        .with_window_level(egui::WindowLevel::AlwaysOnTop)
+        .with_window_level(egui::WindowLevel::AlwaysOnBottom)
         .with_inner_size(vec2(686., 426.));
     eframe::run_native(
         WINDOW,
@@ -1080,10 +1507,17 @@ pub fn run(session: u64) -> eframe::Result<()> {
                 seq: 0,
                 last: Instant::now() - Duration::from_secs(2),
                 refresh: false,
+                bus: tablet_bus::Bus::open(session),
+                clicks: 0,
+                down: false,
+                pixels: vec![0; tablet_bus::W * tablet_bus::H],
+                last_render: Instant::now() - Duration::from_secs(2),
                 shown: false,
                 tuned: false,
                 volume: 100,
                 page: Page::Main,
+                panel,
+                selected_song: None,
                 lists,
                 memory,
                 root,
@@ -1093,8 +1527,26 @@ pub fn run(session: u64) -> eframe::Result<()> {
                 message: None,
                 checkpoint: Instant::now(),
                 away: None,
-                cover: None,
-                loading: String::new(),
+                surface: None,
+                brand: cc.egui_ctx.load_texture(
+                    "Vibefy",
+                    brand_image((36. * cc.egui_ctx.pixels_per_point()).round() as u32),
+                    Default::default(),
+                ),
+                badge: cc.egui_ctx.load_texture(
+                    "Vibefy label",
+                    brand_image(80),
+                    Default::default(),
+                ),
+                covers: Default::default(),
+                requests: Default::default(),
+                fetching: Default::default(),
+                art_client: reqwest::Client::builder()
+                    .timeout(Duration::from_secs(6))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .ok(),
+                slots: Arc::new(tokio::sync::Semaphore::new(3)),
                 images,
                 send,
             }))

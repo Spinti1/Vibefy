@@ -66,7 +66,10 @@ pub fn read(name: &str) -> Option<Frame> {
     if text.len() > 128 {
         return None;
     }
-    parse(&text, now())
+    let time=now();
+    let frame=parse(&text,time)?;
+    if name=="hud-v1" && frame.mode>0 && time.saturating_sub(text.split_once(' ')?.0.parse().ok()?)>500{return None}
+    Some(frame)
 }
 
 pub fn write(name: &str, frame: &Frame) -> std::io::Result<()> {

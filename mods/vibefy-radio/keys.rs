@@ -8,10 +8,43 @@ pub struct Keys {
     pressed: Option<Instant>,
     focused: bool,
     escape: bool,
+    wheel_since: Option<Instant>,
+    radio_key: Option<i32>,
+    hold_menu: bool,
 }
 
 impl Keys {
+    // The launcher maps keyboard input internally. XInput alone misses this.
+    pub fn radio(&mut self, front: bool, pad: bool, now: Instant) {
+        let vk = *self.radio_key.get_or_insert_with(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p.parent()?.join("bindings.ini")).ok())
+                .and_then(|s| binding(&s))
+                .unwrap_or(0x25)
+        });
+        let held = |code| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(code) } < 0;
+        let wheel = front && self.focused && (pad || (vk != 0 && held(vk)));
+        self.hold_menu &= front && self.focused && self.previous[1];
+        if self.held(wheel, now) || self.hold_menu {
+            crate::controller::held_open();
+        }
+    }
+    fn held(&mut self, down: bool, now: Instant) -> bool {
+        if !down {
+            self.wheel_since = None;
+            return false;
+        }
+        now.duration_since(*self.wheel_since.get_or_insert(now)) >= Duration::from_millis(220)
+    }
+
     pub fn poll(&mut self, front: bool, now: Instant) -> Option<Skip> {
+        if front && crate::tablet_overlay::editing() {
+            self.pressed = None;
+            self.focused = false;
+            self.hold_menu = false;
+            return None;
+        }
         let mut keys = [false; 5];
         if front {
             for (i, key) in keys[..3].iter_mut().enumerate() {
@@ -30,7 +63,7 @@ impl Keys {
             let stop = self.focused && (!front || !self.escape);
             self.escape = esc;
             self.focused = false;
-            return stop.then_some(Skip::Suspend);
+            return stop.then_some(if esc { Skip::Menu } else { Skip::Suspend });
         }
         self.escape = false;
         let prev = self.previous;
@@ -63,6 +96,7 @@ impl Keys {
         if let Some(at) = self.pressed {
             if now.duration_since(at) >= Duration::from_millis(550) {
                 self.pressed = None;
+                self.hold_menu = true;
                 return Some(Skip::Help);
             }
             if !down[1] {
@@ -106,4 +140,36 @@ mod tests {
         assert_eq!(poll(true, [true, false, false], 1400), None);
         assert_eq!(poll(true, [false, false, true], 1500), Some(Skip::Next));
     }
+}
+
+fn binding(s: &str) -> Option<i32> {
+    let v = s
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("DpadLeft"))?
+        .1
+        .split([',', '#', ';'])
+        .next()?
+        .trim()
+        .to_ascii_uppercase();
+    Some(match v.as_str() {
+        "LEFT" => 0x25,
+        "UP" => 0x26,
+        "RIGHT" => 0x27,
+        "DOWN" => 0x28,
+        "TAB" => 9,
+        "SPACE" => 32,
+        _ if v.len() == 1 && v.as_bytes()[0].is_ascii_alphanumeric() => v.as_bytes()[0] as i32,
+        _ => 0,
+    })
+}
+#[test]
+fn wheel_hold_and_release() {
+    assert_eq!(binding("DpadLeft = Left"), Some(0x25));
+    assert_eq!(binding("DpadLeft = q, Left"), Some(81));
+    let mut keys = Keys::default();
+    let t = Instant::now();
+    assert!(!keys.held(true, t));
+    assert!(keys.held(true, t + Duration::from_millis(221)));
+    assert!(!keys.held(false, t + Duration::from_millis(222)));
 }

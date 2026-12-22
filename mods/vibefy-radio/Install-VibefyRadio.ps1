@@ -68,6 +68,29 @@ function Test-RegularPath([string]$Path) {
 function Get-RadioHash([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
+$oldPlayerHash='C1EAEBA997C6B51DF4AA12A456570CD83A7968AC619DE8C1E3E5C24AEC85A299'
+$player041='431578A7BE5543A0EC93663C8596108DA2A53542C3AB4AB8E74E9D690A9E3A64'
+$oldPlayer=Join-Path $backup 'VibefyRadio-0.4.0.original'
+if ((Test-Path -LiteralPath (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -and (Get-RadioHash (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -eq $player041) {
+    $oldPlayerHash=$player041
+    $oldPlayer=Join-Path $backup 'VibefyRadio-0.4.1.original'
+}
+$player045='F17C41F2F5CF83734B13475AD2F1AD01C8927ABF73895EE983419FA49AE2E054'
+if ((Test-Path -LiteralPath (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -and (Get-RadioHash (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -eq $player045) {
+    $oldPlayerHash=$player045
+    $oldPlayer=Join-Path $backup 'VibefyRadio-0.4.5.original'
+}
+$player046='B8C9B67608F414C415509A801D75E912C14E4C0D2EBE2813934DEBE5C3971FCD'
+if ((Test-Path -LiteralPath (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -and (Get-RadioHash (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -eq $player046) {
+    $oldPlayerHash=$player046
+    $oldPlayer=Join-Path $backup 'VibefyRadio-0.4.6.original'
+}
+$player047='E8B5A82EC457C01650AACABDA8FE92BA7449C399710A65906D566FAB6B90AE6C'
+if ((Test-Path -LiteralPath (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -and (Get-RadioHash (Join-Path $mods 'VibefyRadio/VibefyRadio.exe')) -eq $player047) {
+    $oldPlayerHash=$player047
+    $oldPlayer=Join-Path $backup 'VibefyRadio-0.4.7.original'
+}
+Test-RegularPath $oldPlayer
 function Install-RadioPlayer {
     $player = Join-Path $mods 'VibefyRadio'
     Test-RegularPath $player
@@ -78,12 +101,24 @@ function Install-RadioPlayer {
         Test-RegularPath $to
         $digest = (Get-Content -LiteralPath "$from.sha256" -Raw).Trim()
         if ($digest -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-RadioHash $from) -ne $digest) { throw 'Radio player checksum mismatch.' }
-        if ((Test-Path -LiteralPath $to) -and (Get-RadioHash $to) -ne $digest) { throw 'Different player found. Move the existing VibefyRadio subfolder outside mods first.' }
+        if ((Test-Path -LiteralPath $to) -and (Get-RadioHash $to) -ne $digest -and !($name -eq 'VibefyRadio.exe' -and (Get-RadioHash $to) -eq $oldPlayerHash)) { throw 'Different player found. Move the existing VibefyRadio subfolder outside mods first.' }
     }
     [void][IO.Directory]::CreateDirectory($player)
     foreach ($name in @('VibefyRadio.exe','yt-dlp.exe')) {
         $from = Join-Path (Join-Path $PSScriptRoot 'VibefyRadio') $name
         $to = Join-Path $player $name
+        if ($name -eq 'VibefyRadio.exe' -and (Test-Path -LiteralPath $to) -and (Get-RadioHash $to) -eq $oldPlayerHash -and (Get-RadioHash $from) -ne $oldPlayerHash) {
+            [void][IO.Directory]::CreateDirectory($backup)
+            if (!(Test-Path -LiteralPath $oldPlayer)) { [IO.File]::Copy($to,$oldPlayer,$false) }
+            if ((Get-RadioHash $oldPlayer) -ne $oldPlayerHash) { throw 'Unexpected previous radio player.' }
+            $staged=Join-Path $player ([guid]::NewGuid().ToString('N')+'.tmp')
+            [IO.File]::Copy($from,$staged,$false)
+            try {
+                Assert-GameClosed
+                if ((Get-RadioHash $staged) -ne (Get-RadioHash $from) -or (Get-RadioHash $to) -ne $oldPlayerHash) { throw 'Player changed during update.' }
+                [IO.File]::Replace($staged,$to,[System.Management.Automation.Language.NullString]::Value)
+            } finally { if (Test-Path -LiteralPath $staged){Remove-Item -LiteralPath $staged -Force} }
+        }
         if (!(Test-Path -LiteralPath $to)) { [IO.File]::Copy($from,$to,$false) }
         if ((Get-RadioHash $from) -ne (Get-RadioHash $to)) { throw 'Radio player verification failed.' }
     }
@@ -135,6 +170,62 @@ Test-RegularPath $backup030
 if ($before -eq $v030 -or ($Restore -and (Test-Path -LiteralPath $backup030))) {
     $previous = $v030
     $oldRadio = $backup030
+}
+$v040 = '4CB43FE9D66C46870C1D7DCCF9957BFFE49AF63F53DC62202AD8A4CA6B9E279D'
+$backup040 = Join-Path $backup 'vibefy-radio-0.4.0.original'
+Test-RegularPath $backup040
+if ($before -eq $v040 -or ($Restore -and (Test-Path -LiteralPath $backup040))) {
+    $previous = $v040
+    $oldRadio = $backup040
+}
+$v041 = '67B1457A8109D4AD9D47B73FC7355E06A06BBA4C8E024CED958F3EC2B5142AC9'
+$backup041 = Join-Path $backup 'vibefy-radio-0.4.1.original'
+Test-RegularPath $backup041
+if ($before -eq $v041 -or ($Restore -and (Test-Path -LiteralPath $backup041))) {
+    $previous = $v041
+    $oldRadio = $backup041
+}
+$v042 = '980ECF15D564826DF236CB122BBAA015BDCD8CA4E350C01C2F7618D6BBAA33C1'
+$backup042 = Join-Path $backup 'vibefy-radio-0.4.2.original'
+Test-RegularPath $backup042
+if ($before -eq $v042 -or ($Restore -and (Test-Path -LiteralPath $backup042))) {
+    $previous = $v042
+    $oldRadio = $backup042
+}
+$v043 = 'DEA7D0F1EA483D9A5DF9FE99FADD548F12A556EFFCDC79C11C4F0A80FF3AAACF'
+$backup043 = Join-Path $backup 'vibefy-radio-0.4.3.original'
+Test-RegularPath $backup043
+if ($before -eq $v043 -or ($Restore -and (Test-Path -LiteralPath $backup043))) {
+    $previous = $v043
+    $oldRadio = $backup043
+}
+$v044 = 'B72B7E684D27BA60FD72843255ACF81976C2437907306FEB791BD88C2898963C'
+$backup044 = Join-Path $backup 'vibefy-radio-0.4.4.original'
+Test-RegularPath $backup044
+if ($before -eq $v044 -or ($Restore -and (Test-Path -LiteralPath $backup044))) {
+    $previous = $v044
+    $oldRadio = $backup044
+}
+$v045 = 'AE0FD9EACB14002445A18361EB84505A5096B38115A824C3B12A2028E99D7B74'
+$backup045 = Join-Path $backup 'vibefy-radio-0.4.5.original'
+Test-RegularPath $backup045
+if ($before -eq $v045 -or ($Restore -and (Test-Path -LiteralPath $backup045))) {
+    $previous = $v045
+    $oldRadio = $backup045
+}
+$v046 = 'D04182A16CB520BAD0156EA160707AC6E6E370FB32F0F222561E736D51EDF57D'
+$backup046 = Join-Path $backup 'vibefy-radio-0.4.6.original'
+Test-RegularPath $backup046
+if ($before -eq $v046 -or ($Restore -and (Test-Path -LiteralPath $backup046))) {
+    $previous = $v046
+    $oldRadio = $backup046
+}
+$v047 = '561597B0902E86E27C4C36CD6A11151414B603376169C633F97D9AF68606B192'
+$backup047 = Join-Path $backup 'vibefy-radio-0.4.7.original'
+Test-RegularPath $backup047
+if ($before -eq $v047 -or ($Restore -and (Test-Path -LiteralPath $backup047))) {
+    $previous = $v047
+    $oldRadio = $backup047
 }
 if ($Restore) {
     if (!(Test-Path -LiteralPath $original)) {
