@@ -42,11 +42,12 @@ struct Memory {
 mod panel;
 struct Tablet {
     panel: panel::Panel,
-    selected_song: Option<(Collection, usize)>,
+    selected_song: Option<(Page, usize)>,
     engine: Engine,
     local: LocalState,
     session: u64,
     seq: u64,
+    last_game: Instant,
     last: Instant,
     refresh: bool,
     bus: Option<tablet_bus::Bus>,
@@ -70,6 +71,7 @@ struct Tablet {
     surface: Option<bool>,
     brand: egui::TextureHandle,
     badge: egui::TextureHandle,
+    recent: std::cell::RefCell<std::collections::VecDeque<String>>,
     covers: std::collections::BTreeMap<String, egui::TextureHandle>,
     requests: std::cell::RefCell<Vec<String>>,
     fetching: std::collections::BTreeMap<String, Instant>,
@@ -191,8 +193,8 @@ impl Tablet {
         }))
     }
     fn resume(&mut self) {
-        if let Some((c, index)) = self.selected_song.take() {
-            self.play_from(c, false, index);
+        if let Some((page, index)) = self.selected_song.take() {
+            self.input(Action::Select(page, index));
             return;
         }
         if self.local.track.is_some() {
@@ -291,6 +293,10 @@ impl Tablet {
             }
             Action::Select(Page::Main, 4) => self.cmd(Player::Shuffle(!self.local.shuffle)),
             Action::Select(Page::Main, 5) => self.cmd(Player::Repeat(self.local.repeat.next())),
+            Action::Select(page, i) if !self.tuned => {
+                self.selected_song = Some((page, i));
+                tap = "toggle".into();
+            }
             Action::Select(Page::Search, i) => {
                 if i > 0 && i <= self.panel.results.len() {
                     let c = Collection {
@@ -304,16 +310,8 @@ impl Tablet {
                     if self.cuts {
                         self.station()
                     }
-                    if self.tuned {
-                        self.play_from(c, false, i - 1)
-                    } else {
-                        self.selected_song = Some((c, i - 1));
-                        tap = "toggle".into()
-                    }
+                    self.play_from(c, false, i - 1)
                 }
-            }
-            Action::Select(_, _) if !self.tuned => {
-                self.message = Some((Instant::now(), "Resume the radio first".into()))
             }
             Action::Select(Page::Main, 3) => self.station(),
             Action::Select(Page::Lists, i) => {
@@ -335,11 +333,14 @@ impl Tablet {
                         self.refresh = true;
                         self.message = Some((Instant::now(), "Playing next".into()))
                     } else {
-                        self.cmd(Player::SkipTo(n))
+                        self.cmd(Player::RadioJump(n, 0, t.uri.clone()))
                     }
                 }
             }
             _ => {}
+        }
+        if tap == "stay" {
+            return;
         }
         let _ = protocol::write(
             "touch-v1",
@@ -385,6 +386,9 @@ impl Tablet {
         }
         if visible != self.shown {
             self.shown = visible;
+            if !visible {
+                self.selected_song = None;
+            }
             if !visible && self.page == Page::Search {
                 self.page = Page::Lists;
             }
@@ -482,21 +486,17 @@ impl Tablet {
         while let Ok((id, image)) = self.images.try_recv() {
             self.fetching.remove(&id);
             if self.covers.len() >= 32 {
-                let keep = self.local.track.as_ref().and_then(art_url);
-                if let Some(k) = self
-                    .covers
-                    .keys()
-                    .find(|k| Some(k.as_str()) != keep)
-                    .cloned()
-                {
+                let victim = self.recent.borrow_mut().pop_front();
+                if let Some(k) = victim {
                     self.covers.remove(&k);
                 }
             }
+            self.recent.borrow_mut().push_back(id.clone());
             self.covers
                 .insert(id, ctx.load_texture("radio-art", image, Default::default()));
         }
         self.fetching
-            .retain(|_, at| at.elapsed() < Duration::from_secs(30));
+            .retain(|_, at| at.elapsed() < Duration::from_secs(300));
         for url in std::mem::take(self.requests.get_mut()) {
             if self.covers.contains_key(&url) || self.fetching.contains_key(&url) {
                 continue;
@@ -540,24 +540,31 @@ impl Tablet {
                     }
                     bytes.extend_from_slice(&chunk)
                 }
-                let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-                let Ok(mut reader) = reader.with_guessed_format() else {
+                if !response.status().is_success() {
                     return;
-                };
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(3000);
-                limits.max_image_height = Some(3000);
-                reader.limits(limits);
-                if let Ok(image) = reader.decode() {
-                    let im = image.thumbnail(360, 360).into_rgba8();
-                    let _ = tx.send((
-                        url,
-                        egui::ColorImage::from_rgba_unmultiplied(
-                            [im.width() as usize, im.height() as usize],
-                            im.as_raw(),
-                        ),
-                    ));
                 }
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _slot = _slot;
+                    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+                    let Ok(mut reader) = reader.with_guessed_format() else {
+                        return;
+                    };
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(3000);
+                    limits.max_image_height = Some(3000);
+                    reader.limits(limits);
+                    if let Ok(image) = reader.decode() {
+                        let im = image.thumbnail(360, 360).into_rgba8();
+                        let _ = tx.send((
+                            url,
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [im.width() as usize, im.height() as usize],
+                                im.as_raw(),
+                            ),
+                        ));
+                    }
+                })
+                .await;
             });
         }
     }
@@ -613,6 +620,12 @@ fn cover(app: &Tablet, ui: &mut egui::Ui, t: Option<&LocalTrack>, r: Rect, radiu
     if let Some(key) = url
         && let Some(image) = app.covers.get(key)
     {
+        let mut recent = app.recent.borrow_mut();
+        if let Some(i) = recent.iter().position(|k| k == key)
+            && let Some(k) = recent.remove(i)
+        {
+            recent.push_back(k);
+        }
         egui::Image::new(image)
             .corner_radius(radius)
             .paint_at(ui, r);
@@ -1357,8 +1370,9 @@ impl eframe::App for Tablet {
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if let Some(f) = fresh(self.session) {
+            self.last_game = Instant::now();
             self.sync(ctx, f)
-        } else {
+        } else if self.last_game.elapsed() > Duration::from_millis(180) {
             self.cmd(Player::SetPlaying(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1404,7 +1418,7 @@ impl eframe::App for Tablet {
                             || i.pointer.any_down()
                             || i.smooth_scroll_delta != egui::Vec2::ZERO
                     }) {
-                        30
+                        16
                     } else {
                         70
                     },
@@ -1505,6 +1519,7 @@ pub fn run(session: u64) -> eframe::Result<()> {
                 local: Default::default(),
                 session,
                 seq: 0,
+                last_game: Instant::now(),
                 last: Instant::now() - Duration::from_secs(2),
                 refresh: false,
                 bus: tablet_bus::Bus::open(session),
@@ -1538,6 +1553,7 @@ pub fn run(session: u64) -> eframe::Result<()> {
                     brand_image(80),
                     Default::default(),
                 ),
+                recent: Default::default(),
                 covers: Default::default(),
                 requests: Default::default(),
                 fetching: Default::default(),

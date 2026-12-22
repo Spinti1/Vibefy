@@ -8,6 +8,7 @@ pub struct Keys {
     pressed: Option<Instant>,
     focused: bool,
     escape: bool,
+    left_down: bool,
     wheel_since: Option<Instant>,
     radio_key: Option<i32>,
     hold_menu: bool,
@@ -24,7 +25,12 @@ impl Keys {
                 .unwrap_or(0x25)
         });
         let held = |code| unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(code) } < 0;
-        let wheel = front && self.focused && (pad || (vk != 0 && held(vk)));
+        let left = held(0x25);
+        if left && !self.left_down && front && self.focused && !crate::tablet_overlay::editing() {
+            crate::controller::left_tap();
+        }
+        self.left_down = left;
+        let wheel = front && self.focused && (pad || (vk != 0 && vk != 0x25 && held(vk)));
         self.hold_menu &= front && self.focused && self.previous[1];
         if self.held(wheel, now) || self.hold_menu {
             crate::controller::held_open();

@@ -4,7 +4,11 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+static TAP: AtomicU64 = AtomicU64::new(0);
+pub fn left_tap() {
+    TAP.store(protocol::now(), Ordering::Release);
+}
 static WHEEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HELD: AtomicU64 = AtomicU64::new(0);
 pub fn held_open() {
@@ -42,6 +46,7 @@ pub struct Controller {
     retry: Option<Instant>,
     touch: u64,
     dismissed: bool,
+    pinned: bool,
     wheel: bool,
     enabled: u8,
 }
@@ -69,6 +74,7 @@ impl Controller {
             retry: None,
             touch: 0,
             dismissed: false,
+            pinned: false,
             wheel: false,
             enabled: 0,
         }
@@ -91,6 +97,15 @@ impl Controller {
 
     fn menu(&self) -> bool {
         self.connected && self.wheel && !self.dismissed
+    }
+    fn pin(&mut self, available: bool, tapped: bool) {
+        if !available || self.dismissed {
+            self.pinned = false;
+        }
+        if available && tapped {
+            self.pinned = !self.pinned;
+            self.dismissed = !self.pinned;
+        }
     }
     fn update_tablet(&mut self, available: bool, drawn: bool) -> u8 {
         self.wheel = available && drawn;
@@ -252,6 +267,7 @@ impl Controller {
 
     pub fn poll(
         &mut self,
+        in_vehicle: bool,
         selected: bool,
         station: bool,
         audible: bool,
@@ -329,12 +345,16 @@ impl Controller {
                 self.tx.mode, selected, audible, self.paused, self.suspended, self.connected
             ));
         }
-        let wheel = wheel_requested() || (self.wheel && crate::tablet_overlay::editing());
+        let tap = TAP.swap(0, Ordering::AcqRel);
         let available = self.menu_until.is_none()
             && station
             && self.connected
             && crate::pad::game_in_front()
             && !input.iter().any(|(_, k)| *k == Skip::Suspend);
+        let available = available && in_vehicle;
+        self.pin(available, tap != 0 && protocol::now().saturating_sub(tap) < 350);
+        let wheel =
+            self.pinned || wheel_requested() || (self.wheel && crate::tablet_overlay::editing());
         let mode = self.update_tablet(available, wheel);
         crate::tablet_overlay::UNTIL.store(
             if mode != 0 { protocol::now() + 320 } else { 0 },
@@ -442,6 +462,21 @@ impl Controller {
 mod tests {
     use super::*;
     #[test]
+    fn tap_requires_vehicle_and_survives_release() {
+        let mut c = Controller::new();
+        c.pin(false, true);
+        assert!(!c.pinned);
+        c.pin(true, true);
+        c.pin(true, false);
+        assert!(c.pinned);
+        c.pin(true, true);
+        assert!(!c.pinned);
+        c.pin(true, true);
+        assert!(c.pinned);
+        c.pin(false, false);
+        assert!(!c.pinned);
+    }
+    #[test]
     fn tablet_never_lingers_after_wheel_or_focus_loss() {
         let mut c = Controller::new();
         c.connected = true;
@@ -534,10 +569,11 @@ mod tests {
             data: "cplay".into(),
         }));
         assert_eq!(c.tx.data, "c");
-        assert!(c
-            .display(("Song".into(), "Artist".into()))
-            .0
-            .starts_with("JuiceVault Cuts"));
+        assert!(
+            c.display(("Song".into(), "Artist".into()))
+                .0
+                .starts_with("JuiceVault Cuts")
+        );
         c.acknowledge(None);
         assert!(c.tx.data.is_empty());
         assert!(!c.connected);

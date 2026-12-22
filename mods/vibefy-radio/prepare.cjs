@@ -126,7 +126,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     replaceBlock('    fn pause_spotify(', '    fn state(', '');
     replaceBlock('    // unload: Spotify playing', '    #[cfg(feature = "dev")] crate::rec::shutdown();','    l.radio.shutdown();');
     replaceBlock('        let skips = crate::pad::take()', '        self.loud.file_measured', [
-      '        let ready = crate::inject::installed() && crate::beat::available();\n        self.radio.poll(by_radio && ready, clone != 0 && cur == clone, want && ready, crate::pad::take());',
+      '        let ready = crate::inject::installed() && crate::beat::available();\n        self.radio.poll(r != 0 && unsafe { rq(r + O_PLAYER_VEH) != 0 }, by_radio && ready, clone != 0 && cur == clone, want && ready, crate::pad::take());',
       '        self.last_want = want;',
       '        let routed = self.radio.connected && self.radio.routing() && ready;',
       '        self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);',
