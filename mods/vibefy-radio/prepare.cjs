@@ -69,6 +69,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
   }
   if (name === 'songs.rs') change('"Spotify"', '"Vibefy"');
   if (name === 'icon.rs') {
+    change('if e != 0 && called_from(ret, &LOOKUP_SITES) { return e as u64; }','if e != 0 && called_from(ret, &LOOKUP_SITES) { if called_from(ret, &LOOKUP_SITES[1..]) { crate::controller::wheel_drawn(); } return e as u64; }');
     // The pinned decoder now receives the Vibefy artwork in place of the upstream logo.
     change('b019615b7fd3b1c23531c7cfd9be1d501642f887399d83e9c39d7dc759f34e97',
            '16834ef20d553cfcf01af3fa9a72aa1adc1d150035300567291202883657a672');
@@ -131,6 +132,8 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     ].join('\n'));
     replaceBlock('        // the station takes Spotify:', '        if !title.is_empty()', '        if title.is_empty() { self.publish_song("", ""); }');
     replaceBlock('        let via = if by_radio', '        Ok(())','');
+    change('self.vol.tick(routed, self.radio.awaiting_pause(), self.last_playing);','self.vol.tick(routed, self.radio.awaiting_pause(), routed);');
+    change('if self.mgr.is_none() {','if self.radio.connected { self.publish_song("", ""); return Ok(()); }\n        if self.mgr.is_none() {');
     if (/Try(?:Play|Pause|SkipNext|SkipPrevious)Async/.test(source)) throw Error('Unexpected second transport');
   }
   if (name === 'beat.rs' || name === 'inject.rs') change('"Spotify.exe"', 'crate::player::PROCESS');

@@ -406,6 +406,11 @@ impl State {
         }).collect();
     }
 
+    #[cfg(windows)]
+    pub(crate) fn radio_lists(&self)->impl Iterator<Item=&crate::addons::Collection>{
+        self.playlists.iter().filter(|_| self.data["prefs"]["disabled"]!=true)
+    }
+
     pub(crate) fn playlist(&self, source: &str) -> Option<&crate::addons::Collection> {
         if !source.starts_with(PREFIX) || self.data["prefs"]["disabled"] == true { return None; }
         self.playlists.iter().find(|list| list.source == source)

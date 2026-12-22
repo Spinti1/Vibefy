@@ -104,6 +104,9 @@ pub struct Preferences {
     pub game_radio: Option<bool>,
     #[cfg(windows)]
     pub cuts_radio: Option<bool>,
+    #[cfg(windows)]
+    #[serde(default)]
+    pub radio_clock: bool,
     #[serde(deserialize_with = "read_ids")]
     pub enabled: BTreeSet<Id>,
     #[serde(deserialize_with = "read_visualizer")]
@@ -141,6 +144,8 @@ impl Default for Preferences {
             game_radio: None,
             #[cfg(windows)]
             cuts_radio: None,
+            #[cfg(windows)]
+            radio_clock: false,
             enabled: BTreeSet::new(),
             visualizer: None,
             visual_style: 0,

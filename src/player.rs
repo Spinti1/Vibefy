@@ -548,6 +548,10 @@ pub enum PlaybackResume {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerCommand {
     #[cfg(windows)]
+    RadioJump(usize,u32,String),
+    #[cfg(windows)]
+    RadioNext(usize,String),
+    #[cfg(windows)]
     StartCuts(Vec<LocalTrack>),
     #[cfg(windows)]
     LeaveCuts { play: bool },
@@ -759,6 +763,26 @@ pub struct QueueState {
     manual_positions: Vec<usize>,
 }
 
+#[cfg(all(test,windows))]
+#[test]
+fn game_radio_promotes_one_track_without_duplicates(){
+    let mut q=QueueState::default();
+    q.tracks=(0..5).map(|i|LocalTrack{uri:i.to_string(),..Default::default()}).collect();
+    q.current_index=2;
+    q.manual_queue_count=1;
+    q.manual_positions=vec![3];
+    q.shuffle=true;
+    q.shuffle_order=Some(vec![4,0]);
+    assert!(!q.radio_next(0,"old"));
+    assert!(q.radio_next(0,"0"));
+    assert_eq!(q.tracks[q.current_index].uri,"2");
+    assert_eq!(q.manual_queue_count,2);
+    assert_eq!(q.shuffle_order,Some(vec![4]));
+    assert!(q.radio_next(3,"3"));
+    assert_eq!(q.manual_queue_count,2);
+    assert_eq!(q.tracks.iter().map(|t|t.uri.as_str()).collect::<Vec<_>>(),["1","2","3","0","4"]);
+}
+
 impl QueueState {
     fn reset_shuffle(&mut self) {
         self.shuffle_history.clear();
@@ -800,6 +824,22 @@ impl QueueState {
                 *index = *index - removed + inserted;
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn radio_next(&mut self, index:usize, uri:&str)->bool {
+        if self.tracks.get(index).is_none_or(|t|t.uri!=uri) || index==self.current_index {return false}
+        let manual=(self.current_index+1..=self.current_index+self.manual_queue_count).contains(&index);
+        if !manual && self.shuffle_order.as_ref().map_or(index<self.current_index,|order|!order.contains(&index)){return false}
+        let track=self.tracks.remove(index);
+        self.adjust_shuffle_indexes(index,1,0);
+        if index<self.current_index{self.current_index-=1;}
+        let dest=self.current_index+1;
+        self.adjust_shuffle_indexes(dest,0,1);
+        self.tracks.insert(dest,track);
+        self.manual_positions.push(dest);
+        if !manual{self.manual_queue_count+=1;}
+        true
     }
 
     fn skip_to(&mut self, index: usize) {
@@ -3509,7 +3549,24 @@ impl Engine {
         // Keep the entire queue (including reserved shuffle order and manual
         // positions) in the engine, where the transition is serialized.
         #[cfg(windows)]
+        let jump_position = match &command {PlayerCommand::RadioJump(_,pos,_)=>*pos,_=>0};
+        #[cfg(not(windows))]
+        let jump_position=0;
+        #[cfg(windows)]
         let command = match command {
+            PlayerCommand::RadioJump(index,_,uri)=>{
+                if self.queue.lock().unwrap().tracks.get(index).is_none_or(|t|t.uri!=uri){return Ok(())}
+                PlayerCommand::SkipTo(index)
+            }
+            PlayerCommand::RadioNext(index,uri)=>{
+                let mut q=self.queue.lock().unwrap();
+                if q.radio_next(index,&uri) {
+                    let mut state=self.state.lock().unwrap();
+                    q.sync_local(&mut state);
+                    (self.notify)(EngineEvent::State(state.clone()));
+                }
+                return Ok(())
+            }
             PlayerCommand::StartCuts(tracks) => {
                 if tracks.is_empty() || tracks.iter().any(|t| !t.uri.starts_with("vibefy:juicevault:")) {
                     anyhow::bail!("No playable JuiceVault cuts");
@@ -3551,7 +3608,7 @@ impl Engine {
         };
         match command {
             #[cfg(windows)]
-            PlayerCommand::StartCuts(_) | PlayerCommand::LeaveCuts { .. } => unreachable!(),
+            PlayerCommand::RadioJump(..) | PlayerCommand::RadioNext(..) | PlayerCommand::StartCuts(_) | PlayerCommand::LeaveCuts { .. } => unreachable!(),
             PlayerCommand::UpdateMetadata(track) => {
                 let (restart, position) = {
                     let mut queue = self.queue.lock().unwrap();
@@ -3837,7 +3894,7 @@ impl Engine {
                         self.cache.clone(),
                         Arc::clone(&self.proxy),
                         track,
-                        0,
+                        jump_position,
                     );
                     Self::prefetch_upcoming_tracks(
                         Arc::clone(&self.state),

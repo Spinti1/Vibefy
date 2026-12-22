@@ -876,7 +876,7 @@ impl App {
         }
     }
 
-    fn load_addon_tracks(
+    pub(crate) fn load_addon_tracks(
         &mut self,
         tracks: Vec<crate::player::LocalTrack>,
         index: u32,

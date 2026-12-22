@@ -5,6 +5,10 @@ use crate::{
 use std::time::{Duration, Instant};
 
 use std::sync::atomic::{AtomicU8, Ordering};
+static WHEEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn wheel_drawn() {
+    WHEEL.store(protocol::now(), Ordering::Relaxed);
+}
 static VOLUME: AtomicU8 = AtomicU8::new(100);
 pub fn gain() -> f32 {
     f32::from(VOLUME.load(Ordering::Relaxed)) / 100.0
@@ -24,12 +28,20 @@ pub struct Controller {
     pub connected: bool,
     state: String,
     help: Option<Instant>,
-    selected: usize,
+    hud: Frame,
+    worker: Option<std::process::Child>,
+    retry: Option<Instant>,
+    touch: u64,
+    reveal: Option<Instant>,
+    dismissed: bool,
+    wheel: bool,
     enabled: u8,
 }
 
 impl Controller {
     pub fn new() -> Self {
+        #[cfg(not(test))]
+        VOLUME.store(protocol::saved_volume().unwrap_or(100), Ordering::Relaxed);
         Self {
             suspended: false,
             paused: false,
@@ -44,7 +56,13 @@ impl Controller {
             connected: false,
             state: String::new(),
             help: None,
-            selected: 0,
+            hud: Frame::default(),
+            worker: None,
+            retry: None,
+            touch: 0,
+            reveal: None,
+            dismissed: false,
+            wheel: false,
             enabled: 0,
         }
     }
@@ -68,7 +86,7 @@ impl Controller {
         self.connected
             && self
                 .help
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(12))
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(90))
     }
 
     fn key(&mut self, key: Skip) -> Option<char> {
@@ -85,32 +103,14 @@ impl Controller {
             return None;
         }
         if key == Skip::Help {
+            self.dismissed = self.menu();
             self.help = if self.menu() {
                 None
             } else {
                 Some(Instant::now())
             };
-            self.selected = usize::from(self.state.starts_with('c'));
             return None;
         }
-        if self.menu() {
-            match key {
-                Skip::Previous | Skip::Next => {
-                    self.selected = (self.selected + if key == Skip::Next { 1 } else { 4 }) % 5;
-                    self.help = Some(Instant::now());
-                    return None;
-                }
-                Skip::Toggle => {
-                    if self.selected < 2 && self.enabled & (1 << self.selected) == 0 {
-                        return None;
-                    }
-                    self.help = None;
-                    return Some(['v', 'j', 'p', 't', 'n'][self.selected]);
-                }
-                _ => {}
-            }
-        }
-        self.help = None;
         match key {
             Skip::Next => Some('n'),
             Skip::Previous => Some('p'),
@@ -200,7 +200,9 @@ impl Controller {
                     }
                     continue;
                 }
-                self.paused = false;
+                if !self.menu() {
+                    self.paused = false;
+                }
                 self.tx.data.push(cmd);
                 self.tx.seq += 1;
             }
@@ -222,9 +224,66 @@ impl Controller {
 
     pub fn poll(&mut self, selected: bool, audible: bool, mut input: Vec<(Instant, Skip)>) {
         self.acknowledge(protocol::read(protocol::APP));
+        if !self.connected
+            && self.last.is_some()
+            && self
+                .retry
+                .map_or(true, |at| at.elapsed() > Duration::from_secs(8))
+        {
+            self.retry = Some(Instant::now());
+            let running = self
+                .worker
+                .as_mut()
+                .map_or(false, |c| matches!(c.try_wait(), Ok(None)));
+            if !running {
+                let folder = crate::our_dir().join("VibefyRadio");
+                let exe = folder.join("VibefyRadio.exe");
+                if exe.is_absolute() && exe.is_file() {
+                    self.worker = std::process::Command::new(exe)
+                        .current_dir(folder)
+                        .arg("--radio-tablet")
+                        .arg(self.tx.session.to_string())
+                        .spawn()
+                        .ok();
+                }
+            }
+        }
         let before = self.tx.mode;
         let seq = self.tx.seq;
         input.retain(|(at, _)| crate::pad::fresh(*at));
+        if let Some(tap) = protocol::read("touch-v1").filter(|t| {
+            selected && self.connected && t.session == self.tx.session && t.seq > self.touch
+        }) {
+            self.touch = tap.seq;
+            if self.hud.mode != 0 && crate::pad::game_in_front() {
+                let key = match tap.data.as_str() {
+                    "toggle" => Some(Skip::Toggle),
+                    "prev" => Some(Skip::Previous),
+                    "next" => Some(Skip::Next),
+                    "close" => {
+                        self.dismissed = true;
+                        self.help = None;
+                        self.reveal = None;
+                        None
+                    }
+                    "stay" => {
+                        self.help = Some(Instant::now());
+                        None
+                    }
+                    v if v.starts_with("vol") && v.len() == 4 => {
+                        VOLUME.store((v.as_bytes()[3] - b'a').min(20) * 5, Ordering::Relaxed);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    input.push((Instant::now(), k));
+                }
+                if !self.dismissed {
+                    self.help = Some(Instant::now());
+                }
+            }
+        }
         self.advance(
             selected,
             audible,
@@ -238,12 +297,54 @@ impl Controller {
                 self.tx.mode, selected, audible, self.paused, self.suspended, self.connected
             ));
         }
-        if before != self.tx.mode
+        let wheel = protocol::now().saturating_sub(WHEEL.load(Ordering::Relaxed)) < 300;
+        let available =
+            selected && self.connected && !self.suspended && crate::pad::game_in_front();
+        if !available {
+            self.reveal = None;
+            self.dismissed = false;
+        } else if (wheel && !self.wheel) || (before == 0 && self.tx.mode == 1 && self.hud.mode == 0)
+        {
+            self.reveal = Some(Instant::now());
+            self.dismissed = false;
+        }
+        self.wheel = wheel;
+        let visible = available
+            && !self.dismissed
+            && (wheel
+                || self
+                    .reveal
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(6)));
+        let hud = Frame {
+            session: self.tx.session,
+            seq: VOLUME.load(Ordering::Relaxed) as u64,
+            mode: if available && self.menu() {
+                2
+            } else if visible {
+                1
+            } else {
+                0
+            },
+            data: if self.suspended {
+                "suspended"
+            } else if self.paused {
+                "pausedtablet"
+            } else {
+                "tablet"
+            }
+            .into(),
+        };
+        let changed = self.hud != hud;
+        if changed
+            || before != self.tx.mode
             || seq != self.tx.seq
             || self
                 .last
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(800))
         {
+            if protocol::write("hud-v1", &hud).is_ok() {
+                self.hud = hud;
+            }
             if protocol::write(protocol::GAME, &self.tx).is_ok() {
                 self.last = Some(Instant::now());
             } else {
@@ -255,22 +356,7 @@ impl Controller {
 
     pub fn display(&self, song: (String, String)) -> (String, String) {
         if self.menu() {
-            let label = [
-                "Vibefy Radio",
-                "JuiceVault Cuts",
-                "Previous track",
-                "Play / Pause",
-                "Next track",
-            ][self.selected];
-            let hint = if self.selected < 2 && self.enabled & (1 << self.selected) == 0 {
-                "7 / 9 Move   Disabled in Mods"
-            } else {
-                "7 / 9 Move   8 Select   Hold 8 Back"
-            };
-            return (
-                format!("<  {}  >  {}/5", label, self.selected + 1),
-                hint.into(),
-            );
+            return ("Vibefy  /  Radio menu".into(), "Radio tablet".into());
         }
         if !self.connected {
             return (
@@ -278,7 +364,7 @@ impl Controller {
                 match self.state.as_str() {
                     "remote" => "Select this PC in Vibefy",
                     "disabled" => "Enable Radio in Vibefy Mods",
-                    _ => "Open Vibefy on this PC",
+                    _ => "Starting radio…",
                 }
                 .into(),
             );
@@ -297,7 +383,7 @@ impl Controller {
             self.state.get(1..)
         };
         let label = match status {
-            Some("empty") => "Choose a queue in Vibefy",
+            Some("empty") => "Choose a playlist",
             Some("load") => "Tuning in...",
             Some("error") => "Unavailable",
             Some("pause") => "Paused",
@@ -347,10 +433,7 @@ mod tests {
             }
         }
         c.key(Skip::Help);
-        assert!(c
-            .display(("".into(), "".into()))
-            .1
-            .contains("7 / 9 Move   8 Select"));
+        assert!(c.display(("".into(), "".into())).1.contains("Radio tablet"));
     }
     #[test]
 
@@ -386,17 +469,15 @@ mod tests {
         assert_eq!(gain(), 1.);
     }
     #[test]
-    fn wheel_navigation_is_not_a_skip() {
+    fn tablet_preserves_transport() {
         let mut c = Controller::new();
         c.connected = true;
         c.enabled = 3;
         assert_eq!(c.key(Skip::Help), None);
-        assert_eq!(c.key(Skip::Next), None);
-        assert!(c
-            .display((String::new(), String::new()))
-            .0
-            .contains("JuiceVault Cuts"));
-        assert_eq!(c.key(Skip::Toggle), Some('j'));
+        assert_eq!(c.key(Skip::Next), Some('n'));
+        assert_eq!(c.key(Skip::Previous), Some('p'));
+        assert_eq!(c.key(Skip::Toggle), Some('t'));
+        assert_eq!(c.key(Skip::Help), None);
         assert_eq!(c.key(Skip::Next), Some('n'));
         c.enabled = 1;
         assert_eq!(c.key(Skip::Channel), None);

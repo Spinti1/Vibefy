@@ -152,7 +152,54 @@ pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
     Ok(folder)
 }
 
+// The companion is an independent copy. Never replace a foreign executable.
+#[cfg(not(test))]
+fn install_companion(folder: &Path) -> io::Result<()> {
+    let dir = folder.join("VibefyRadio");
+    if !dir.exists() {
+        fs::create_dir(&dir)?
+    }
+    let info = fs::symlink_metadata(&dir)?;
+    use std::os::windows::fs::MetadataExt;
+    if !info.is_dir() || info.file_attributes() & 0x400 != 0 {
+        return Err(io::Error::other("Invalid radio folder"));
+    }
+    let exe = std::env::current_exe()?;
+    for (from, name) in [
+        (exe.clone(), "VibefyRadio.exe"),
+        (exe.with_file_name("yt-dlp.exe"), "yt-dlp.exe"),
+    ] {
+        let to = dir.join(name);
+        if to.exists() {
+            if !fs::symlink_metadata(&to)?.is_file() || fs::read(&to)? != fs::read(&from)? {
+                return Err(io::Error::other(
+                    "Use the full Vibefy Radio package to update the existing player.",
+                ));
+            }
+            continue;
+        }
+        let mut src = fs::File::open(from)?;
+        let mut dest = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&to)?;
+        let result = io::copy(&mut src, &mut dest).and_then(|_| dest.sync_all());
+        drop(dest);
+        if let Err(e) = result {
+            let _ = fs::remove_file(to);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 pub fn installed(folder: &Path) -> bool {
+    #[cfg(not(test))]
+    if !folder.join("VibefyRadio/VibefyRadio.exe").is_file()
+        || !folder.join("VibefyRadio/yt-dlp.exe").is_file()
+    {
+        return false;
+    }
     let file = folder.join("vi_radio.asi");
     fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == BRIDGE.len() as u64)
         && fs::read(file).is_ok_and(|b| b == BRIDGE)
@@ -170,6 +217,8 @@ pub fn install(folder: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(&path) {
         Ok(info) => {
             if info.is_file() && info.len() == BRIDGE.len() as u64 && fs::read(&path)? == BRIDGE {
+                #[cfg(not(test))]
+                install_companion(folder)?;
                 return Ok(false);
             }
             return Err(io::Error::new(
@@ -180,6 +229,8 @@ pub fn install(folder: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    #[cfg(not(test))]
+    install_companion(folder)?;
     // Stage alongside the target. Windows rename replaces existing files,
     // so publish with a no-clobber hard link instead.
     let tmp = folder.join(format!(".vibefy-radio-{}.tmp", std::process::id()));

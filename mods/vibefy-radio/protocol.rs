@@ -12,8 +12,8 @@ pub fn now() -> u64 {
         .as_millis() as u64
 }
 
-pub const GAME: &str = "wheel-v2";
-pub const APP: &str = "player-v2";
+pub const GAME: &str = "wheel-v3";
+pub const APP: &str = "player-v3";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
@@ -46,6 +46,14 @@ fn parse(line: &str, time: u64) -> Option<Frame> {
 fn dir() -> Option<std::path::PathBuf> {
     let base = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
     base.is_absolute().then(|| base.join("VibefyRadio"))
+}
+
+#[allow(dead_code)]
+pub fn saved_volume() -> Option<u8> {
+    let mut line = String::new();
+    fs::File::open(dir()?.join("hud-v1")).ok()?.take(129).read_to_string(&mut line).ok()?;
+    let value = line.split_whitespace().nth(2)?.parse::<u8>().ok()?;
+    (value <= 100).then_some(value)
 }
 
 pub fn read(name: &str) -> Option<Frame> {

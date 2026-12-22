@@ -1,6 +1,9 @@
 //! Controller for the separately installed VIctory radio plugin.
 #[path = "../mods/vibefy-radio/protocol.rs"]
 mod protocol;
+#[path = "radio_hud.rs"]
+mod hud;
+pub(crate) use hud::resume as live_position;
 
 use crate::{
     app::App,
@@ -8,12 +11,15 @@ use crate::{
     player::{Playback, PlayerCommand as Player},
     theme::{self, Icon},
 };
-use protocol::{APP, Frame, GAME};
+use protocol::Frame;
+const APP:&str="player-v2";
+const GAME:&str="wheel-v2";
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(crate) struct Radio {
     pub locked: bool,
+    hud: hud::Hud,
     session: u64,
     ignored: u64,
     seq: u64,
@@ -126,13 +132,16 @@ impl Radio {
             }
         }
         let selected = frame.mode == 1;
+        self.observe(app,selected);
         if selected != self.tuned {
             self.tuned = selected;
-            self.request(app, selected);
+            if !selected || !self.return_live(app) { self.request(app, selected); }
         }
-        if selected {
+        if selected || self.hud_open() {
             for button in controls(&frame, self.seq) {
                 match button {
+                    b'l'|b'r'|b'e'=>self.menu_key(app,button),
+                    _ if !selected=>{},
                     b'v' | b'j' if enabled & (if button == b'j' { 2 } else { 1 }) != 0 => {
                         self.cuts = button == b'j';
                         self.request(app, true);
@@ -213,7 +222,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     if cfg!(test) {
         return;
     }
-    let delay = Duration::from_millis(if app.addons.radio.locked { 100 } else { 900 });
+    let delay = Duration::from_millis(if app.addons.radio.locked { 80 } else { 900 });
     ctx.request_repaint_after(delay);
     if app
         .addons
@@ -226,7 +235,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let mut radio = std::mem::take(&mut app.addons.radio);
     radio.last_poll = Some(Instant::now());
     let signal = protocol::read(GAME);
-    app.addons.radio_installer.live = signal.is_some();
+    app.addons.radio_installer.live = signal.is_some() || protocol::read(protocol::GAME).is_some();
     match signal {
         Some(frame) => radio.step(app, frame),
         None if radio.locked => radio.release(app),
@@ -236,6 +245,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
 }
 
 pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
+    hud::show(app,ui.ctx());
     let p = app.palette;
     ui.add_space((ui.available_height() * 0.22).max(10.));
     ui.vertical_centered(|ui| {
@@ -267,7 +277,7 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(16.);
         ui.label("7   Previous        8   Play / Pause        9   Next");
         ui.label(
-            "Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
+            "Hold 8 for playlists and queue. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
         );
         ui.label(
             "Hold D-pad left   ·   Y  Station     X  Previous     A  Play / Pause     B  Next",
@@ -302,6 +312,7 @@ pub(crate) fn check_controller(app: &mut App) {
         app.backend.take_player_commands(),
         [Player::SetPlaying(true)]
     );
+    hud::exercise_menu(&mut radio,app);
     app.local.playback = Playback::Loading;
     for _ in 0..50 {
         radio.step(app, frame.clone());
@@ -355,12 +366,12 @@ pub fn details(cuts: bool) -> (&'static str, &'static str) {
     if cuts {
         (
             "JuiceVault Cuts Radio",
-            "Select Vibefy on the wheel. Hold 8 and choose JuiceVault Cuts.",
+            "Tap the station name on the radio tablet to switch to Cuts.",
         )
     } else {
         (
             "Vibefy Radio",
-            "One Vibefy wheel slot for both stations. Hold 8 to switch.",
+            "Standalone player and tablet. Select Vibefy on the radio wheel.",
         )
     }
 }
@@ -569,7 +580,7 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
                 )
                 .wrap(),
             );
-            ui.collapsing("VI Radio 0.2.2 · License", |ui| {
+            ui.collapsing("VI Radio 0.4.0 · License", |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(130.)
                     .show(ui, |ui| {

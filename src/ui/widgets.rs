@@ -33,7 +33,7 @@ pub fn cover(
 }
 
 #[derive(Default)]
-pub(super) struct CoverSources<'a> {
+pub(crate) struct CoverSources<'a> {
     pub requested: Option<&'a str>,
     pub previous: Option<&'a str>,
     pub softened: Option<&'a egui::TextureHandle>,
@@ -66,7 +66,7 @@ pub fn paint_cover(
 
 /// Paints the requested cover, keeping a softened thumbnail visible until it
 /// is ready.
-pub(super) fn paint_cover_with_thumbnail(
+pub(crate) fn paint_cover_with_thumbnail(
     ui: &Ui,
     palette: &Palette,
     sources: CoverSources<'_>,

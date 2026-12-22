@@ -12,6 +12,8 @@ pub mod juice_catalog;
 #[cfg(windows)]
 mod game_radio;
 #[cfg(windows)]
+pub mod radio_tablet;
+#[cfg(windows)]
 mod radio_install;
 #[cfg(target_os = "linux")]
 pub mod appearance;
