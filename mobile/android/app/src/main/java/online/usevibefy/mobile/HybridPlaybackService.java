@@ -53,13 +53,7 @@ public final class HybridPlaybackService extends MediaLibraryService {
   var prefs=getSharedPreferences("native-audio-preferences",0);
   level.enabled=prefs.getBoolean("normalize",false);
   prefs.registerOnSharedPreferenceChangeListener(preferenceChanged);
-  var renderers = new androidx.media3.exoplayer.DefaultRenderersFactory(this) {
-   @Override protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(android.content.Context context,
-       boolean floating, boolean parameters) {
-    return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-        .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{level}).build();
-   }
-  };
+  var renderers = PlaybackLevel.renderers(this, level);
   ExoPlayer player=new ExoPlayer.Builder(this,renderers)
    // Start with a smaller audio lead, retaining Media3's full recovery buffer after stalls.
    .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -172,7 +166,7 @@ public final class HybridPlaybackService extends MediaLibraryService {
    }
   });
   player.addListener(new androidx.media3.common.Player.Listener(){@Override public void onEvents(androidx.media3.common.Player p,androidx.media3.common.Player.Events events){boolean pause=!getSharedPreferences("native-audio-preferences",0).getBoolean("auto-next",true);if(player.getPauseAtEndOfMediaItems()!=pause)player.setPauseAtEndOfMediaItems(pause);}});
-  fade = new PlaybackCrossfade(this, health, player, sources);
+  fade = new PlaybackCrossfade(this, health, player, sources, level);
   fade.configure(prefs.getBoolean("auto-next",true) ? prefs.getInt("crossfade",0) : 0);
   player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_NETWORK);
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);

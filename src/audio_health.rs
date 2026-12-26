@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
-/// Slow, gated RMS levelling. Measure before the user's volume and EQ.
+/// Estimate a track gain from up to 12 seconds of active audio before volume and EQ.
 /// Skip quiet passages so fades and rests do not boost the next transient.
 pub(crate) struct Level {
     energy: f64,
+    measured: f64,
     gain: f64,
     zeros: usize,
 }
@@ -12,6 +13,7 @@ impl Default for Level {
     fn default() -> Self {
         Self {
             energy: 0.0,
+            measured: 0.0,
             gain: 1.0,
             zeros: 0,
         }
@@ -19,6 +21,10 @@ impl Default for Level {
 }
 
 impl Level {
+    pub fn seek(&mut self) {
+        self.zeros = 0;
+    }
+
     pub fn process(&mut self, pcm: &mut [f64], rate: usize, normalize: bool) -> bool {
         if pcm.is_empty() || rate == 0 {
             return false;
@@ -30,27 +36,32 @@ impl Level {
             return self.zeros >= 30 * rate;
         }
         if !normalize {
+            self.energy = 0.0;
+            self.measured = 0.0;
+            self.gain = 1.0;
             return false;
         }
-        let power = pcm.iter().map(|x| x * x).sum::<f64>() / pcm.len() as f64;
         let dt = pcm.len() as f64 / rate as f64;
-        if power.is_finite() && power > 0.0001 {
-            let time = if power > self.energy { 0.6 } else { 6.0 };
-            self.energy = if self.energy == 0.0 {
-                power
-            } else {
-                self.energy + (power - self.energy) * (1.0 - (-dt / time).exp())
-            };
+        if self.measured < 12.0 {
+            let power = pcm.iter().map(|x| x * x).sum::<f64>() / pcm.len() as f64;
+            // Do not chase rests, fades, or a single attack. Freeze after calibration.
+            if power.is_finite() && power >= 0.001 {
+                let active = dt.min(12.0 - self.measured);
+                self.energy += active * power;
+                self.measured += active;
+            }
         }
-        let target = if self.energy > 0.0 {
-            (0.13 / self.energy.sqrt()).clamp(0.35, 1.41)
+        let target = if self.measured >= 0.4 {
+            (0.13 / (self.energy / self.measured).sqrt()).clamp(0.35, 1.25)
         } else {
             1.0
         };
-        let delta = (target - self.gain) * (1.0 - (-dt / 0.5).exp()) / pcm.len() as f64;
-        for x in pcm {
+        let delta = (target - self.gain) * (1.0 - (-dt / 1.0).exp()) / pcm.len().div_ceil(2) as f64;
+        for frame in pcm.chunks_mut(2) {
             self.gain += delta;
-            *x = (*x * self.gain).clamp(-1.0, 1.0);
+            for x in frame {
+                *x = (*x * self.gain).clamp(-1.0, 1.0);
+            }
         }
         false
     }
@@ -95,6 +106,21 @@ mod tests {
         assert!(!l.process(&mut [0.0; 2999], 100, false));
         assert!(l.process(&mut [0.0], 100, false));
     }
+    #[test]
+    fn stable_after_calibration_and_seek() {
+        let mut level = Level::default();
+        for _ in 0..25 {
+            level.process(&mut [0.26; 100], 100, true);
+        }
+        level.seek();
+        for input in [0.01, 0.75, 0.05, 0.31] {
+            let mut pcm = [input; 100];
+            level.process(&mut pcm, 100, true);
+            assert!((pcm[99] - input * 0.5).abs() < 1e-6);
+            assert_eq!(pcm[0], pcm[1]);
+        }
+    }
+
     #[test]
     fn progress_resets_on_pause_seek_and_track_change() {
         let mut p = Progress::default();

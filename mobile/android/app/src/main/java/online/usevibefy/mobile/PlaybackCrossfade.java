@@ -16,13 +16,16 @@ final class PlaybackCrossfade implements Player.Listener {
     private final ExoPlayer main;
     private final DataSource.Factory sources;
     private final Runnable tick = this::update;
+    private final PlaybackLevel level;
+    private PlaybackLevel incomingLevel;
     private ExoPlayer incoming;
     private MediaItem target;
     private int seconds;
     private boolean failed;
     private float base, applied;
 
-    PlaybackCrossfade(Context app, Handler handler, ExoPlayer main, DataSource.Factory sources) {
+    PlaybackCrossfade(Context app, Handler handler, ExoPlayer main, DataSource.Factory sources, PlaybackLevel level) {
+        this.level = level;
         this.app = app;
         this.handler = handler;
         this.main = main;
@@ -47,6 +50,7 @@ final class PlaybackCrossfade implements Player.Listener {
         if (incoming == null) return;
         ExoPlayer other = incoming;
         incoming = null;
+        incomingLevel = null;
         target = null;
         other.setVolume(0);
         other.release();
@@ -79,7 +83,9 @@ final class PlaybackCrossfade implements Player.Listener {
             if (left < 500) return;
             target = item;
             base = applied = main.getVolume();
-            incoming = new ExoPlayer.Builder(app)
+            incomingLevel = new PlaybackLevel(true);
+            incomingLevel.enabled = level.enabled;
+            incoming = new ExoPlayer.Builder(app, PlaybackLevel.renderers(app, incomingLevel))
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(sources)).build();
             incoming.setAudioAttributes(main.getAudioAttributes(), false);
             incoming.setVolume(0);
@@ -92,12 +98,13 @@ final class PlaybackCrossfade implements Player.Listener {
             cancel();
             return;
         }
+        incomingLevel.enabled = level.enabled;
         if (main.getVolume() != applied) base = applied = main.getVolume();
         if (left <= window && incoming.getPlaybackState() == Player.STATE_READY) {
             if (!incoming.getPlayWhenReady()) incoming.play();
             float mix = gain(left, Math.min(window, left + incoming.getCurrentPosition()));
-            incoming.setVolume(base * mix);
-            main.setVolume(applied = base * (1 - mix));
+            incoming.setVolume(base * (float) Math.sqrt(mix));
+            main.setVolume(applied = base * (float) Math.sqrt(1 - mix));
         } else if (incoming.getPlayWhenReady()) {
             // A stalled second stream must not silence the current one.
             failed = true;
@@ -110,9 +117,13 @@ final class PlaybackCrossfade implements Player.Listener {
     @Override public void onMediaItemTransition(MediaItem item, int reason) {
         long offset = incoming != null && target.equals(item)
                 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ? incoming.getCurrentPosition() : 0;
+        PlaybackLevel completed = incomingLevel;
         cancel();
         failed = false;
-        if (offset > 0) main.seekTo(offset);
+        if (offset > 0) {
+            main.seekTo(offset);
+            level.continueFrom(completed);
+        }
         schedule(0);
     }
 

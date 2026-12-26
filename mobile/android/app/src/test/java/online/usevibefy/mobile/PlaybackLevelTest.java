@@ -32,6 +32,21 @@ public class PlaybackLevelTest {
         assertTrue(second(level,(short)24000) < 15000);
     }
 
+    @Test public void calibratedGainDoesNotPumpOrJumpAtHandoff() throws Exception {
+        PlaybackLevel preview = level();
+        preview.enabled = true;
+        for(int i=0;i<24;i++) second(preview,(short)16000);
+        short quiet = second(preview,(short)4000);
+        short loud = second(preview,(short)24000);
+        assertEquals(quiet * 6, loud, 5);
+        PlaybackLevel main = level();
+        main.enabled = true;
+        main.continueFrom(preview);
+        main.flush();
+        assertEquals(loud,second(main,(short)24000),1);
+        assertEquals(quiet,second(main,(short)4000),1);
+    }
+
     @Test public void silenceResetsOnSignalOrSeek() throws Exception {
         PlaybackLevel level = level();
         for(int i=0;i<29;i++) second(level,(short)0);

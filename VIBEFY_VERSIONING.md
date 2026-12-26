@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.133**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.134**. The imported Spotifast base was 0.14.2.
+
+0.4.134: Equal-power crossfade and stable track normalization. Android 0.2.37.
 
 0.4.133: Match feedback, inline listening stats and personalized playlists on Home. Android 0.2.36.
 

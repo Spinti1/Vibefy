@@ -23,7 +23,8 @@ test('direct overlap follows shuffled order and immediately restores volume on p
  const {ctx,created}=player();ctx.blendNext();
  assert.ok(created[0].src.endsWith('/c'));
  created[0].currentTime=2;ctx.blendNext();
- assert.equal(ctx.audio.volume,.4);assert.equal(created[0].volume,.4);
+ assert.equal(ctx.audio.volume,created[0].volume);
+ assert.ok(Math.abs(Math.hypot(ctx.audio.volume,created[0].volume)-.8)<1e-8);
  ctx.audio.paused=true;ctx.blendNext();
  assert.equal(ctx.audio.volume,.8);assert.ok(created[0].paused);
 });
@@ -33,4 +34,13 @@ test('disabled, Jam, and unsupported destinations do not open another stream',()
  ctx.window.vibefyPreferences.crossfade=5;ctx.window.vibefyJam={active:true};ctx.blendNext();
  ctx.window.vibefyJam.active=false;ctx.queue[2]={id:'abcdefghijk'};ctx.blendNext();
  assert.equal(created.length,0);assert.equal(ctx.audio.volume,.8);
+});
+
+test('a stalled overlap restores the full outgoing level without resuming mid-fade',()=>{
+ const {ctx,created}=player();ctx.blendNext();
+ const next=created[0]; next.currentTime=1;ctx.blendNext();
+ assert.ok(ctx.audio.volume<.8);
+ next.readyState=2;ctx.blendNext();
+ assert.equal(ctx.audio.volume,.8);assert.ok(next.paused);
+ next.readyState=4;ctx.blendNext();assert.equal(ctx.audio.volume,.8);assert.ok(next.paused);
 });

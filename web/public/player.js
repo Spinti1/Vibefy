@@ -416,7 +416,7 @@ function blendNext(){
  const order=playOrder(),at=order.indexOf(index);
  const next=at<0?null:queue[order[at+1]??(repeat?order[0]:-1)];
  if(overlap&&overlap.next!==next)cancelOverlap();
- if(!next||next===current())return;
+ if(!next||next===current()){cancelOverlap();return;}
  if(!overlap){
   if(left<.5)return;
   const url=window.vibefyOfflineUrl?.(next)||window.vibefyAudioCatalog?.mediaUrl(next)||
@@ -429,7 +429,9 @@ function blendNext(){
   incoming.preload='auto';incoming.src=url;
  }
  const currentMix=overlap,{incoming}=currentMix;
- if(incoming.error||incoming.ended||incoming.duration<=span||currentMix.failed){
+ if(incoming.error||incoming.ended||incoming.duration<=span||currentMix.failed||
+    (currentMix.audible&&(incoming.paused||incoming.readyState<3))){
+  currentMix.failed=true;
   incoming.pause();audio.volume=preferredVolume/100;return;
  }
  if(left<=span&&!currentMix.started&&incoming.readyState>=3){
@@ -437,10 +439,11 @@ function blendNext(){
   incoming.play().catch(()=>{currentMix.failed=true});
  }
  if(currentMix.started&&!incoming.paused&&incoming.readyState>=3){
+  currentMix.audible=incoming.currentTime>0;
   const progress=Math.max(0,Math.min(1,incoming.currentTime/Math.max(.01,left+incoming.currentTime)));
   const gain=progress*progress*(3-2*progress);
-  incoming.volume=gain*preferredVolume/100;
-  audio.volume=(1-gain)*preferredVolume/100;
+  incoming.volume=Math.sqrt(gain)*preferredVolume/100;
+  audio.volume=Math.sqrt(1-gain)*preferredVolume/100;
  } else audio.volume=preferredVolume/100;
 }
 if(!window.vibefyNativePlayback){

@@ -51,11 +51,20 @@ impl Tail {
                 break;
             }
             let t = (self.offset / 2) as f64 / frames as f64;
-            // Smooth complementary gains avoid a level spike on correlated audio.
-            let gain = t * t * (3.0 - 2.0 * t);
-            for channel in stereo {
-                *channel = f64::from(self.samples[self.offset]) * (1.0 - gain) + *channel * gain;
+            // Equal power for unrelated recordings. Limit both channels together
+            // only when the sum exceeds full scale, preserving the stereo image.
+            let p = t * t * (3.0 - 2.0 * t);
+            let outgoing = (1.0 - p).sqrt();
+            let incoming = p.sqrt();
+            let mut peak = 1.0_f64;
+            for channel in stereo.iter_mut() {
+                *channel = f64::from(self.samples[self.offset]) * outgoing + *channel * incoming;
+                peak = peak.max(channel.abs());
                 self.offset += 1;
+            }
+            if peak > 1.0 {
+                stereo[0] /= peak;
+                stereo[1] /= peak;
             }
         }
         if self.offset >= self.samples.len() {
@@ -68,6 +77,21 @@ impl Tail {
 mod tests {
     use super::*;
     #[test]
+    fn stereo_power_and_peak_are_bounded_throughout_overlap() {
+        let mut tail = Tail::default();
+        tail.append(&[0.8, 0.0].repeat(1025));
+        let mut next = [0.0, 0.8].repeat(1025);
+        tail.mix(&mut next);
+        for stereo in next.chunks_exact(2) {
+            assert!((stereo[0].hypot(stereo[1]) - 0.8).abs() < 1e-6);
+        }
+        tail.append(&[1., 0.5].repeat(257));
+        let mut correlated = [1., 0.5].repeat(257);
+        tail.mix(&mut correlated);
+        assert!(correlated.chunks_exact(2).all(|s| s[0] <= 1.0 && s[0] == 2.0*s[1]));
+    }
+
+    #[test]
     fn continuous_stereo_overlap_and_generation_guard() {
         let mut tail = Tail::default();
         tail.capture("B".into(), 5);
@@ -78,7 +102,7 @@ mod tests {
         assert!(tail.matches(6, "B"));
         let mut a = [0., 0., 0., 0.];
         tail.mix(&mut a);
-        assert_eq!(a, [1., -1., 0.5, -0.5]);
+        assert_eq!(a, [1., -1., 0.5_f64.sqrt(), -0.5_f64.sqrt()]);
         let mut b = [0.1, 0.2, 0.3, 0.4];
         tail.mix(&mut b);
         assert_eq!(b, [0.1, 0.2, 0.3, 0.4]);

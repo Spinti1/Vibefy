@@ -38,7 +38,36 @@ final class PlaybackLevel extends BaseAudioProcessor {
     }
     volatile boolean enabled;
     volatile boolean silent;
-    private double gain = 1, power;
+    private volatile double gain = 1, power, measured;
+    private volatile Calibration pending;
+
+    private static final class Calibration {
+        final double gain, power, measured;
+        Calibration(PlaybackLevel input) {
+            gain = input.gain;
+            power = input.power;
+            measured = input.measured;
+        }
+    }
+    private final boolean preview;
+
+    PlaybackLevel() { this(false); }
+    PlaybackLevel(boolean preview) { this.preview = preview; }
+
+    static androidx.media3.exoplayer.DefaultRenderersFactory renderers(
+            android.content.Context app, PlaybackLevel level) {
+        return new androidx.media3.exoplayer.DefaultRenderersFactory(app) {
+            @Override protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(
+                    android.content.Context context, boolean floating, boolean parameters) {
+                return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{level}).build();
+            }
+        };
+    }
+
+    void continueFrom(PlaybackLevel incoming) {
+        pending = enabled && incoming.enabled ? new Calibration(incoming) : null;
+    }
     private long zeros;
 
     @Override protected AudioFormat onConfigure(AudioFormat input) {
@@ -46,16 +75,16 @@ final class PlaybackLevel extends BaseAudioProcessor {
     }
 
     @Override protected void onFlush() {
-        cursor=frames=0; spectrum=null; java.util.Arrays.fill(wave,0);
+        cursor=frames=0; if(!preview)spectrum=null; java.util.Arrays.fill(wave,0);
         gain = 1;
-        power = zeros = 0;
+        power = measured = zeros = 0;
         silent = false;
     }
 
     @Override public void queueInput(ByteBuffer input) {
         int bytes = input.remaining(), count = bytes / 2;
         if (count == 0) return;
-        if(visual)analyse(input);
+        if(visual && !preview)analyse(input);
         ByteBuffer output = replaceOutputBuffer(bytes);
         boolean normalize = enabled;
         long energy = 0;
@@ -69,22 +98,37 @@ final class PlaybackLevel extends BaseAudioProcessor {
         silent = zeros >= 30 * rate;
         if (!normalize) {
             gain = 1;
-            power = 0;
+            power = measured = 0;
+            pending = null;
             output.put(input);
         } else {
             double block = energy / (1073741824.0 * count);
             double seconds = (double) count / rate;
-            if (block > 0.0001) {
-                double weight = 1 - Math.exp(-seconds / (block > power ? 0.6 : 6));
-                power = power == 0 ? block : power + (block - power) * weight;
+            Calibration carry = pending;
+            if (carry != null) {
+                pending = null;
+                gain = carry.gain;
+                power = carry.power;
+                measured = carry.measured;
             }
-            double target = power == 0 ? 1 : Math.max(0.35, Math.min(1.41, 0.13 / Math.sqrt(power)));
-            double step = (target - gain) * (1 - Math.exp(-seconds / 0.5)) / count;
+            if (block >= 0.001 && measured < 12) {
+                double active = Math.min(seconds, 12 - measured);
+                measured += active;
+                power += block * active;
+            }
+            double target = measured < 0.4 ? gain :
+                    Math.max(0.35, Math.min(1.25, 0.13 / Math.sqrt(power / measured)));
+            int channels = inputAudioFormat.channelCount;
+            double step = (target - gain) * (1 - Math.exp(-seconds)) / Math.max(1, count / channels);
+            int channel = 0;
+            double running = gain;
             while (input.remaining() >= 2) {
-                gain += step;
-                int value = (int) Math.round(input.getShort() * gain);
+                if (channel++ == 0) running += step;
+                if (channel == channels) channel = 0;
+                int value = (int) Math.round(input.getShort() * running);
                 output.putShort((short) Math.max(-32768, Math.min(32767, value)));
             }
+            gain = running;
         }
         output.flip();
     }

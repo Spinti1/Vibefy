@@ -2754,7 +2754,7 @@ impl Engine {
                                             tail = Default::default();
                                             capture_at = u64::MAX;
                                             sample_clock.seek( actual_ms );
-                                            level = crate::audio_health::Level::default();
+                                            level.seek();
                                             worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
                                             equalizer.reset();
@@ -2793,7 +2793,7 @@ impl Engine {
                                             tail = Default::default();
                                             capture_at = u64::MAX;
                                             sample_clock.seek( actual_ms );
-                                            level = crate::audio_health::Level::default();
+                                            level.seek();
                                             worker_silent.store(u64::MAX, Ordering::Relaxed);
                                             decoder.reset();
                                             equalizer.reset();
