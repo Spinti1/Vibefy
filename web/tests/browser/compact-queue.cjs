@@ -114,11 +114,20 @@ const root=path.resolve(__dirname,'../../public');
    window.dispatchEvent(new Event('vibefy-account'));
   });
   await page.waitForTimeout(300);
-  for(const width of [1280,390]){
+  for(const width of [1280,920,390]){
    await page.setViewportSize({width,height:844});
    assert.match(await page.locator('#stats-card').innerText(),/42/);
    assert.match(await page.locator('#home-collections').innerText(),/On Repeat/);
    assert(await page.locator('#stats-card').isVisible());
+   const stats=await page.locator('#stats-card').boundingBox();
+   const accounts=await page.locator('.home-accounts').boundingBox();
+   if(width>650){
+    assert(stats.x+stats.width<accounts.x);
+    assert(Math.abs(stats.y-accounts.y)<1 && Math.abs(stats.height-accounts.height)<1);
+   }else{
+    assert(stats.y+stats.height<accounts.y);
+    assert(Math.abs(stats.x-accounts.x)<1 && Math.abs(stats.width-accounts.width)<1);
+   }
   }
   await page.locator('#home-collections').getByText('On Repeat',{exact:true}).first().click({timeout:2000});
   assert.equal(await page.evaluate(()=>window.vibefyWebLibrary.selected()?.title),'On Repeat');

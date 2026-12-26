@@ -15305,6 +15305,50 @@ mod tests {
         assert!(restored.playlist_snapshot_recovery_v1);
     }
     #[test]
+    fn personal_library_home_aligns_stats_before_accounts() {
+        let mut app = test_app("home-card-alignment");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.music_accounts[0].connected = true;
+        app.personal.observed = Some(app.music_accounts_serial[0]);
+        app.personal.scope = Some("fixture".into());
+        app.personal.stats = Some(("fixture".into(), Ok(Default::default())));
+        for width in [390.0, 700.0, 1280.0] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0))),
+                ..Default::default()
+            }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::ui::personal_library::home(&mut app, ui));
+            });
+            output.textures_delta.clear();
+            let card = |heading: &str| {
+                let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == heading => Some(t.pos),
+                    _ => None,
+                }).expect("missing heading");
+                output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == app.palette.panel && r.rect.contains(pos) => Some(r.rect),
+                    _ => None,
+                }).min_by(|a, b| a.area().total_cmp(&b.area())).expect("missing card")
+            };
+            let stats = card("Listening stats");
+            let accounts = card("Accounts");
+            if width < 500.0 {
+                assert!(stats.bottom() < accounts.top(), "{stats:?} {accounts:?}");
+                assert_eq!(stats.x_range(), accounts.x_range());
+            } else {
+                assert!(stats.right() < accounts.left());
+                assert_eq!(stats.y_range(), accounts.y_range());
+                if width > 860.0 {
+                    assert_eq!(stats.y_range(), card("Your music, your playlists").y_range());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn personal_library_home_renders_import_controls_without_any_account() {
         let mut app = test_app("personal-home-layout");
         app.backend.set_offline(true);

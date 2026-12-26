@@ -9,48 +9,61 @@ fn send(app: &mut App, action: Edit) {
     app.actions.push(Action::Personal(action));
 }
 
+type HomeCard = fn(&mut App, &mut egui::Ui);
+
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
-    let has_stats=app.music_accounts[0].connected;
-    let width=ui.available_width().min(if has_stats {1110.} else {810.});
-    if has_stats && width>=860. {
-        let side=(width*0.27).min(296.);
-        ui.allocate_ui_with_layout(egui::vec2(width,0.),egui::Layout::left_to_right(egui::Align::Min),|ui| {
-            ui.spacing_mut().item_spacing.x=14.;
-            home_card(app,ui,width-side-248.,playlist_actions);
-            home_card(app,ui,220.,account_actions);
-            home_card(app,ui,side,stats_card);
-        });
-    } else if has_stats && width>=500. {
-        ui.allocate_ui_with_layout(egui::vec2(width,0.),egui::Layout::left_to_right(egui::Align::Min),|ui| {
-            ui.spacing_mut().item_spacing.x=14.;
-            home_card(app,ui,220.,account_actions);
-            home_card(app,ui,width-234.,stats_card);
-        });
-        ui.add_space(12.);
-        home_card(app,ui,width,playlist_actions);
-    } else if width>=580. {
-        ui.allocate_ui_with_layout(egui::vec2(width,0.),egui::Layout::left_to_right(egui::Align::Min),|ui| {
-            ui.spacing_mut().item_spacing.x=14.;
-            home_card(app,ui,width-234.,playlist_actions);
-            home_card(app,ui,220.,account_actions);
-        });
+    let connected = app.music_accounts[0].connected;
+    let width = ui.available_width().min(if connected { 1110.0 } else { 810.0 });
+    let accounts = (220.0, account_actions as HomeCard);
+    let remaining = width - accounts.0 - 14.0;
+    if connected && width >= 860.0 {
+        let stats = (width * 0.27).min(296.0);
+        home_row(app, ui, [
+            (remaining - stats - 14.0, playlist_actions),
+            (stats, stats_card),
+            accounts,
+        ]);
+    } else if connected && width >= 500.0 {
+        home_row(app, ui, [(remaining, stats_card), accounts]);
+        ui.add_space(12.0);
+        home_row(app, ui, [(width, playlist_actions)]);
+    } else if width >= 580.0 {
+        home_row(app, ui, [(remaining, playlist_actions), accounts]);
     } else {
-        home_card(app,ui,width,account_actions);
-        if has_stats {ui.add_space(12.);home_card(app,ui,width,stats_card);}
-        ui.add_space(12.);
-        home_card(app,ui,width,playlist_actions);
+        if connected {
+            home_row(app, ui, [(width, stats_card)]);
+            ui.add_space(12.0);
+        }
+        home_row(app, ui, [(width, account_actions)]);
+        ui.add_space(12.0);
+        home_row(app, ui, [(width, playlist_actions)]);
     }
     ui.add_space(20.0);
 }
 
-fn home_card(app: &mut App, ui: &mut egui::Ui, width: f32, contents: fn(&mut App, &mut egui::Ui)) {
-    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-        let frame = egui::Frame::new().fill(app.palette.panel)
-            .stroke(egui::Stroke::new(1.0, app.palette.outline)).corner_radius(16).inner_margin(16);
-        frame.show(ui, |ui| {
-            ui.set_width((width - frame.total_margin().sum().x).max(0.0));
-            contents(app, ui);
+fn home_row<const N: usize>(app: &mut App, ui: &mut egui::Ui, cards: [(f32, HomeCard); N]) {
+    let frame = egui::Frame::new().fill(app.palette.panel)
+        .stroke(egui::Stroke::new(1.0, app.palette.outline)).corner_radius(16).inner_margin(16);
+    let width = cards.iter().map(|card| card.0).sum::<f32>() + 14.0 * N.saturating_sub(1) as f32;
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        // Reserve each slot once, then paint all borders to the tallest content.
+        let panels = cards.map(|(width, contents)| {
+            ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                let mut panel = frame.begin(ui);
+                panel.content_ui.set_width((width - frame.total_margin().sum().x).max(0.0));
+                contents(app, &mut panel.content_ui);
+                panel.allocate_space(ui);
+                panel
+            }).inner
         });
+        let height = panels.iter().map(|p| p.content_ui.min_rect().height()).fold(0.0, f32::max);
+        for mut panel in panels {
+            let mut bounds = panel.content_ui.min_rect();
+            bounds.set_height(height);
+            panel.content_ui.expand_to_include_rect(bounds);
+            panel.paint(ui);
+        }
     });
 }
 
@@ -84,9 +97,10 @@ fn account_actions(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette;
     home_heading(ui, &p, "Accounts");
     ui.add_space(6.0);
-    ui.spacing_mut().item_spacing.y = 5.0;
-    if account_button(ui, &p, Icon::YouTubeBrand, "YouTube").clicked() { send(app, Edit::Show(Dialog::YouTube)); }
-    if account_button(ui, &p, Icon::SpotifyBrand, "Spotify").clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.style_mut().spacing.button_padding.x = 12.0;
+    if service_button(ui, &p, Icon::YouTubeBrand, "YouTube", 124.0).clicked() { send(app, Edit::Show(Dialog::YouTube)); }
+    if service_button(ui, &p, Icon::SpotifyBrand, "Spotify", 124.0).clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
 
 }
 
@@ -96,8 +110,12 @@ fn home_heading(ui: &mut egui::Ui, p: &theme::Palette, title: &str) {
 }
 
 fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
+    service_button(ui, p, icon, label, 0.0)
+}
+
+fn service_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str, width: f32) -> egui::Response {
     let tint = menu_icon_color(p, icon);
-    ui.add(egui::Button::image_and_text(icon.image(tint,16.0), egui::RichText::new(label).size(13.0).color(p.text)).min_size(egui::vec2(0.0, 30.0)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
+    ui.add(egui::Button::image_and_text(icon.image(tint,16.0), egui::RichText::new(label).size(13.0).color(p.text)).min_size(egui::vec2(width, 30.0)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
 }
 
 const MENU_RADIUS: u8 = 20;
