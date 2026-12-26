@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 
 import httpx
 import yt_dlp
-from fastapi import FastAPI, HTTPException, Query, Request
+import match_pool
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from ytmusicapi import YTMusic
@@ -42,7 +43,7 @@ LIMITS = defaultdict(deque)
 SLOTS = threading.BoundedSemaphore(4)
 EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vibefy-music")
 
-def cached(key, ttl, work):
+def cached(key, ttl, work, *, cache_if=lambda value: True):
     with LOCK:
         found = CACHE.get(key)
         if found and found[0] > time.monotonic():
@@ -56,6 +57,9 @@ def cached(key, ttl, work):
         return pending.result()
     try:
         value = work()
+        if not cache_if(value):
+            pending.set_result(value)
+            return value
         with LOCK:
             CACHE[key] = (time.monotonic() + ttl, value)
             CACHE.move_to_end(key)
@@ -234,7 +238,7 @@ def best_recording(source, tracks):
                key=lambda item: item[0], default=(0, None))
 
 
-def find_recording(song):
+def find_recording(song, pool=False, avoided=()):
     source = song.model_dump(exclude={"candidates"})
     key = ("recording-match-v6", *(source[field] for field in MatchSong.model_fields))
 
@@ -245,6 +249,7 @@ def find_recording(song):
         studio_query = f"{base_title} {song.primary_artist or song.artist}".strip()[:160]
         best = (0, None)
         original = (0, None)
+        ranked = {}
         previous = getattr(song, "previous", None) if getattr(song, "refresh", False) else None
         rejected = set(getattr(song,"rejected",())) if previous else set()
         failed = False
@@ -263,26 +268,64 @@ def find_recording(song):
                 if same:
                     original = (recording_score(source, same), same)
                 matches = [t for t in matches if t["id"] != previous and t["id"] not in rejected]
-            result = best_recording(source, matches)
+            if pool:
+                for item in matches:
+                    if item["id"] in avoided:
+                        continue
+                    score = recording_score(source, item)
+                    if score >= .7 and score > ranked.get(item["id"], (0,))[0]:
+                        ranked[item["id"]] = (score, item)
+                result = max(ranked.values(), key=lambda pair: pair[0], default=(0, None))
+            else:
+                result = best_recording(source, matches)
             if result[0] > best[0]:
                 best = result
             if best[0] >= .96 and (source.get("explicit") is not True or best[1]["explicit"] is True):
                 break
+        if pool and ranked:
+            ordered = sorted(ranked.values(), key=lambda pair: -pair[0])
+            return [item for i, (score, item) in enumerate(ordered)
+                    if i == 0 or score >= .90][:3]
         if best[0] >= .7:
             return best[1]
-        if previous not in rejected and original[0] >= .7:
-            return original[1]
+        if previous not in rejected and previous not in avoided and original[0] >= .7:
+            return [original[1]] if pool else original[1]
         if failed:
             raise HTTPException(503, "Recording lookup is temporarily unavailable.")
-        return None
+        return [] if pool else None
 
-    return load() if getattr(song, "refresh", False) else cached(key, 900, load)
+    return load() if pool or getattr(song, "refresh", False) else cached(key, 900, load)
 
 
 @app.post("/api/match/batch")
-async def match_batch(batch: RecordingBatch):
-    return {"tracks": await asyncio.gather(*(worker(lambda song=song: find_recording(song))
-                                             for song in batch.songs))}
+async def match_batch(batch: RecordingBatch, background: BackgroundTasks):
+    async def lookup(item):
+        song = RecordingMatch(**item.model_dump())
+        try:
+            return await worker(lambda: match_pool.resolve(song, find_recording, background, cached))
+        except HTTPException as error:
+            if error.status_code not in (502, 503):
+                raise
+            return error
+
+    started = time.monotonic()
+    results = await asyncio.gather(*(lookup(song) for song in batch.songs))
+    failed = [i for i, result in enumerate(results) if isinstance(result, HTTPException)]
+    if len(failed) == len(results):
+        # The client already retries full batches on 503.
+        raise HTTPException(503, "Recording lookup is temporarily unavailable.")
+    if failed and time.monotonic() - started < 5:
+        # Keep successful rows and their order. Retry only transient failures,
+        # without stretching a slow batch beyond the client's 35 second limit.
+        retried = await asyncio.gather(*(lookup(batch.songs[i]) for i in failed))
+        for i, result in zip(failed, retried):
+            results[i] = result
+    return {"tracks": [None if isinstance(row, HTTPException) else row for row in results]}
+
+
+@app.post("/api/match/v2")
+async def match_v2(song: RecordingMatch, background: BackgroundTasks):
+    return {"track": await worker(lambda: match_pool.resolve(song, find_recording, background, cached))}
 
 
 @app.post("/api/match")
@@ -290,7 +333,8 @@ async def match_recording(song: RecordingMatch):
     source = song.model_dump(exclude={"candidates"})
     if song.candidates is None:
         return {"track": await worker(lambda: find_recording(song))}
-    tracks = [candidate.model_dump() for candidate in song.candidates]
+    tracks = [candidate.model_dump() for candidate in song.candidates
+              if candidate.id not in getattr(song, "rejected", ())]
     for recording in tracks:
         recording["image"] = safe_art(recording["image"])
     score, best = best_recording(source, tracks)

@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.135**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.136**. The imported Spotifast base was 0.14.2.
+
+0.4.136: Faster recording lookups, verified fallback recordings and shared match feedback. Customizable Home, cover colors and monthly and yearly listening stats. Android 0.2.38.
 
 0.4.135: Align Home panels and place Listening stats before Accounts. Android 0.2.37 uses the shared web layout.
 

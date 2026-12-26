@@ -109,7 +109,7 @@ const root=path.resolve(__dirname,'../../public');
    $('lyrics-dialog').close();
    const a=window.vibefyYouTube;
    Object.defineProperties(a,{connected:{value:true,configurable:true},sessionVersion:{value:111,configurable:true}});
-   a.listeningStats=async()=>({seconds:3660,plays:42,songs:20,playlists:2,track:'Test Song',artist:'Test Artist',playlist:'Mix'});
+   a.listeningStats=async()=>({seconds:3660,months:{"2021-01":{milliseconds:60000,plays:2},"2021-02":{milliseconds:600000,plays:3},"2022-01":{milliseconds:60000,plays:1}},plays:42,songs:20,playlists:2,track:'Test Song',artist:'Test Artist',playlist:'Mix'});
    a.forYou=async()=>({prefs:{},mixes:[{name:'On Repeat',tracks:[{id:'abcdefghijk',title:'Test Song',artist:'Test Artist',duration:180}],updated:'today'}]});
    window.dispatchEvent(new Event('vibefy-account'));
   });
@@ -129,6 +129,37 @@ const root=path.resolve(__dirname,'../../public');
     assert(Math.abs(stats.x-accounts.x)<1 && Math.abs(stats.width-accounts.width)<1);
    }
   }
+  await page.evaluate(async()=>{
+   const picture=document.createElement('canvas'),ctx=picture.getContext('2d');
+   ctx.fillStyle='#ff8040';ctx.fillRect(0,0,picture.width,picture.height);
+   const img=document.getElementById('mini-cover');
+   img.src=picture.toDataURL();await img.decode();
+  });
+  await page.waitForSelector('.cover-wash.lit',{timeout:2000});
+  const pixel=await page.locator('.cover-wash.lit').evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data));
+  // Browser canvas privacy protection can perturb individual channels.
+  assert(pixel.every((value,i)=>Math.abs(value-[255,128,64,255][i])<=3));
+  await page.click('[data-range="month"]');
+  await page.selectOption('#stats-period','2021-02');
+  assert.match(await page.innerText('#stats-summary'),/10 min/);
+  await page.click('[data-range="year"]');
+  await page.selectOption('#stats-period','2021');
+  assert.match(await page.innerText('#stats-summary'),/11 min/);
+  assert.match(await page.innerText('#home-metrics'),/5/);
+  await page.click('[data-range="all"]');
+  await page.click('.home-customize');
+  const grips=page.locator('.section-grip');
+  await grips.nth(1).dragTo(grips.first());
+  const firstSection=()=>page.evaluate(()=>document.querySelector('#home-view > :is(.home-panels,#vibefy-playlist-section)').id);
+  assert.equal(await firstSection(),'vibefy-playlist-section');
+  await page.locator('[data-grip="Overview cards:accounts"]').dragTo(page.locator('[data-grip="Overview cards:stats"]'));
+  assert((await page.locator('.home-accounts').boundingBox()).y<(await page.locator('#stats-card').boundingBox()).y);
+  const again=await openPhone();
+  assert.equal(await again.locator('#home-view > :is(.home-panels,#vibefy-playlist-section)').first().getAttribute('id'),'vibefy-playlist-section');
+  await again.close();
+  await page.click('.home-arrange .text-button');
+  assert.equal(await firstSection(),'');
+  await page.click('.home-customize');
   await page.locator('#home-collections').getByText('On Repeat',{exact:true}).first().click({timeout:2000});
   assert.equal(await page.evaluate(()=>window.vibefyWebLibrary.selected()?.title),'On Repeat');
   await page.evaluate(()=>{

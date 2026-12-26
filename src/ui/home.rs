@@ -19,68 +19,214 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(6.0);
     let greeting = crate::util::greeting(app.locale);
-    theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
-    super::personal_library::home(app, ui);
     let all = quick_access_tiles(app);
-    for (group, title) in [(4, "Vibefy playlists"), (1, "Spotify")] {
-        if group == 1
-            && app.user_id().is_none()
-            && !all.iter().any(|tile| tile_group(tile) == 1)
-        {
-            continue;
+    let mut order = normalized_order(app.settings.home.section_order);
+    let editing = ui.id().with("edit-home");
+    let mut edit = ui.data(|d| d.get_temp::<bool>(editing)).unwrap_or(false);
+    ui.horizontal_wrapped(|ui| {
+        theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
+        if ui.button(if edit { "Done" } else { "Customize" }).clicked() {
+            edit = !edit;
+            ui.data_mut(|d| d.insert_temp(editing, edit));
         }
-        ui.label(
-            egui::RichText::new(title)
-                .font(theme::semibold(20.0))
-                .color(palette.text),
-        );
-        ui.add_space(10.0);
-        let mut tiles: Vec<_> = all
-            .iter()
-            .filter(|tile| {
-                tile_group(tile) == group
-                    && !tile.uri.as_deref().is_some_and(|s| {
-                        app.playlist_hidden(s) || crate::music_accounts::excluded_playlist_source(s)
-                    })
-            })
-            .cloned()
-            .collect();
-        if group==4 && crate::recommendations::available(app) {
-            crate::recommendations::home(app,ui);
-            let state=&app.personal.recommendations;
-            tiles.extend(state.playlists.iter().filter(|mix| !mix.tracks.is_empty() && state.playlist(&mix.source).is_some()).map(|mix|Tile {
-                image:mix.cover().map(str::to_owned),name:mix.title.clone(),page:Page::LocalCollection(mix.source.clone()),
-                uri:Some(mix.source.clone()),liked:false,owned_playlist:None,song:None,
-            }));
-        }
-        if tiles.is_empty() {
-            ui.small(if group == 4 {
-                "Create a playlist above, then add songs from search using their right-click menu."
-            } else {
-                "Import a public Spotify playlist by link."
-            });
-        }
-        quick_access(app, ui, &tiles);
-        ui.add_space(20.0);
+    });
+    ui.add_space(12.0);
+    if edit {
+        arrange(app, ui, &mut order);
     }
-    youtube_playlists(app, ui, &all);
-    if app.settings.addons.active(crate::addons::Id::JuiceVault) {
-        juice_playlists(app, ui, &all);
-    }
-    ui.add_space(16.0);
-
-    if app.is_connected() {
-        if app.settings.home.made_for_you.visible {
-            made_for_you(app, ui);
-            top_mixes(app, ui);
-        }
-        new_releases(app, ui);
-        recently_played(app, ui);
-        podcasts(app, ui);
-        top_artists(app, ui);
+    for group in order {
+        ui.push_id(("home-section", group), |ui| match group {
+            0 => super::personal_library::home(app, ui),
+            4 | 1 => music_group(app, ui, &all, group),
+            2 => youtube_playlists(app, ui, &all),
+            3 if app.settings.addons.active(crate::addons::Id::JuiceVault) => {
+                juice_playlists(app, ui, &all)
+            }
+            5 if app.is_connected() && app.settings.home.made_for_you.visible => {
+                made_for_you(app, ui);
+                top_mixes(app, ui);
+            }
+            6 if app.is_connected() => new_releases(app, ui),
+            7 if app.is_connected() => recently_played(app, ui),
+            8 if app.is_connected() => podcasts(app, ui),
+            9 if app.is_connected() => top_artists(app, ui),
+            _ => {}
+        });
     }
     hidden_playlists(app, ui, &all);
+}
+
+const DEFAULT_ORDER: [u8; 10] = [0, 4, 1, 2, 3, 5, 6, 7, 8, 9];
+fn normalized_order(order: [u8; 10]) -> [u8; 10] {
+    if DEFAULT_ORDER.iter().all(|n| order.contains(n)) {
+        order
+    } else {
+        DEFAULT_ORDER
+    }
+}
+
+struct MovingSection(egui::Id, usize);
+
+fn reorder(
+    ui: &mut egui::Ui,
+    accent: egui::Color32,
+    order: &mut [u8],
+    labels: &[&str],
+    visible: impl Fn(u8) -> bool,
+) {
+    let key = ui.id();
+    let mut active = Vec::new();
+    let mut moved = None;
+    for (index, &group) in order.iter().enumerate() {
+        if !visible(group) {
+            continue;
+        }
+        active.push(index);
+        let row = ui.add_sized(
+            [ui.available_width().min(440.), 32.],
+            egui::Button::new(format!("☰   {}", labels[group as usize])).sense(Sense::drag()),
+        );
+        if row.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), MovingSection(key, index));
+        }
+        if row.contains_pointer()
+            && egui::DragAndDrop::payload::<MovingSection>(ui.ctx()).is_some_and(|p| p.0 == key)
+        {
+            ui.painter()
+                .rect_filled(row.rect, 6., accent.gamma_multiply(0.24));
+            if let Some(from) = row.dnd_release_payload::<MovingSection>() {
+                moved = Some((from.1, index));
+            }
+        }
+    }
+    if let Some((from, to)) = moved
+        && let (Some(a), Some(b)) = (
+            active.iter().position(|&i| i == from),
+            active.iter().position(|&i| i == to),
+        )
+    {
+        let mut values: Vec<_> = active.iter().map(|&i| order[i]).collect();
+        let item = values.remove(a);
+        values.insert(b, item);
+        for (slot, value) in active.into_iter().zip(values) {
+            order[slot] = value;
+        }
+    }
+}
+
+fn arrange(app: &mut App, ui: &mut egui::Ui, order: &mut [u8; 10]) {
+    let labels = [
+        "Overview",
+        "Spotify",
+        "YouTube",
+        "JuiceVault",
+        "Vibefy playlists",
+        "Mixes",
+        "New releases",
+        "Recently played",
+        "Podcasts",
+        "Top artists",
+    ];
+    ui.strong("Sections");
+    ui.push_id("sections", |ui| {
+        reorder(ui, app.palette.accent, order, &labels, |id| match id {
+            3 => app.settings.addons.active(crate::addons::Id::JuiceVault),
+            5 => app.is_connected() && app.settings.home.made_for_you.visible,
+            6..=9 => app.is_connected(),
+            _ => true,
+        })
+    });
+    ui.strong("Overview cards");
+    let mut cards = app.settings.home.card_order;
+    let default = super::personal_library::default_cards(
+        ui.available_width(),
+        app.music_accounts[0].connected,
+    );
+    let mut display = if valid_cards(cards) { cards } else { default };
+    ui.push_id("cards", |ui| {
+        reorder(
+            ui,
+            app.palette.accent,
+            &mut display,
+            &["Your music", "Listening stats", "Accounts"],
+            |id| id != 1 || app.music_accounts[0].connected,
+        )
+    });
+    if display != default || valid_cards(cards) {
+        cards = display;
+    }
+    if ui.button("Reset order").clicked() {
+        *order = DEFAULT_ORDER;
+        cards = [0; 3];
+    }
+    if *order != normalized_order(app.settings.home.section_order)
+        || cards != app.settings.home.card_order
+    {
+        app.settings.home.section_order = *order;
+        app.settings.home.card_order = cards;
+        app.mark_settings_dirty();
+    }
+    ui.add_space(10.);
+}
+
+pub(super) fn valid_cards(cards: [u8; 3]) -> bool {
+    [0, 1, 2].iter().all(|n| cards.contains(n))
+}
+
+fn music_group(app: &mut App, ui: &mut egui::Ui, all: &[Tile], group: u8) {
+    let palette = app.palette;
+    let title = if group == 4 {
+        "Vibefy playlists"
+    } else {
+        "Spotify"
+    };
+    if group == 1 && app.user_id().is_none() && !all.iter().any(|tile| tile_group(tile) == 1) {
+        return;
+    }
+    ui.label(
+        egui::RichText::new(title)
+            .font(theme::semibold(20.0))
+            .color(palette.text),
+    );
+    ui.add_space(10.0);
+    let mut tiles: Vec<_> = all
+        .iter()
+        .filter(|tile| {
+            tile_group(tile) == group
+                && !tile.uri.as_deref().is_some_and(|s| {
+                    app.playlist_hidden(s) || crate::music_accounts::excluded_playlist_source(s)
+                })
+        })
+        .cloned()
+        .collect();
+    if group == 4 && crate::recommendations::available(app) {
+        crate::recommendations::home(app, ui);
+        let state = &app.personal.recommendations;
+        tiles.extend(
+            state
+                .playlists
+                .iter()
+                .filter(|mix| !mix.tracks.is_empty() && state.playlist(&mix.source).is_some())
+                .map(|mix| Tile {
+                    image: mix.cover().map(str::to_owned),
+                    name: mix.title.clone(),
+                    page: Page::LocalCollection(mix.source.clone()),
+                    uri: Some(mix.source.clone()),
+                    liked: false,
+                    owned_playlist: None,
+                    song: None,
+                }),
+        );
+    }
+    if tiles.is_empty() {
+        ui.small(if group == 4 {
+            "Create a playlist first, then add songs from search using their right-click menu."
+        } else {
+            "Import a public Spotify playlist by link."
+        });
+    }
+    quick_access(app, ui, &tiles);
+    ui.add_space(20.0);
 }
 
 #[derive(Clone)]
@@ -1491,4 +1637,15 @@ fn hidden_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
         }
         quick_access(app, ui, &tiles);
     }
+}
+
+#[test]
+fn section_order_migrates_and_survives_restart() {
+    let mut settings: crate::settings::HomeSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(normalized_order(settings.section_order), DEFAULT_ORDER);
+    settings.section_order = DEFAULT_ORDER;
+    settings.section_order.swap(0, 2);
+    let restored: crate::settings::HomeSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(normalized_order(restored.section_order)[0], 1);
 }

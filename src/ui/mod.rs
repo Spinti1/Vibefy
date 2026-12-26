@@ -307,6 +307,46 @@ fn page_tint(app: &mut App) -> Option<Color32> {
     }
 }
 
+// Only repaint while the target changes. Reuse the image cache's accent.
+fn ambient_color(ui: &egui::Ui, key: Id, target: Color32) -> Color32 {
+    let now = ui.input(|i| i.time);
+    let (from, to, start) = ui
+        .data(|d| d.get_temp::<(Color32, Color32, f64)>(key))
+        .unwrap_or((target, target, now));
+    let t = ((now - start) / 0.55).clamp(0., 1.) as f32;
+    let color = if from == to || t >= 1. {
+        to
+    } else {
+        blend(from, to, t * t * (3. - 2. * t))
+    };
+    if to != target || from == to && start == now {
+        ui.data_mut(|d| d.insert_temp(key, (color, target, now)));
+    }
+    if color != target {
+        ui.ctx().request_repaint();
+    }
+    color
+}
+
+fn page_progress(ui: &egui::Ui, page: Id) -> f32 {
+    let key = Id::new("page-entrance");
+    let now = ui.input(|i| i.time);
+    let previous = ui.data(|d| d.get_temp::<(Id, f64)>(key));
+    let start = match previous {
+        Some((last, start)) if last == page => start,
+        _ => {
+            let start = if previous.is_none() { now - 1. } else { now };
+            ui.data_mut(|d| d.insert_temp(key, (page, start)));
+            start
+        }
+    };
+    let t = ((now - start) / 0.20).clamp(0., 1.) as f32;
+    if t < 1. {
+        ui.ctx().request_repaint();
+    }
+    1. - (1. - t).powi(3)
+}
+
 fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tint = page_tint(app);
@@ -329,12 +369,28 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             // The wash belongs to the page's hero, so it scrolls away with
             // it. The page's offset is known once it has been laid out, so
             // the previous frame's serves.
-            let scrolled_id = Id::new(("page-scrolled", page.encode()));
+            let page_key = page.encode();
+            let scrolled_id = Id::new(("page-scrolled", &page_key));
+            let progress = page_progress(ui, scrolled_id);
+            let surface = ambient_color(
+                ui,
+                Id::new("cover-ambient"),
+                app.now_playing_tint()
+                    .map_or(palette.window, |art| blend(palette.window, art, 0.12)),
+            );
+            if surface != palette.window {
+                widgets::paint_vertical_gradient(ui, rect, palette.window, surface);
+            }
             let scrolled = ui
                 .ctx()
                 .data(|data| data.get_temp::<f32>(scrolled_id))
                 .unwrap_or(0.0);
             if let Some((top, bottom)) = header_wash(&palette, overview, tint) {
+                let top = if tint.is_some() {
+                    ambient_color(ui, Id::new("cover-header"), top)
+                } else {
+                    top
+                };
                 widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
@@ -355,7 +411,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let scroll = crate::autoscroll::show(
                 ui,
                 egui::ScrollArea::vertical()
-                    .id_salt(("page", page.encode()))
+                    .id_salt(("page", page_key))
                     .auto_shrink([false, false]),
                 egui::Vec2b::new(false, true),
                 |ui| {
@@ -363,10 +419,11 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                         .inner_margin(Margin {
                             left: widgets::PAGE_PADDING as i8,
                             right: widgets::PAGE_PADDING as i8,
-                            top: 4,
+                            top: 4 + ((1. - progress) * 8.) as i8,
                             bottom: 48,
                         })
                         .show(ui, |ui| {
+                            ui.set_opacity(0.65 + 0.35 * progress);
                             ui.set_min_width(ui.available_width());
                             match page {
                                 Page::Home => home::show(app, ui),

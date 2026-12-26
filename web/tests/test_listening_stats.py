@@ -123,3 +123,11 @@ class StatsPrivacyTests(unittest.TestCase):
         self.assertEqual(upstream.post.call_args.kwargs["json"],
                          {"fingerprint": sha256(token.encode()).hexdigest(), "snapshot": snapshot})
         upstream.get.assert_not_called()
+
+    def test_calendar_rejects_bad_month_and_inflated_totals(self):
+        for key, ms in [('2026-13', 900), ('2026-12', 1001)]:
+            result = self.client.put('/api/listening-stats/device', json={
+                'milliseconds': 1000, 'plays': 1, 'tracks': {}, 'playlists': {}, 'artists': {},
+                'months': {key: {'milliseconds': ms, 'plays': 1}},
+            }, headers={'Authorization': 'VibefyDevice ' + 'c' * 64})
+            self.assertEqual(result.status_code, 400)

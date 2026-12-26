@@ -52,11 +52,50 @@
  };
  let reading=false,last=0,displayVersion;
  const card=byId('stats-card'),summary=byId('stats-summary'),metrics=byId('home-metrics');
+ let totals, range='all', selected='';
+ const ranges=byId('stats-ranges'),period=byId('stats-period');
+ function paintStats(){
+  if(!totals)return;
+  const data=totals, size=range==='month'?7:4;
+  const current=new Date().toISOString().slice(0,size);
+  const keys=Object.keys(data.months||{}).filter(k=>/^\d{4}-(0[1-9]|1[0-2])$/.test(k));
+  for(const button of ranges.querySelectorAll('button')){
+   button.setAttribute('aria-pressed',String(button.dataset.range===range));
+   button.disabled=!data.months&&button.dataset.range!=='all';
+  }
+  period.hidden=range==='all';
+  let seconds=data.seconds,plays=data.plays;
+  if(range!=='all'){
+   const choices=[...new Set([current,...keys.map(k=>k.slice(0,size))])].sort().reverse();
+   if(!choices.includes(selected)||selected===current)selected='';
+   period.replaceChildren(...choices.map(k=>new Option(k+' UTC',k)));
+   period.value=selected||current;
+   seconds=plays=0;
+   for(const k of keys)if(k.startsWith(period.value)){
+    seconds+=data.months[k].milliseconds/1000;plays+=data.months[k].plays;
+   }
+  }
+  const minutes=Math.floor(seconds/60);
+  summary.textContent=Math.floor(minutes/60)+' h  '+minutes%60+' min';
+  metrics.replaceChildren();
+  const rows=[['Plays',plays]];
+  if(range==='all')rows.push(['Songs',data.songs],['Playlists',data.playlists],['Song',data.track],['Artist',data.artist],['Playlist',data.playlist]);
+  for(const [label,value] of rows){
+   const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+   dt.textContent=label;dd.textContent=dd.title=String(value??'—');
+   row.append(dt,dd);metrics.append(row);
+  }
+ }
+ ranges.addEventListener('click',e=>{
+  if(!e.target.dataset.range)return;
+  range=e.target.dataset.range;selected='';paintStats();
+ });
+ period.addEventListener('change',()=>{selected=period.value;paintStats();});
  async function showStats(force=false){
   const changed=displayVersion!==account.sessionVersion;
   displayVersion=account.sessionVersion;
   card.hidden=!currentAccount();
-  if(card.hidden||changed){metrics.replaceChildren();summary.textContent='';last=0;}
+  if(card.hidden||changed){totals=null;range='all';selected='';period.replaceChildren();period.hidden=true;metrics.replaceChildren();summary.textContent='';last=0;}
   if(card.hidden||reading||document.hidden||(!force&&last&&Date.now()-last<300000))return;
   reading=true;const session=version;
   if(!last)summary.textContent='…';
@@ -64,14 +103,7 @@
    await flush();
    const data=await account.listeningStats(undefined,session);
    if(session!==account.sessionVersion||!account.connected)return;
-   const minutes=Math.floor(data.seconds/60);
-   summary.textContent=Math.floor(minutes/60)+' h  '+minutes%60+' min';
-   metrics.replaceChildren();
-   for(const [label,value] of [['Plays',data.plays],['Songs',data.songs],['Playlists',data.playlists],['Song',data.track],['Artist',data.artist],['Playlist',data.playlist]]){
-    const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
-    dt.textContent=label;dd.textContent=dd.title=String(value??'—');
-    row.append(dt,dd);metrics.append(row);
-   }
+   totals=data;paintStats();
    last=Date.now();
   }catch{if(session===account.sessionVersion&&!last)summary.textContent='Unavailable';}
   finally{reading=false;if(session!==account.sessionVersion)showStats(true);}

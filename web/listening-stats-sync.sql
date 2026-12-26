@@ -1,5 +1,9 @@
 begin;
 
+-- Keep pre-migration listening history undated. New web samples use UTC receipt time.
+alter table public.vibefy_listening_samples add column if not exists recorded_at timestamptz;
+alter table public.vibefy_listening_samples alter column recorded_at set default now();
+
 create table if not exists public.vibefy_listening_devices (
     fingerprint text primary key check (fingerprint ~ '^[0-9a-f]{64}$'),
     owner text not null,
@@ -17,6 +21,15 @@ as $$
         select * from public.vibefy_listening_samples where owner = account
     ), devices as (
         select snapshot from public.vibefy_listening_devices where owner = account
+    ), periods as (
+        select to_char(recorded_at at time zone 'UTC', 'YYYY-MM') as month_key,
+               sum(seconds)::bigint * 1000 as ms, count(distinct play_id) as plays
+        from samples where recorded_at is not null group by 1
+        union all
+        select m.key, (m.value->>'milliseconds')::bigint, (m.value->>'plays')::bigint
+        from devices cross join lateral jsonb_each(coalesce(snapshot->'months','{}')) as m
+    ), monthly as (
+        select month_key, sum(ms) as ms, sum(plays) as plays from periods group by month_key
     ), entries as (
         select 'tracks' as kind, track_id as key,
                max(track) || case when max(artist) <> '' then ' · ' || max(artist) else '' end as label,
@@ -37,6 +50,8 @@ as $$
         from entries group by kind, key
     )
     select jsonb_build_object(
+        'months', coalesce((select jsonb_object_agg(month_key,
+            jsonb_build_object('milliseconds', ms, 'plays', plays)) from monthly), '{}'::jsonb),
         'seconds', coalesce((select sum(seconds) from samples), 0)
             + coalesce((select sum((snapshot->>'milliseconds')::bigint)::bigint / 1000 from devices), 0),
         'plays', (select count(distinct play_id) from samples)
@@ -71,7 +86,9 @@ begin
     select d.owner into account from public.vibefy_listening_devices d where d.fingerprint = $1 for update;
     if not found then return null; end if;
     if $2 is not null then
-        update public.vibefy_listening_devices d set snapshot = $2
+        update public.vibefy_listening_devices d set snapshot =
+            case when $2 ? 'months' then $2
+            else $2 || jsonb_build_object('months',coalesce(d.snapshot->'months','{}')) end
         where d.fingerprint = $1
           and coalesce((d.snapshot->>'milliseconds')::bigint, 0) <= ($2->>'milliseconds')::bigint
           and coalesce((d.snapshot->>'plays')::bigint, 0) <= ($2->>'plays')::bigint;

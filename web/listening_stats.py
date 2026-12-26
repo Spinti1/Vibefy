@@ -37,7 +37,13 @@ class Counter(BaseModel):
     plays: int = Field(ge=0, le=10**8)
 
 
+class Month(BaseModel):
+    milliseconds: int = Field(ge=0, le=10**13)
+    plays: int = Field(ge=0, le=10**8)
+
+
 class Snapshot(BaseModel):
+    months: dict[str, Month] = Field(default_factory=dict, max_length=1200)
     milliseconds: int = Field(ge=0, le=10**13)
     plays: int = Field(ge=0, le=10**8)
     tracks: dict[str, Counter] = Field(max_length=15000)
@@ -208,9 +214,13 @@ async def sync_device(request: Request, response: Response):
         body.extend(chunk)
     try:
         snapshot = Snapshot.model_validate_json(body)
+        if (any(not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", key) for key in snapshot.months)
+                or sum(m.milliseconds for m in snapshot.months.values()) > snapshot.milliseconds
+                or sum(m.plays for m in snapshot.months.values()) > snapshot.plays):
+            raise ValueError()
         if any(not 1 <= len(key) <= 240 for items in (snapshot.tracks, snapshot.playlists, snapshot.artists)
                for key in items):
             raise ValueError()
     except (ValidationError, ValueError):
         raise HTTPException(400, "Invalid listening statistics.") from None
-    return await device_totals(fingerprint, snapshot.model_dump())
+    return await device_totals(fingerprint, snapshot.model_dump(exclude_unset=True))

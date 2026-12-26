@@ -1130,7 +1130,7 @@ impl Resolution {
     }
 }
 
-type QuickLookup = Arc<tokio::sync::OnceCell<Option<Recording>>>;
+type QuickLookup = Arc<tokio::sync::OnceCell<Vec<Recording>>>;
 
 #[derive(Clone)]
 pub struct MatchCache {
@@ -1820,8 +1820,10 @@ fn quick_recording(track: &LocalTrack, songs: &[LocalTrack]) -> Option<Recording
         let key = |s: &str| crate::recording_match::title_key(s, &[]);
         let artist = |s: &str| crate::audio_match::normalized(s.trim_end_matches(" - Topic"));
         let lead = artist(&track.artists.first()?.name);
-        if delta > 8000 || key(&song.title) != key(&track.title)
-            || !song.artists.iter().any(|a| artist(&a.name) == lead) {
+        if delta > 15000
+            || key(&song.title) != key(&track.title)
+            || !song.artists.iter().any(|a| artist(&a.name) == lead)
+        {
             return None;
         }
     }
@@ -1835,30 +1837,129 @@ fn quick_recording(track: &LocalTrack, songs: &[LocalTrack]) -> Option<Recording
     })
 }
 
-async fn quick_catalogue_lookup(cache: &MatchCache, track: &LocalTrack, proxy: &crate::settings::ProxyConfig) -> Option<Recording> {
-    if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0 {return None;}
+// Keep the shortlist from a single search. Never promote a runner-up if the
+// primary is ambiguous, or a duplicate ID from a compilation.
+fn quick_recordings(track: &LocalTrack, mut songs: Vec<LocalTrack>) -> Vec<Recording> {
+    let mut result = Vec::new();
+    while result.len() < 3 {
+        let Some(row) = quick_recording(track, &songs) else {
+            break;
+        };
+        songs.retain(|song| song.uri.strip_prefix("vibefy:youtube:") != Some(row.id.as_str()));
+        result.push(row);
+    }
+    result
+}
+
+fn pool_recordings(track: &LocalTrack, data: &serde_json::Value) -> Vec<Recording> {
+    let mut out = Vec::new();
+    let options = data["options"].as_array().into_iter().flatten();
+    for row in std::iter::once(data).chain(options).take(3) {
+        let Some(id) = row["id"]
+            .as_str()
+            .filter(|id| crate::addons::valid_video_id(id))
+        else {
+            continue;
+        };
+        let Some(seconds) = row["duration"].as_f64().filter(|s| *s > 0. && *s <= 86400.) else {
+            continue;
+        };
+        let Some(artist) = row["artist"].as_str() else {
+            continue;
+        };
+        let candidate = LocalTrack {
+            uri: format!("vibefy:youtube:{id}"),
+            title: row["title"].as_str().unwrap_or_default().into(),
+            duration_ms: (seconds * 1000.).round() as u32,
+            artists: vec![crate::api::models::ArtistRef {
+                name: artist.into(),
+                ..Default::default()
+            }],
+            album: row["album"].as_str().unwrap_or_default().into(),
+            ..Default::default()
+        };
+        if let Some(recording) = quick_recording(track, &[candidate])
+            && !out.iter().any(|r: &Recording| r.id == recording.id)
+        {
+            out.push(recording);
+        }
+    }
+    out
+}
+
+async fn first_catalogue_hit(
+    left: impl std::future::Future<Output = Vec<Recording>>,
+    right: impl std::future::Future<Output = Vec<Recording>>,
+) -> Vec<Recording> {
+    tokio::pin!(left, right);
+    tokio::select! {
+        biased;
+        rows=&mut left=>if rows.is_empty(){right.await}else{rows},
+        rows=&mut right=>if rows.is_empty(){left.await}else{rows},
+    }
+}
+
+async fn quick_catalogue_lookup(
+    cache: &MatchCache,
+    track: &LocalTrack,
+    proxy: &crate::settings::ProxyConfig,
+) -> Vec<Recording> {
+    if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0 {
+        return vec![];
+    }
     if cache.catalogue.get().is_none() {
-        let http = crate::http::Http::from_proxy(proxy).ok()?;
+        let Ok(http) = crate::http::Http::from_proxy(proxy) else {
+            return vec![];
+        };
         let _ = cache.catalogue.set(crate::music::Client::new(http));
     }
-    let cell=cache.quick_slot(track);
-    let result=cell.get_or_init(|| async {
-        // Both word orders share one deadline, including during prefetch.
-        let client = cache.catalogue.get()?;
-        tokio::time::timeout(Duration::from_millis(1100), async {
-            for query in crate::recording_match::catalogue_queries(&recording_reference(track)) {
-                let songs = client.playback_songs(&query).await.ok()?;
-                if let Some(recording) = quick_recording(track, &songs) {
-                    return Some(recording);
+    let cell = cache.quick_slot(track);
+    let result = cell
+        .get_or_init(|| async {
+            let Some(client) = cache.catalogue.get() else {
+                return vec![];
+            };
+            // Give a shared hit a short head start. Neither a slow service nor a failed
+            // word order may monopolise the existing 1100 ms catalogue budget.
+            let shared = async {
+                client
+                    .matching_pool(track)
+                    .await
+                    .map(|row| pool_recordings(track, &row))
+                    .unwrap_or_default()
+            };
+            let queries = crate::recording_match::catalogue_queries(&recording_reference(track));
+            let local = |n: usize, delay: u64| {
+                let query = queries.get(n);
+                async move {
+                    let Some(query) = query else { return vec![] };
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    let Ok(songs) = client.playback_songs(query).await else {
+                        return vec![];
+                    };
+                    quick_recordings(track, songs)
                 }
-            }
-            None
-        }).await.ok().flatten()
-    }).await.clone();
-    if result.is_none() {
-        let mut slots=cache.recent_lookups.lock().unwrap_or_else(|e|e.into_inner());
-        let key=recording_reference_key(track);
-        if slots.get(&key).is_some_and(|(_,existing)|Arc::ptr_eq(existing,&cell)){slots.remove(&key);}
+            };
+            tokio::time::timeout(Duration::from_millis(1100), async {
+                first_catalogue_hit(shared, first_catalogue_hit(local(0, 100), local(1, 300))).await
+            })
+            .await
+            .unwrap_or_default()
+        })
+        .await
+        .clone();
+    if result.is_empty() {
+        let mut slots = cache
+            .recent_lookups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = recording_reference_key(track);
+        if slots
+            .get(&key)
+            .is_some_and(|(_, existing)| Arc::ptr_eq(existing, &cell))
+        {
+            slots.remove(&key);
+        }
     }
     result
 }
@@ -2058,19 +2159,20 @@ async fn prepare_track_audio(
     }
     // A cold Spotify track can use the same validated music catalogue as imports.
     // Only persist it after checking the actual audio. Never retry a failed ID.
-    let mut playback = RecordingPlayback { cache, track, failed_id, last_error: None };
+    let mut playback = RecordingPlayback { cache, track, failed: [exclude,failed_id].into_iter().flatten().map(str::to_owned).collect(), last_error: None };
     let lookup = Instant::now();
-    let quick = if preferred.is_none() && exclude.is_none() { quick_catalogue_lookup(cache,track,proxy).await } else { None };
-    if let Some(recording) = quick.as_ref() {
-        log::info!("Catalogue match after {} ms", lookup.elapsed().as_millis());
+    let quick = quick_catalogue_lookup(cache,track,proxy).await;
+    log::info!("Matching catalogue: {} ms, {} candidates",lookup.elapsed().as_millis(),quick.len());
+    for recording in &quick {
+        if playback.failed.contains(&recording.id) {continue;}
         if let Some(VerifiedRecording::Audio(audio)) = accept_verified_recording(
             yt_dlp,proxy,recording,SourceKind::MetadataMatch,None,Some(&mut playback),&mut early
         ).await? {
             return Ok(audio);
         }
-        cache.forget_quick(track);
-        playback.failed_id = Some(&recording.id);
+        playback.failed.insert(recording.id.clone());
     }
+    if !quick.is_empty(){cache.forget_quick(track);}
     match visit_verified_recordings(yt_dlp, &reference, proxy, Some(playback), early).await? {
         Some(VerifiedRecording::Audio(bytes)) => Ok(bytes),
         Some(VerifiedRecording::VideoId(_)) => unreachable!("playback requests audio"),
@@ -2109,10 +2211,15 @@ async fn download_progressively(
         let mut size = 0;
         let mut started = false;
         let mut next_probe = 64 * 1024;
+        let mut first_chunk = true;
         loop {
             let count = stdout.read(&mut chunk).await?;
             if count == 0 {
                 break;
+            }
+            if first_chunk {
+                log::info!("Audio first bytes: {} ms",fetch_started.elapsed().as_millis());
+                first_chunk=false;
             }
             size = transfer.append(&chunk[..count])?;
             if !started && size >= next_probe
@@ -2121,6 +2228,7 @@ async fn download_progressively(
             {
                 next_probe = size * 4;
                 if crate::recording_signal::audible_prefix(transfer.prefix()).await {
+                    log::info!("Audio playable prefix: {} ms",fetch_started.elapsed().as_millis());
                     start(reader);
                     started = true;
                 }
@@ -2189,7 +2297,7 @@ enum VerifiedRecording {
 struct RecordingPlayback<'a> {
     cache: &'a MatchCache,
     track: &'a LocalTrack,
-    failed_id: Option<&'a str>,
+    failed: std::collections::HashSet<String>,
     last_error: Option<anyhow::Error>,
 }
 
@@ -2293,7 +2401,7 @@ async fn visit_verified_recordings(
                 Ok(entries) => {
                     completed_searches += 1;
                     for entry in entries {
-                        if playback.as_ref().and_then(|p| p.failed_id) == Some(entry.id.as_str()) { continue }
+                        if playback.as_ref().is_some_and(|p|p.failed.contains(&entry.id)) { continue }
                         if let Some(score) =
                             crate::recording_match::shortlist_score(reference, &entry)
                             && candidates
@@ -4427,6 +4535,19 @@ mod playback_regression_tests {
         cache.forget_quick(&original);
         assert!(!Arc::ptr_eq(&pending,&cache.quick_slot(&original)));
         assert_eq!(quick_recording(&original,std::slice::from_ref(&candidate)).unwrap().id,"abcdefghijk");
+        let pool=pool_recordings(&original,&serde_json::json!({
+            "id":"abcdefghijk","title":original.title,"artist":original.artist_names(),"duration":original.duration_ms/1000,
+            "options":[
+                {"id":"lmnopqrstuv","title":original.title,"artist":"Wrong Band","duration":original.duration_ms/1000},
+                {"id":"mnopqrstuvw","title":original.title,"artist":original.artist_names(),"duration":original.duration_ms/1000+10}
+            ]
+        }));
+        assert_eq!(pool.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["abcdefghijk","mnopqrstuvw"]);
+        let mut backup = candidate.clone();
+        backup.uri = "vibefy:youtube:zyxwvutsrqp".into();
+        let options = quick_recordings(&original, vec![candidate.clone(), candidate.clone(), backup]);
+        assert_eq!(options.len(), 2);
+        assert_ne!(options[0].id, options[1].id);
         let mut reissue = candidate.clone();
         reissue.title = "Inside the Fire (2015 Remaster)".into();
         reissue.duration_ms += 6000;
@@ -4491,4 +4612,28 @@ mod playback_regression_tests {
         assert_eq!(MatchCache::new(&root).get_match("source"), Some(matched));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[tokio::test]
+async fn matching_hedge_preserves_second_result_and_cancels_stalls() {
+    let hit = || async {
+        vec![Recording {
+            id: "abcdefghijk".into(),
+            ..Default::default()
+        }]
+    };
+    assert_eq!(
+        first_catalogue_hit(async { Vec::new() }, hit()).await.len(),
+        1
+    );
+    let stalled = std::future::pending::<Vec<Recording>>();
+    let started = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(1), first_catalogue_hit(stalled, hit()))
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    println!(
+        "Synthetic stalled first query, second ready: {:?}",
+        started.elapsed()
+    );
 }

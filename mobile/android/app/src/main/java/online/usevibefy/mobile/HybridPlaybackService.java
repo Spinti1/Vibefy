@@ -45,7 +45,12 @@ public final class HybridPlaybackService extends MediaLibraryService {
     try{return spec.withUri(offline.source(id));}catch(Exception error){throw new java.io.IOException("Catalog audio is unavailable.",error);}
    }
    if("vibefy".equals(uri.getScheme())&&"audio".equals(uri.getHost())&&NativeMediaPolicy.youtube(id)){
-    try{return spec.withUri(Uri.parse(resolver.resolve(id)));}catch(Exception error){throw new java.io.IOException("This recording has no available audio stream.",error);}
+    try{
+     long start=android.os.SystemClock.elapsedRealtime();
+     Uri stream=Uri.parse(resolver.resolve(id));
+     android.util.Log.d("VibefyTiming","resolve_ms="+(android.os.SystemClock.elapsedRealtime()-start));
+     return spec.withUri(stream);
+    }catch(Exception error){throw new java.io.IOException("This recording has no available audio stream.",error);}
    }
    if(NativeMediaPolicy.juiceUrl(uri.toString()))return spec;
    throw new java.io.IOException("Unsupported audio source");
@@ -69,13 +74,43 @@ public final class HybridPlaybackService extends MediaLibraryService {
    private boolean retried;
    private long previous = -1;
    private int stuck;
+   private long startMs;
+   @Override public void onIsPlayingChanged(boolean playing){
+    if(playing && startMs>0){
+     android.util.Log.d("VibefyTiming","ready_ms="+(android.os.SystemClock.elapsedRealtime()-startMs));
+     startMs=0;
+    }
+   }
+   @Override public void onPlayWhenReadyChanged(boolean ready,int reason){
+    if (!ready) startMs=0;
+    else if (!player.isPlaying() && startMs==0) startMs=android.os.SystemClock.elapsedRealtime();
+   }
+   private boolean alternate(boolean silence){
+    var item=player.getCurrentMediaItem();
+    if(item==null || item.localConfiguration==null || item.mediaMetadata.extras==null ||
+       !player.getPlayWhenReady() || player.isPlayingAd() ||
+       player.getPlaybackSuppressionReason()!=Player.PLAYBACK_SUPPRESSION_REASON_NONE)return false;
+    Uri uri=item.localConfiguration.uri;
+    if(!"audio".equals(uri.getHost())||!"vibefy".equals(uri.getScheme()))return false;
+    String next=NativeMediaPolicy.nextRecording(item.mediaId,uri.getLastPathSegment(),
+        item.mediaMetadata.extras.getStringArrayList("recordingOptions"));
+    if(next==null)return false;
+    int slot=player.getCurrentMediaItemIndex();
+    long at=player.getCurrentPosition();
+    // Preserve logical mediaId so the WebView, queue and notification keep the same slot.
+    player.stop();
+    player.replaceMediaItem(slot,item.buildUpon().setUri(NativeMediaPolicy.uri(next)).build());
+    player.seekTo(slot,silence?Math.max(0,at-30000):at);
+    player.prepare();
+    return true;
+   }
    private boolean retry() {
     var item = player.getCurrentMediaItem();
     if (retried || item == null || !player.getPlayWhenReady() || player.isPlayingAd()
         || player.getPlaybackSuppressionReason() != Player.PLAYBACK_SUPPRESSION_REASON_NONE || item.localConfiguration == null
         || !"audio".equals(item.localConfiguration.uri.getHost())) return false;
     retried = true;
-    resolver.invalidate(item.mediaId);
+    resolver.invalidate(item.localConfiguration.uri.getLastPathSegment());
     long at = player.getCurrentPosition();
     player.stop();
     player.seekTo(at);
@@ -90,13 +125,22 @@ public final class HybridPlaybackService extends MediaLibraryService {
      long at = player.getCurrentPosition();
      stuck = previous == at ? stuck+1 : 0;
      previous = at;
-     if (stuck >= 10 || (level.silent && player.getDuration()-at > 15000)) {
-      if (retry()) return;
+     boolean silent = player.isPlaying() && level.silent && player.getDuration()-at > 15000;
+     if (stuck >= 10 || silent) {
+      if ((silent && alternate(true)) || retry() || alternate(false)) return;
+      if (!player.getPauseAtEndOfMediaItems() && player.hasNextMediaItem()) {
+       player.seekToNextMediaItem();
+       player.prepare();
+       return;
+      }
+      player.pause();
+      return;
      }
      health.postDelayed(this,2000);
     }
    };
    @Override public void onMediaItemTransition(androidx.media3.common.MediaItem item,int reason) {
+    startMs=player.getPlayWhenReady()?android.os.SystemClock.elapsedRealtime():0;
     retried=false;
     previous=-1;
     stuck=0;
@@ -107,10 +151,11 @@ public final class HybridPlaybackService extends MediaLibraryService {
     // should open a fresh source at the paused position, never skip this item.
     if (!player.getPlayWhenReady()) {
      var paused=player.getCurrentMediaItem();
-     if (paused!=null && NativeMediaPolicy.youtube(paused.mediaId)) resolver.invalidate(paused.mediaId);
+     if (paused!=null && NativeMediaPolicy.youtube(paused.mediaId)) resolver.invalidate(paused.localConfiguration!=null && "audio".equals(paused.localConfiguration.uri.getHost())?paused.localConfiguration.uri.getLastPathSegment():paused.mediaId);
      return;
     }
     if (error.errorCode >= 2000 && error.errorCode < 3000 && retry()) return;
+    if (alternate(false)) return;
     int next = player.getCurrentMediaItemIndex() + 1;
     if (player.getPauseAtEndOfMediaItems() || next >= player.getMediaItemCount()) {
      player.pause();

@@ -259,6 +259,17 @@ impl Client {
             .context("YouTube Music lyrics timed out")?
     }
 
+    // Only public catalogue metadata goes to the common matcher. No auth, library or device IDs.
+    pub(crate) async fn matching_pool(&self,track:&crate::player::LocalTrack)->Option<serde_json::Value>{
+        let client=self.http.client().ok()?;
+        let response=client.post("https://vibefy-neon.vercel.app/api/match/v2")
+            .json(&json!({"title":track.title,"artist":track.artist_names(),
+                "duration":track.duration_ms/1000}))
+            .send().await.ok()?.error_for_status().ok()?;
+        let body:serde_json::Value=response.json().await.ok()?;
+        body.get("track").filter(|item|item.is_object()).cloned()
+    }
+
     // Playback needs just the songs shelf, not video, channel or artwork enrichment.
     pub(crate) async fn playback_songs(&self, query: &str) -> Result<Vec<crate::player::LocalTrack>> {
         ensure!(!query.trim().is_empty() && query.len() <= 500, "Invalid song query");

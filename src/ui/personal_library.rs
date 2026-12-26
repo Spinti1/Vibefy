@@ -11,18 +11,58 @@ fn send(app: &mut App, action: Edit) {
 
 type HomeCard = fn(&mut App, &mut egui::Ui);
 
+pub(super) fn default_cards(width: f32, connected: bool) -> [u8; 3] {
+    if width >= 860. || (!connected && width >= 580.) {
+        [0, 1, 2]
+    } else {
+        [1, 2, 0]
+    }
+}
+
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
     let connected = app.music_accounts[0].connected;
-    let width = ui.available_width().min(if connected { 1110.0 } else { 810.0 });
+    let width = ui
+        .available_width()
+        .min(if connected { 1110.0 } else { 810.0 });
     let accounts = (220.0, account_actions as HomeCard);
     let remaining = width - accounts.0 - 14.0;
-    if connected && width >= 860.0 {
+    let order = app.settings.home.card_order;
+    if super::home::valid_cards(order) {
+        let stats = (width * 0.27).min(296.);
+        let music = remaining - if connected { stats + 14. } else { 0. };
+        let cards = order.map(|id| match id {
+            0 => (music, playlist_actions as HomeCard),
+            1 => (stats, stats_card as HomeCard),
+            _ => accounts,
+        });
+        if connected && width >= 860. {
+            home_row(app, ui, cards);
+        } else if !connected && width >= 580. {
+            if order.iter().position(|&n| n == 0) < order.iter().position(|&n| n == 2) {
+                home_row(app, ui, [(remaining, playlist_actions), accounts]);
+            } else {
+                home_row(app, ui, [accounts, (remaining, playlist_actions)]);
+            }
+        } else {
+            for (id, (_, draw)) in order.into_iter().zip(cards) {
+                if id == 1 && !connected {
+                    continue;
+                }
+                home_row(app, ui, [(width, draw)]);
+                ui.add_space(12.);
+            }
+        }
+    } else if connected && width >= 860.0 {
         let stats = (width * 0.27).min(296.0);
-        home_row(app, ui, [
-            (remaining - stats - 14.0, playlist_actions),
-            (stats, stats_card),
-            accounts,
-        ]);
+        home_row(
+            app,
+            ui,
+            [
+                (remaining - stats - 14.0, playlist_actions),
+                (stats, stats_card),
+                accounts,
+            ],
+        );
     } else if connected && width >= 500.0 {
         home_row(app, ui, [(remaining, stats_card), accounts]);
         ui.add_space(12.0);
@@ -68,27 +108,114 @@ fn home_row<const N: usize>(app: &mut App, ui: &mut egui::Ui, cards: [(f32, Home
 }
 
 fn stats_card(app: &mut App, ui: &mut egui::Ui) {
-    let p=&app.palette;
-    home_heading(ui,p,"Listening stats");
-    let Some((_,Ok(stats)))=app.personal.stats.as_ref().filter(|(scope,_)|
-        app.personal.scope.as_ref()==Some(scope) && app.personal.observed==Some(app.music_accounts_serial[0])) else {
+    let p = &app.palette;
+    home_heading(ui, p, "Listening stats");
+    let Some((_, Ok(stats))) = app.personal.stats.as_ref().filter(|(scope, _)| {
+        app.personal.scope.as_ref() == Some(scope)
+            && app.personal.observed == Some(app.music_accounts_serial[0])
+    }) else {
         ui.small("Waiting for listening history…");
         return;
     };
-    let cloud=app.personal.stats_cloud.as_ref();
-    let minutes=cloud.map_or(stats.milliseconds/60_000,|t|t.seconds/60);
-    theme::text(ui,&format!("{} h  {} min",minutes/60,minutes%60),theme::bold(24.),p.accent);
-    ui.small(format!("{} plays  ·  {} songs  ·  {} playlists",cloud.map_or(stats.plays,|t|t.plays),
-        cloud.map_or(stats.tracks.len(),|t|t.songs),cloud.map_or(stats.playlists.len(),|t|t.playlists)));
+    let cloud = app.personal.stats_cloud.as_ref();
+    let periods = cloud
+        .and_then(|c| c.months.as_ref())
+        .unwrap_or(&stats.months);
+    let key = ui.id().with("stats-range");
+    let mut period = ui.data(|d| d.get_temp::<u8>(key)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        for (i, label) in [(0, "All time"), (1, "Month"), (2, "Year")] {
+            if ui.selectable_label(period == i, label).clicked() {
+                period = i;
+                ui.data_mut(|d| d.insert_temp(key, i));
+            }
+        }
+    });
+    if period != 0 {
+        let current = crate::listening_stats::month_key();
+        let size = if period == 1 { 7 } else { 4 };
+        let latest = &current[..size];
+        let choice = key.with(period);
+        let mut selected = ui
+            .data(|d| d.get_temp::<String>(choice))
+            .filter(|s| periods.keys().any(|k| k.starts_with(s)))
+            .unwrap_or_else(|| latest.to_string());
+        egui::ComboBox::from_id_salt(choice)
+            .selected_text(&selected)
+            .show_ui(ui, |ui| {
+                let mut last = "";
+                for label in std::iter::once(latest)
+                    .chain(periods.keys().rev().filter_map(|k| k.get(..size)))
+                {
+                    if label != last {
+                        ui.selectable_value(&mut selected, label.to_owned(), label);
+                    }
+                    last = label;
+                }
+            });
+        let total = crate::listening_stats::period(periods, &selected);
+        if selected != latest {
+            ui.data_mut(|d| d.insert_temp(choice, selected));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(choice));
+        }
+        let minutes = total.milliseconds / 60000;
+        theme::text(
+            ui,
+            &format!("{} h  {} min", minutes / 60, minutes % 60),
+            theme::bold(24.),
+            p.accent,
+        );
+        ui.small(format!("{} plays  ·  UTC", total.plays));
+        if cloud.and_then(|c| c.months.as_ref()).is_none() {
+            ui.small("This device");
+        }
+        return;
+    }
+    let minutes = cloud.map_or(stats.milliseconds / 60_000, |t| t.seconds / 60);
+    theme::text(
+        ui,
+        &format!("{} h  {} min", minutes / 60, minutes % 60),
+        theme::bold(24.),
+        p.accent,
+    );
+    ui.small(format!(
+        "{} plays  ·  {} songs  ·  {} playlists",
+        cloud.map_or(stats.plays, |t| t.plays),
+        cloud.map_or(stats.tracks.len(), |t| t.songs),
+        cloud.map_or(stats.playlists.len(), |t| t.playlists)
+    ));
     ui.separator();
-    for (label,value) in [
-        ("Song",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.tracks),|t|t.track.as_deref().unwrap_or("—"))),
-        ("Artist",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.artists),|t|t.artist.as_deref().unwrap_or("—"))),
-        ("Playlist",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.playlists),|t|t.playlist.as_deref().unwrap_or("—"))),
+    for (label, value) in [
+        (
+            "Song",
+            cloud.map_or_else(
+                || crate::listening_stats::Stats::top(&stats.tracks),
+                |t| t.track.as_deref().unwrap_or("—"),
+            ),
+        ),
+        (
+            "Artist",
+            cloud.map_or_else(
+                || crate::listening_stats::Stats::top(&stats.artists),
+                |t| t.artist.as_deref().unwrap_or("—"),
+            ),
+        ),
+        (
+            "Playlist",
+            cloud.map_or_else(
+                || crate::listening_stats::Stats::top(&stats.playlists),
+                |t| t.playlist.as_deref().unwrap_or("—"),
+            ),
+        ),
     ] {
-        ui.horizontal(|ui|{
-            ui.add_sized([48.,18.],egui::Label::new(egui::RichText::new(label).small().color(p.secondary)));
-            ui.add(egui::Label::new(egui::RichText::new(value).strong()).truncate()).on_hover_text(value);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [48., 18.],
+                egui::Label::new(egui::RichText::new(label).small().color(p.secondary)),
+            );
+            ui.add(egui::Label::new(egui::RichText::new(value).strong()).truncate())
+                .on_hover_text(value);
         });
     }
 }

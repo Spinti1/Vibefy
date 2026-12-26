@@ -12,6 +12,8 @@ const ORIGIN: &str = "https://vibefy-neon.vercel.app";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
+    #[serde(default)]
+    pub(crate) months: BTreeMap<String, Period>,
     pub milliseconds: u64,
     pub plays: u64,
     pub(crate) tracks: BTreeMap<String, Entry>,
@@ -24,6 +26,24 @@ pub(crate) struct Entry {
     pub label: String,
     milliseconds: u64,
     plays: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Period {
+    pub milliseconds: u64,
+    pub plays: u64,
+}
+pub(crate) fn month_key() -> String {
+    jiff::Timestamp::now().strftime("%Y-%m").to_string()
+}
+
+pub(crate) fn period(months: &BTreeMap<String, Period>, prefix: &str) -> Period {
+    let mut total = Period::default();
+    for (_, month) in months.iter().filter(|(k, _)| k.starts_with(prefix)) {
+        total.milliseconds += month.milliseconds;
+        total.plays += month.plays;
+    }
+    total
 }
 
 impl Entry {
@@ -66,6 +86,9 @@ impl Stats {
     ) {
         self.milliseconds += elapsed;
         self.plays += u64::from(new_play);
+        let month = self.months.entry(month_key()).or_default();
+        month.milliseconds += elapsed;
+        month.plays += u64::from(new_play);
         self.tracks
             .entry(now.uri.clone())
             .or_default()
@@ -87,6 +110,7 @@ impl Stats {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct CloudTotals {
+    pub(crate) months: Option<BTreeMap<String, Period>>,
     pub seconds: u64,
     pub plays: u64,
     pub songs: usize,
@@ -297,4 +321,25 @@ impl Sample {
         last.listened += advanced;
         Some((advanced, before < 1000 && last.listened >= 1000))
     }
+}
+
+#[test]
+fn listening_stats_calendar_ignores_undated_history() {
+    let mut stats: Stats = serde_json::from_str(
+        r#"{"milliseconds":1000,"plays":1,"tracks":{},"artists":{},"playlists":{}}"#,
+    )
+    .unwrap();
+    assert!(stats.months.is_empty());
+    assert_eq!(month_key().len(), 7);
+    for (key, n) in [("2025-01", 2), ("2025-02", 3), ("2026-01", 7)] {
+        stats.months.insert(
+            key.to_owned(),
+            Period {
+                milliseconds: n * 1000,
+                plays: n,
+            },
+        );
+    }
+    assert_eq!(period(&stats.months, "2025").plays, 5);
+    assert_eq!(period(&stats.months, "2025-02").milliseconds, 3000);
 }

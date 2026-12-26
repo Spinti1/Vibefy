@@ -77,6 +77,8 @@ impl Default for HomeShelfSettings {
 #[serde(default)]
 pub struct HomeSettings {
     pub made_for_you: HomeShelfSettings,
+    pub section_order: [u8; 10],
+    pub card_order: [u8; 3],
 }
 
 /// What moves behind the player bar's controls.

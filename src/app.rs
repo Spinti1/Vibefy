@@ -2681,9 +2681,17 @@ impl App {
         if !self.settings.accent_from_art {
             return None;
         }
-        let now = self.now_playing()?;
-        let url = now.art_small.or(now.art_url)?;
-        self.accents.get(&url).copied()
+        // Painting several surfaces must not clone the full track on every frame.
+        let fallback;
+        let now = if let Some(now) = &self.frame_now {
+            now
+        } else {
+            fallback = self.now_playing()?;
+            &fallback
+        };
+        now.art_small.as_ref().and_then(|url| self.accents.get(url))
+            .or_else(|| now.art_url.as_ref().and_then(|url| self.accents.get(url)))
+            .copied()
     }
 
     /// The playing art's colours, the accent first, for the visualizer.

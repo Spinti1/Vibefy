@@ -33,3 +33,19 @@ test('recovery ignores duplicate callbacks, user skips and delayed results', asy
  assert.deepEqual(calls,[[true,37]]);
  assert.equal(c.queue[0].id,'bcdefghijkl');
 });
+
+test('verified reserves are exhausted in order without repeated searches',async()=>{
+ const song={id:'a'.repeat(11),spotifyId:'a',alternatives:['b'.repeat(11),'c'.repeat(11)]};
+ const calls=[];
+ const c={window:{},current:()=>c.queue[0],index:0,queue:[song],lookupSequence:1,
+  media:{currentTime:19},embedded:{active:true,wantsPlayback:true},recoveredTracks:new WeakSet(),recoveringTracks:new WeakSet(),
+  lookupPlaybackTrack:()=>assert.fail('unexpected catalogue search'),loadCurrent:(...a)=>calls.push(a), playbackFailed:()=>calls.push('failed')};
+ const start=source.indexOf('embedded.onError=async');
+ vm.runInNewContext(source.slice(start,source.indexOf("document.addEventListener('visibilitychange'",start)),c);
+ for(const id of ['b','c']){
+  await c.embedded.onError('error');
+  assert.equal(c.queue[0].id,id.repeat(11));
+ }
+ await c.embedded.onError('error');
+ assert.deepEqual(calls,[[false,19],[false,19],'failed']);
+});

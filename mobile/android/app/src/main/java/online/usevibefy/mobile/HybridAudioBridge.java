@@ -107,6 +107,19 @@ final class HybridAudioBridge {
     for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);String id=row.optString("id");String audioId=row.optString("audioId");boolean catalog=OfflineAudio.valid(audioId);if(!NativeMediaPolicy.supported(id)&&!(catalog&&(id.equals("audio:"+audioId)||id.matches("spotify:[A-Za-z0-9]{22}"))))throw new IllegalArgumentException();
      MediaMetadata.Builder metadata=new MediaMetadata.Builder().setTitle(row.optString("title").substring(0,Math.min(300,row.optString("title").length()))).setArtist(row.optString("artist").substring(0,Math.min(300,row.optString("artist").length())));
      metadata.setArtworkUri(PlaybackService.artwork(row.optString("image")));
+     if(!catalog && NativeMediaPolicy.youtube(id)){
+      JSONArray alternatives=row.optJSONArray("alternatives");
+      if(alternatives!=null && alternatives.length()>0){
+       android.os.Bundle extras=new android.os.Bundle();
+       ArrayList<String> ids=new ArrayList<>(2);
+       for(int j=0;j<Math.min(2,alternatives.length());j++){
+        String alt=alternatives.optString(j);
+        if(NativeMediaPolicy.youtube(alt)&&!id.equals(alt)&&!ids.contains(alt))ids.add(alt);
+       }
+       extras.putStringArrayList("recordingOptions",ids);
+       metadata.setExtras(extras);
+      }
+     }
      items.add(new MediaItem.Builder().setMediaId(id).setUri(catalog?"vibefy://catalog/"+audioId:NativeMediaPolicy.uri(id)).setMediaMetadata(metadata.build()).build());
     }
     int index=packet.optInt("index");if(index<0||index>=items.size())throw new IllegalArgumentException();
