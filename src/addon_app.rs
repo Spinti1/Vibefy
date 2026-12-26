@@ -2,7 +2,20 @@ use super::*;
 use crate::addons::{Command as AddonCommand, Id};
 
 impl App {
-    pub(super) fn close_device_sync(&mut self) {
+    pub(crate) fn connect_devices(&mut self) {
+        if self.device_sync.is_none() && self.device_sync_account_ready && self.music_accounts[0].connected
+            && self.network_reachable && self.addons.jam.is_none()
+            && let Ok(proxy) = self.settings.proxy_config()
+        {
+            let id = self.settings.device_sync_id.get_or_insert_with(|| {
+                self.settings_dirty = true;
+                crate::device_sync::Session::new_id()
+            }).clone();
+            self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, self.waker.clone(), &self.settings.device_name));
+        }
+    }
+
+    pub(crate) fn close_device_sync(&mut self) {
         use crate::player::PlayerCommand;
         if let Some(session) = self.device_sync.take() {
             if session.applied.as_ref().is_some_and(|state| state.output.as_deref() == Some(&session.id))
@@ -229,16 +242,7 @@ impl App {
                 self.apply_addon(command, ctx);
                 return;
             }
-            if self.device_sync_account_ready && self.music_accounts[0].connected
-                && self.network_reachable && self.addons.jam.is_none()
-                && let Ok(proxy) = self.settings.proxy_config()
-            {
-                let id = self.settings.device_sync_id.get_or_insert_with(|| {
-                    self.settings_dirty = true;
-                    crate::device_sync::Session::new_id()
-                }).clone();
-                self.device_sync = Some(crate::device_sync::Session::connect(id, self.dirs.config.clone(), proxy, self.waker.clone(), &self.settings.device_name));
-            }
+
         }
         let Some(session) = self.device_sync.as_mut() else { return; };
         let was_output = session.applied.as_ref().is_some_and(|state| state.output.as_deref() == Some(&session.id));
@@ -283,6 +287,10 @@ impl App {
         if let Some(since) = session.disconnecting {
             ctx.request_repaint_after(Duration::from_millis(500));
             if since.elapsed() >= Duration::from_secs(8) {
+                if self.pending_device_jam.is_none() {
+                    self.close_device_sync();
+                    return;
+                }
                 session.disconnecting = None;
                 self.pending_device_jam = None;
                 self.toast("Could not switch to Jam. Try again when Vibefy Connect is available.");

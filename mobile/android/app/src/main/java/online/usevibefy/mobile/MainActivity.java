@@ -23,6 +23,22 @@ public final class MainActivity extends Activity {
  private String getPackageVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(android.content.pm.PackageManager.NameNotFoundException ignored){return "0.2.15";}}
  private static final String ORIGIN="https://vibefy-neon.vercel.app",HOME=ORIGIN+"/web";
  private NativeUpdates updates;
+ private boolean spectrumRequested;
+ private final Runnable spectrumFrame=new Runnable(){
+  public void run(){
+   if(closed||activityPaused||web==null||!spectrumRequested||!trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()))){PlaybackLevel.visual=false;return;}
+   PlaybackLevel.visual=true;
+   int[] bins=PlaybackLevel.spectrum;
+   if(bins!=null)web.evaluateJavascript("window.vibefySpectrum?.("+java.util.Arrays.toString(bins)+")",null);
+   web.postDelayed(this,40);
+  }
+ };
+ private void spectrum(boolean enabled){
+  spectrumRequested=enabled;
+  web.removeCallbacks(spectrumFrame);
+  if(enabled)web.post(spectrumFrame);
+  else {PlaybackLevel.visual=false;PlaybackLevel.spectrum=null;}
+ }
  private HybridAudioBridge nativePlayback;
  private boolean connectPlaybackActive,activityPaused;
  private NearbyReceiver nearby;
@@ -70,15 +86,15 @@ public final class MainActivity extends Activity {
   try(InputStream in=getAssets().open("app-shell.js")){ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)bytes.write(buffer,0,n);script=bytes.toString("UTF-8");}catch(IOException ignored){}
   WebSettings settings=web.getSettings();settings.setSupportZoom(false);settings.setBuiltInZoomControls(false);settings.setDisplayZoomControls(false);settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setMediaPlaybackRequiresUserGesture(false);settings.setSupportMultipleWindows(true);
   nativePlayback=new HybridAudioBridge(this,packet->{if(!closed&&web!=null&&trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.vibefyNativePlaybackState?.("+packet.toString()+")",null);});
-  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',xiaomiBatteryHelp:" + xiaomiDevice(Build.MANUFACTURER,Build.BRAND) + ",levelAudio:true,crossfade:true,version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,preservePlaybackOnQueueSync:true,offlineAudio:true,qrCamera:true,factoryReset:true};\n"+script;
+  updates=new NativeUpdates(this,writer);script="window.vibefyNativeInfo={platform:'android',xiaomiBatteryHelp:" + xiaomiDevice(Build.MANUFACTURER,Build.BRAND) + ",levelAudio:true,crossfade:true,version:'" + getPackageVersion() + "',secureSession:true,renewableSession:true,audioOnly:true,backgroundAudio:true,preservePlaybackOnQueueSync:true,offlineAudio:true,localMp3:true,qrCamera:true,factoryReset:true};\n"+script;
   web.setOverScrollMode(View.OVER_SCROLL_NEVER);
   if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))WebViewCompat.addDocumentStartJavaScript(web,script,Collections.singleton(ORIGIN));
-  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if(nativePlayback.handle(packet))return;else if("connectPlaybackActive".equals(packet.optString("action"))){boolean active=packet.optBoolean("active");runOnUiThread(()->setConnectPlayback(active));return;}else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("batteryHelp".equals(packet.optString("action")))runOnUiThread(this::batteryHelp);else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
+  if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))WebViewCompat.addWebMessageListener(web,"VibefyMobile",Collections.singleton(ORIGIN),(view,message,source,main,reply)->{if(!main||!trusted(source))return;try{String raw=message.getData();if(raw==null||raw.length()>6000000)return;JSONObject packet=new JSONObject(raw);if("barSpectrum".equals(packet.optString("action"))){spectrum(packet.optBoolean("active"));return;}if(nativePlayback.handle(packet))return;else if("connectPlaybackActive".equals(packet.optString("action"))){boolean active=packet.optBoolean("active");runOnUiThread(()->setConnectPlayback(active));return;}else if(handleOfflineAudio(packet))return;else if(handleAudio(packet))return;else if(handleSession(packet))return;else if("confirmFactoryReset".equals(packet.optString("action"))){runOnUiThread(this::confirmFactoryReset);return;}else if("batteryHelp".equals(packet.optString("action")))runOnUiThread(this::batteryHelp);else if("checkUpdates".equals(packet.optString("action")))updates.check(true);else if("connectGoogle".equals(packet.optString("action")))openGoogle(packet.optString("url"));else if("exportBackup".equals(packet.optString("action")))exportBackup(packet.optString("content"));}catch(Exception ignored){}});
   web.setWebChromeClient(new WebChromeClient(){
    @Override public void onPermissionRequest(PermissionRequest request){runOnUiThread(()->cameraPermission(request));}
    @Override public void onPermissionRequestCanceled(PermissionRequest request){if(cameraRequest==request)cameraRequest=null;}
    @Override public void onProgressChanged(WebView view,int value){progress.setVisibility(value<100?View.VISIBLE:View.INVISIBLE);}
-   @Override public boolean onShowFileChooser(WebView view,android.webkit.ValueCallback<Uri[]> callback,FileChooserParams params){if(chooser!=null)chooser.onReceiveValue(null);chooser=callback;Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(java.util.Arrays.stream(params.getAcceptTypes()).anyMatch(type->type.startsWith("image/"))?"image/*":"application/json");try{startActivityForResult(pick,91);return true;}catch(ActivityNotFoundException e){chooser=null;callback.onReceiveValue(null);return false;}}
+   @Override public boolean onShowFileChooser(WebView view,android.webkit.ValueCallback<Uri[]> callback,FileChooserParams params){if(chooser!=null)chooser.onReceiveValue(null);chooser=callback;Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(java.util.Arrays.stream(params.getAcceptTypes()).anyMatch(type->type.startsWith("image/"))?"image/*":java.util.Arrays.stream(params.getAcceptTypes()).anyMatch(type->type.startsWith("audio/"))?"audio/mpeg":"application/json");pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);try{startActivityForResult(pick,91);return true;}catch(ActivityNotFoundException e){chooser=null;callback.onReceiveValue(null);return false;}}
    @Override public boolean onCreateWindow(WebView view,boolean dialog,boolean gesture,Message message){if(gesture&&view.getHitTestResult()!=null&&view.getHitTestResult().getExtra()!=null&&view.getHitTestResult().getExtra().startsWith("https://")){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(view.getHitTestResult().getExtra())));}catch(ActivityNotFoundException ignored){}return false;}return false;}
   });
   web.setWebViewClient(new WebViewClient(){
@@ -140,6 +156,9 @@ public final class MainActivity extends Activity {
     long size=0;String error=null;
     try{
      switch(operation){
+      case "import":
+       offlineStore.append(hash,packet.getLong("offset"),packet.getLong("total"),packet.getString("data"));
+       break;
       case "save":offlineStore.save(hash);break;
       case "remove":offlineStore.remove(hash);break;
       case "size":break;
@@ -197,7 +216,7 @@ public final class MainActivity extends Activity {
  private void inject(){if(trusted(Uri.parse(web.getUrl()==null?HOME:web.getUrl())))web.evaluateJavascript(script,null);}
  private void offline(){cover.animate().cancel();cover.setAlpha(1f);cover.removeAllViews();TextView message=new TextView(this);message.setText("Cannot connect right now. Your saved playlists are kept.");message.setTextColor(Color.WHITE);message.setPadding(28,20,28,20);cover.addView(message);Button retry=new Button(this);retry.setText("Try again");retry.setOnClickListener(v->{if(!closed){if(rendererGone)recreate();else web.loadUrl(HOME);}});cover.addView(retry);cover.setVisibility(View.VISIBLE);progress.setVisibility(View.GONE);}
  private void exportBackup(String raw){if(export!=null||raw.length()>6000000)return;try{JSONObject data=new JSONObject(raw);if(data.optJSONArray("collections")==null||data.optJSONArray("likes")==null)return;}catch(Exception e){return;}export=raw;Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"vibefy-library.json");try{startActivityForResult(save,92);}catch(ActivityNotFoundException e){export=null;Toast.makeText(this,"No document provider available",Toast.LENGTH_LONG).show();}}
- @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91){if(chooser!=null){chooser.onReceiveValue(result==RESULT_OK&&data!=null&&data.getData()!=null?new Uri[]{data.getData()}:null);chooser=null;}}else if(request==92){String raw=export;export=null;if(result==RESULT_OK&&data!=null&&data.getData()!=null&&raw!=null){Uri target=data.getData();writer.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(target,"wt")){if(out==null)throw new IOException();out.write(raw.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->Toast.makeText(this,"Playlist backup saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Backup could not be saved",Toast.LENGTH_LONG).show());}});}}}
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91){if(chooser!=null){chooser.onReceiveValue(android.webkit.WebChromeClient.FileChooserParams.parseResult(result,data));chooser=null;}}else if(request==92){String raw=export;export=null;if(result==RESULT_OK&&data!=null&&data.getData()!=null&&raw!=null){Uri target=data.getData();writer.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(target,"wt")){if(out==null)throw new IOException();out.write(raw.getBytes(StandardCharsets.UTF_8));runOnUiThread(()->Toast.makeText(this,"Playlist backup saved",Toast.LENGTH_SHORT).show());}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Backup could not be saved",Toast.LENGTH_LONG).show());}});}}}
  @Override public void onBackPressed(){if(rendererGone){moveTaskToBack(true);return;}web.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(d){d.close();return true;}return false;})()",answer->{if("true".equals(answer))return;if(web.canGoBack())web.goBack();else moveTaskToBack(true);});}
  private void setConnectPlayback(boolean active){
   if(closed||connectPlaybackActive==active)return;
@@ -208,7 +227,7 @@ public final class MainActivity extends Activity {
    if(active)web.onResume();else web.onPause();
   }
  }
- @Override protected void onPause(){activityPaused=true;if(nativePlayback!=null)nativePlayback.foreground(false);if(nearby!=null){nearby.close();nearby=null;}super.onPause();if(!connectPlaybackActive)web.onPause();}
+ @Override protected void onPause(){activityPaused=true;PlaybackLevel.visual=false;if(nativePlayback!=null)nativePlayback.foreground(false);if(nearby!=null){nearby.close();nearby=null;}super.onPause();if(!connectPlaybackActive)web.onPause();}
  @Override protected void onUserLeaveHint(){
   PowerManager power=getSystemService(PowerManager.class);
   KeyguardManager keyguard=getSystemService(KeyguardManager.class);
@@ -219,6 +238,6 @@ public final class MainActivity extends Activity {
   }
   super.onUserLeaveHint();
  }
- @Override protected void onResume(){super.onResume();activityPaused=false;if(!closed&&!rendererGone&&web!=null){web.onResume();if(trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.dispatchEvent(new Event('vibefy-android-resumed'))",null);}if(nativePlayback!=null)nativePlayback.foreground(true);if(updates!=null)updates.resumed();if(nearby==null&&!closed)nearby=new NearbyReceiver(this,this::joinNearby);}
- @Override protected void onDestroy(){closed=true;if(nativePlayback!=null)nativePlayback.close();if(nearby!=null){nearby.close();nearby=null;}if(cameraRequest!=null){cameraRequest.deny();cameraRequest=null;}if(chooser!=null)chooser.onReceiveValue(null);if(web!=null){web.stopLoading();web.destroy();}writer.shutdown();accounts.shutdown();audioJobs.shutdownNow();super.onDestroy();}
+ @Override protected void onResume(){super.onResume();activityPaused=false;if(spectrumRequested&&web!=null)spectrum(true);if(!closed&&!rendererGone&&web!=null){web.onResume();if(trusted(Uri.parse(web.getUrl()==null?"":web.getUrl())))web.evaluateJavascript("window.dispatchEvent(new Event('vibefy-android-resumed'))",null);}if(nativePlayback!=null)nativePlayback.foreground(true);if(updates!=null)updates.resumed();if(nearby==null&&!closed)nearby=new NearbyReceiver(this,this::joinNearby);}
+ @Override protected void onDestroy(){closed=true;PlaybackLevel.visual=false;if(web!=null)web.removeCallbacks(spectrumFrame);if(nativePlayback!=null)nativePlayback.close();if(nearby!=null){nearby.close();nearby=null;}if(cameraRequest!=null){cameraRequest.deny();cameraRequest=null;}if(chooser!=null)chooser.onReceiveValue(null);if(web!=null){web.stopLoading();web.destroy();}writer.shutdown();accounts.shutdown();audioJobs.shutdownNow();super.onDestroy();}
 }

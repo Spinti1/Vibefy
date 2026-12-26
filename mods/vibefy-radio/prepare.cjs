@@ -72,7 +72,6 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
   }
   if (name === 'songs.rs') change('"Spotify"', '"Vibefy"');
   if (name === 'icon.rs') {
-    change('if e != 0 && called_from(ret, &LOOKUP_SITES) { return e as u64; }','if e != 0 && called_from(ret, &LOOKUP_SITES) { if called_from(ret, &LOOKUP_SITES[1..]) { crate::controller::wheel_drawn(); } return e as u64; }');
     // The pinned decoder now receives the Vibefy artwork in place of the upstream logo.
     change('b019615b7fd3b1c23531c7cfd9be1d501642f887399d83e9c39d7dc759f34e97',
            '16834ef20d553cfcf01af3fa9a72aa1adc1d150035300567291202883657a672');
@@ -85,21 +84,17 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     change('Some(0));         // Cross and Triangle are not used','Some(0x9000)); // Cross and Triangle');
   }
   if (name === 'pad.rs') {
-    change('        std::thread::sleep(POLL);', [
-      '        let pad_left = last.iter().any(|b| b & DPAD_LEFT != 0)',
-      '            || (hid.is_some() && hid_last.is_some_and(|b| b & DPAD_LEFT != 0));',
-      '        keys.radio(front, pad_left, Instant::now());',
-      '        std::thread::sleep(POLL);'
-    ].join('\n'));
     change('fn game_in_front()', 'pub fn game_in_front()');
     change('enum Skip { Next, Previous }','enum Skip { Next, Previous, Channel, Toggle, Help, Softer, Louder, Suspend, Menu }');
-    change('[(B, Skip::Next), (X, Skip::Previous)]','[(B, Skip::Next), (X, Skip::Previous), (0x1000, Skip::Toggle), (0x8000, Skip::Channel), (0x0100, Skip::Help)]');
-    change('let mut last = [0u16; 4];','let mut last = [0u16; 4];\n    let mut keys = crate::keys::Keys::default();');
-    change('let front = game_in_front();', [
-      'let front = game_in_front();',
-      '        if let Some(key) = keys.poll(front,Instant::now()) {',
-      '            presses().push((Instant::now(),key));',
-      '        }'
+    source = source.replace(/    let xi = xinput\(\);[\s\S]*?(?=#\[cfg\(test\)\])/, [
+'    let mut keys = crate::keys::Keys::default();',
+'    while !STOP.load(Ordering::SeqCst) {',
+'        if let Some(key) = keys.poll(game_in_front(),Instant::now()) {',
+'            let mut queue=presses(); queue.retain(|(t,_)|fresh(*t)); queue.push((Instant::now(),key));',
+'        }',
+'        std::thread::sleep(POLL);',
+'    }',
+'}',''
     ].join('\n'));
   }
   if (name === 'link.rs') {
@@ -119,6 +114,7 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
 
     change('by_radio || game_counts(plays, own, WORLD_RADIOS.load(Ordering::Relaxed))', 'crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed))');
     change('let want = by_radio || by_game;', 'let want = crate::controller::audible(by_radio, plays, WORLD_RADIOS.load(Ordering::Relaxed));');
+    change('            std::thread::sleep(Duration::from_millis(50));','            std::thread::sleep(Duration::from_millis(if l.radio.fast_poll() { 12 } else { 50 }));');
     change('if want_now() != l.last_want', 'if l.radio.fast_poll() || want_now() != l.last_want');
     change('struct Link {','struct Link {\n    radio: crate::controller::Controller,');
     change('let mut l = Link {','let mut l = Link { radio: crate::controller::Controller::new(),');

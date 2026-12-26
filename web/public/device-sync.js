@@ -89,26 +89,10 @@
   const detail = document.getElementById('phone-output-detail');
   const choices = document.getElementById('phone-output-choices');
   const panel = document.getElementById('phone-output-panel');
-  const remember = document.getElementById('phone-output-remember');
+  const toggle = document.getElementById('device-connect');
+  const leave = document.getElementById('phone-disconnect');
   const reconnect = document.getElementById('phone-output-reconnect');
-  let requested, transferTimer, preferenceKey, preferred, restorePending = false;
-  function setPreferred(target) {
-    preferred = target;
-    restorePending = false;
-    try {
-      if (!preferenceKey) return;
-      if (target) localStorage.setItem(preferenceKey, target);
-      else localStorage.removeItem(preferenceKey);
-    } catch {}
-  }
-  function loadPreference(ticket) {
-    // Only the relay's pseudonymous account scope, never the ticket itself.
-    const scope = /^([a-f0-9]{64})\./.exec(ticket)?.[1];
-    preferenceKey = scope && mobile() ? 'vibefy-output-v1:' + scope : null;
-    preferred = null;
-    try { if (preferenceKey) preferred = localStorage.getItem(preferenceKey); } catch {}
-    restorePending = Boolean(preferred);
-  }
+  let requested, transferTimer;
   function clearTransfer() {
     clearTimeout(transferTimer);
     requested = transferTimer = undefined;
@@ -117,7 +101,6 @@
     if (!target || requested || !wanted || !state || socket?.readyState !== WebSocket.OPEN ||
         (state.output && !outputOnline()) || state.handoff ||
         !peers.some(p => p.id === target) || target === state.output) return;
-    restorePending = false;
     requested = target;
     transferTimer = setTimeout(() => { clearTransfer(); renderOutput(); }, 8000);
     renderOutput();
@@ -151,7 +134,11 @@
   }
   function renderOutput() {
     if (!phoneOutput || !picker) return;
-    phoneOutput.hidden = !wanted;
+    const available=!!window.vibefyYouTube?.connected&&!jamPending&&!window.vibefyJam?.active;
+    toggle.disabled=!available;
+    toggle.textContent=wanted?'Disconnect':'Connect';
+    phoneOutput.hidden=!available;
+    if(!wanted)detail.textContent='Connect';
     if (!wanted) {
       panel.hidden = true;
       picker.setAttribute('aria-expanded', 'false');
@@ -173,24 +160,19 @@
       button.setAttribute('aria-pressed', String(current));
       button.disabled = current || !online || busy || offline;
       button.textContent = deviceName(peer) + (current ? (state.playing ? ' · Playing' : ' · Selected') :
-        peer.id === requested ? ' · Connecting…' : peer.id === preferred ? ' · Saved' : '');
+        peer.id === requested ? ' · Connecting…' : '');
       button.onclick = () => transferTo(peer.id);
       return button;
     });
     choices.replaceChildren(...buttons);
-    remember.checked = Boolean(preferred);
-    remember.disabled = busy || (!preferred && (!online || !active));
     reconnect.disabled = busy || socket?.readyState === WebSocket.CONNECTING;
   }
   if (picker) {
     picker.onclick = () => {
+      if(!wanted){toggle.click();if(wanted){panel.hidden=false;picker.setAttribute('aria-expanded','true');}return;}
       panel.hidden = !panel.hidden;
       picker.setAttribute('aria-expanded', String(!panel.hidden));
       if (!panel.hidden && socket?.readyState !== WebSocket.OPEN) refreshConnection();
-    };
-    remember.onchange = () => {
-      setPreferred(remember.checked ? state?.output : null);
-      renderOutput();
     };
     reconnect.onclick = () => {
       if (reconnect.disabled) return;
@@ -240,13 +222,11 @@
     pendingSeek = null;
     lastDevices = '';
     peers = [];
-    preferred = preferenceKey = null;
-    restorePending = false;
     clearTransfer();
     renderOutput();
     outputSeen = undefined;
     outputs.replaceChildren();
-    status.textContent = window.vibefyYouTube?.connected ? 'Vibefy Connect is paused during Jam.' :
+    status.textContent = window.vibefyYouTube?.connected ? (jamPending?'Paused during Jam.':'') :
       'Sign in with the same Google account on your devices.';
   }
 
@@ -254,7 +234,6 @@
     try {
       const credential = await window.vibefyYouTube.deviceTicket();
       if (!wanted || generation !== ticket) return;
-      loadPreference(credential);
       const ws = new WebSocket(origin.replace('https:', 'wss:') + '/devices/session', ['vibefy-device', credential]);
       socket = ws;
       let firstSnapshot = true, firstOutput = true, shownOutput;
@@ -346,16 +325,9 @@
           outputs.replaceChildren(...buttons);
         }
         if (requested && state.output === requested && !state.handoff) {
-          if (preferred) setPreferred(requested);
           clearTransfer();
         } else if (requested && (!peers.some(p => p.id === requested) ||
                    (state.handoff && state.handoff.device !== requested))) clearTransfer();
-        // Never steal an existing session, start music or bypass a stop acknowledgement.
-        if (state.output || state.handoff || state.playing || (!previous && bridge()?.deviceQueue()?.paused === false)) restorePending = false;
-        if (restorePending && !requested && preferred !== id &&
-            peers.some(p => p.id === preferred) && !jamPending && !detach) {
-          transferTo(preferred);
-        }
         const outputKey = JSON.stringify([devices,state.index >= 0,state.playing,requested]);
         if (firstOutput || outputKey !== shownOutput) {
           firstOutput = false;
@@ -418,19 +390,35 @@
     }
   }
 
-  function syncAccount() {
+  async function leaveSession(){
+    if(detach)return;
+    if(!state||state.output!==id||socket?.readyState!==WebSocket.OPEN){disconnect();return;}
+    const current=generation;
+    const ok=await pauseForJam();
+    jamPending=false;
+    if(!ok&&generation===current)disconnect();
+    syncAccount();
+  }
+  toggle.onclick=()=>{
+    if(wanted){void leaveSession();return;}
+    syncAccount(true);
+  };
+  if(leave)leave.onclick=()=>void leaveSession();
+  function syncAccount(explicit=false) {
     const account = window.vibefyYouTube;
     if (accountRevision !== account?.sessionRevision) {
       accountRevision = account?.sessionRevision;
       if (detach) detach.finish(false);
       disconnect();
     }
+    renderOutput();
     if (!account?.connected || jamPending || window.vibefyJam?.active) {
       if (wanted && !detach) disconnect();
       if (!account?.connected) status.textContent = 'Sign in with the same Google account on your devices.';
       return;
     }
-    if (wanted) return;
+    if(wanted)return;
+    if(explicit!==true){status.textContent='';return;}
     wanted = true;
     status.textContent = 'Connecting to your devices…';
     renderOutput();
@@ -460,7 +448,7 @@
     });
   }
 
-  window.addEventListener('vibefy-account', syncAccount);
+  window.addEventListener('vibefy-account', ()=>syncAccount());
   window.addEventListener('online', refreshConnection);
   window.addEventListener('pageshow', refreshConnection);
   window.addEventListener('vibefy-android-resumed', refreshConnection);

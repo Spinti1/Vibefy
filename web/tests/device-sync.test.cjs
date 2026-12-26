@@ -10,13 +10,13 @@ const phone = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const queue = [{ id: 'abcdefghijk', duration: 180 }];
 const settle = () => new Promise(setImmediate);
 
-function player({ hidden = false, storage = new Map(), scope = 'a'.repeat(64), desktop = false, connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
+function player({ join = true, hidden = false, storage = new Map(), scope = 'a'.repeat(64), desktop = false, connected = true, id = phone, playingLocally = false, confirm = () => false, checkpoint } = {}) {
   const messages = [], sockets = [], events = {}, calls = [], timers = new Map();
   let clock = 10000, nextTimer = 0;
   const nodes = {
     'phone-output': {},
     'phone-output-panel': {hidden:true},
-    'phone-output-remember': {},
+    'device-connect': {click(){this.onclick();}},'phone-disconnect':{},
     'phone-output-reconnect': {},
     'phone-output-detail': {},
     'phone-output-switch': { setAttribute(key,value){this[key]=value;} },
@@ -57,6 +57,7 @@ function player({ hidden = false, storage = new Map(), scope = 'a'.repeat(64), d
     window, WebSocket: Socket, crypto: { randomUUID: () => id }, performance: { now: () => clock },
     setTimeout: fn => { timers.set(++nextTimer,fn); return nextTimer; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}
   });
+  if(join&&connected)nodes["device-connect"].click();
   return { messages, timers, nodes, window, account, sockets, events, calls, setClock: now => { clock = now; }, outputs: nodes['device-sync-outputs'] };
 }
 
@@ -97,22 +98,18 @@ test('two phones and a third destination are separately selectable without guess
  assert.equal(ws.sent.at(-1).device,'tablet');
 });
 
-test('remembered speaker restores once in an idle session only, with account isolation',async()=>{
- const storage=new Map();
- const first=player({storage});await settle();
- first.sockets[0].snapshot(pc);
- const remember=first.nodes['phone-output-remember'];
- remember.checked=true;remember.onchange();
- assert.ok(!JSON.stringify([...storage]).includes('fixture-ticket'));
- for(const [scope,output,expected] of [['a',null,1],['b',null,0],['a',phone,0],['a',pc,0]]){
-   const next=player({storage,scope:scope.repeat(64)});await settle();
-   const ws=next.sockets[0];ws.snapshot(output,1,-1);ws.snapshot(output,1,-1);
-   assert.equal(ws.sent.length,expected);
-   if(expected)assert.deepEqual(ws.sent[0],{action:'transfer',device:pc,revision:1});
- }
- remember.checked=false;remember.onchange();
- const off=player({storage});await settle();off.sockets[0].snapshot(null,1,-1);
- assert.equal(off.sockets[0].sent.length,0);
+test('sign-in, stale preferences and visibility do not initiate Connect', async()=>{
+ const storage=new Map([['vibefy-output-v1:'+'a'.repeat(64),pc]]);
+ const p=player({storage,join:false});
+ p.events['vibefy-account']();p.events.pageshow();p.events.online();
+ await settle();
+ assert.deepEqual(p.calls,[]);
+ p.nodes['phone-output-switch'].onclick();await settle();
+ const ws=p.sockets[0];ws.snapshot(null);
+ assert(!ws.sent.some(m=>m.action==='transfer'));
+ p.nodes['phone-disconnect'].onclick();
+ p.events.online();p.events.pageshow();await settle();
+ assert.equal(ws.readyState,3);assert.equal(p.sockets.length,1);
 });
 
 test('leaving a paired phone does not move audio from speakers and pause keeps the bridge alive',async()=>{
@@ -127,7 +124,7 @@ test('leaving a paired phone does not move audio from speakers and pause keeps t
  assert.equal(messages.at(-1).active,false);
 });
 
-test('opening a signed-in device joins the current output without starting local audio', async () => {
+test('manually connecting a signed-in device joins the current output without starting local audio', async () => {
   for (const [first, second] of [[pc, phone], [phone, pc]]) {
     const client = player({ id: second });
     await settle();
@@ -149,6 +146,8 @@ test('local playback already in progress seeds an empty session once after accou
   client.account.connected = true;
   client.events['vibefy-account']();
   client.events['vibefy-account']();
+  assert.equal(client.sockets.length,0);
+  client.nodes['device-connect'].click();
   await settle();
   assert.equal(client.sockets.length, 1);
   const [ws] = client.sockets;
@@ -159,7 +158,7 @@ test('local playback already in progress seeds an empty session once after accou
   assert.equal(ws.sent[0].position, 37);
 });
 
-test('Jam waits for playback release and Connect returns automatically after it ends', async () => {
+test('Jam waits for playback release and Connect stays off after it ends', async () => {
   const client = player();
   await settle();
   const [ws] = client.sockets;
@@ -174,6 +173,8 @@ test('Jam waits for playback release and Connect returns automatically after it 
   assert.equal(ws.readyState, 3);
   connect.resumeAfterJam();
   await settle();
+  assert.equal(client.sockets.length,1);
+  client.nodes["device-connect"].click();await settle();
   assert.equal(client.sockets.length, 2);
 });
 

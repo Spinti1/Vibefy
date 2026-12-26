@@ -36,7 +36,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .color(palette.text),
         );
         ui.add_space(10.0);
-        let tiles: Vec<_> = all
+        let mut tiles: Vec<_> = all
             .iter()
             .filter(|tile| {
                 tile_group(tile) == group
@@ -46,6 +46,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             })
             .cloned()
             .collect();
+        if group==4 && crate::recommendations::available(app) {
+            crate::recommendations::home(app,ui);
+            let state=&app.personal.recommendations;
+            tiles.extend(state.playlists.iter().filter(|mix| !mix.tracks.is_empty() && state.playlist(&mix.source).is_some()).map(|mix|Tile {
+                image:mix.cover().map(str::to_owned),name:mix.title.clone(),page:Page::LocalCollection(mix.source.clone()),
+                uri:Some(mix.source.clone()),liked:false,owned_playlist:None,song:None,
+            }));
+        }
         if tiles.is_empty() {
             ui.small(if group == 4 {
                 "Create a playlist above, then add songs from search using their right-click menu."
@@ -444,7 +452,9 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &[Tile]) {
                     };
                     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
                     let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
-                    if *liked {
+                    if image.is_none() && uri.as_deref().is_some_and(|s|s.starts_with(crate::recommendations::PREFIX)) {
+                        crate::recommendations::paint_mix(ui,cover,name);
+                    } else if *liked {
                         super::sidebar::liked_cover(ui, cover, 6.0);
                     } else {
                         widgets::paint_cover(
@@ -501,7 +511,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &[Tile]) {
                             if context_here {
                                 app.actions.push(Action::TogglePlay);
                             } else if let Page::LocalCollection(source) = page {
-                                if let Some(saved) = app.source_collection(source).cloned() {
+                                if let Some(saved) = app.personal.recommendations.playlist(source).or_else(||app.source_collection(source)).cloned() {
                                     app.actions
                                         .push(Action::Addon(crate::addons::Command::Play {
                                             tracks: saved.tracks.clone(),

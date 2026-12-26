@@ -17,7 +17,7 @@ pub fn default_root() -> Option<std::path::PathBuf> {
 // The Bogdy launcher's shared mods directory is not the engine's ASI directory.
 // Follow the selected version in the custom library first, then the default.
 fn engine(dir: &Path) -> bool {
-    ["victory-amd.exe", "victory.exe"]
+    ["victory-amd.exe", "victory.exe", "vodka.exe", "vodka-znver5.exe", "larpcity.exe"]
         .iter()
         .any(|name| dir.join(name).is_file())
 }
@@ -74,7 +74,7 @@ fn resolve_profile(profile: &Path) -> io::Result<std::path::PathBuf> {
         }
         for root in &roots {
             let path = root.join(&selected);
-            if path.join("victory-amd.exe").is_file() {
+            if engine(&path) {
                 return Ok(path);
             }
         }
@@ -93,7 +93,7 @@ fn resolve_profile(profile: &Path) -> io::Result<std::path::PathBuf> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(valid_tag)
-                && path.join("victory-amd.exe").is_file()
+                && engine(&path)
             {
                 if only
                     .as_ref()
@@ -137,7 +137,7 @@ pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
         root.join("mods")
     } else {
         return Err(io::Error::other(
-            "Choose VIctoryBogdy or the version folder containing victory-amd.exe.",
+            "Choose VIctoryBogdy or the VIctory, Vodka or LarpCity game folder.",
         ));
     };
     match fs::symlink_metadata(&folder) {

@@ -160,6 +160,7 @@ impl Tablet {
     }
     pub(super) fn link(&mut self) {
         self.memory.unlinked = !self.memory.unlinked;
+        crate::player::set_radio_library(!self.memory.unlinked);
         self.panel.library = None;
         self.panel.stamp = None;
         self.panel.last_check = None;

@@ -28,6 +28,12 @@ pub enum Background {
     Orbit,
     BeatGlow,
     BeatWaves,
+    Shockwave,
+    SolarFlare,
+    Prism,
+    BassTunnel,
+    NeonTide,
+    Vortex,
     CoverArt,
     CustomImage,
 }
@@ -54,6 +60,8 @@ pub enum FontStyle {
 pub struct Appearance {
     pub background: Background,
     pub animation_speed: f32,
+    pub beat_palette: u8,
+    pub tint_interface: bool,
     pub reactivity: f32,
     pub blur: f32,
     pub darkness: f32,
@@ -83,6 +91,8 @@ impl Default for Appearance {
         Self {
             background: Background::BlurredCover,
             animation_speed: 1.0,
+            beat_palette: 0,
+            tint_interface: false,
             reactivity: 1.0,
             blur: 18.0,
             darkness: 0.55,
@@ -118,6 +128,7 @@ impl Appearance {
                 fallback
             }
         };
+        self.beat_palette = self.beat_palette.min(8);
         self.reactivity = finite(self.reactivity, 1.0, 0.0, 2.0);
         self.animation_speed = finite(self.animation_speed, 1.0, 0.2, 2.0);
         self.blur = finite(self.blur, 18.0, 0.0, 48.0);

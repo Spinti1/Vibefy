@@ -24,6 +24,7 @@ from jam_gateway import router as jam_router
 from google_session import router as google_router, configured as google_renewal_configured
 from listening_stats import router as stats_router
 from playlist_covers import router as covers_router
+from match_feedback import router as feedback_router
 
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Vibefy", docs_url=None, redoc_url=None, openapi_url=None)
@@ -31,6 +32,7 @@ app.include_router(jam_router)
 app.include_router(google_router)
 app.include_router(stats_router)
 app.include_router(covers_router)
+app.include_router(feedback_router)
 VIDEO = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST = re.compile(r"^(?:PL|OLAK5uy_|RDCLAK5uy_|RDAMPL|RDAMVM)[A-Za-z0-9_-]{8,180}$")
 CACHE = OrderedDict()
@@ -110,7 +112,10 @@ def track(row):
 async def security(request: Request, call_next):
     if request.method == "POST":
         try:
-            if int(request.headers.get("content-length", "0")) > 64 * 1024:
+            # The cover handler bounds streamed input separately and re-encodes
+            # to 64 KiB after decoding the JPEG/PNG/WebP upload.
+            limit = 370000 if request.url.path == "/api/playlist-covers" else 64 * 1024
+            if int(request.headers.get("content-length", "0")) > limit:
                 return JSONResponse({"detail": "Request is too large."}, 413)
         except ValueError:
             return JSONResponse({"detail": "Invalid request size."}, 400)
@@ -214,6 +219,7 @@ class MatchCandidate(MatchSong):
 
 
 class RecordingMatch(MatchSong):
+    rejected: list[str] = Field(default_factory=list, max_length=12)
     refresh: bool = False
     previous: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
     candidates: list[MatchCandidate] | None = Field(default=None, max_length=8)
@@ -230,7 +236,7 @@ def best_recording(source, tracks):
 
 def find_recording(song):
     source = song.model_dump(exclude={"candidates"})
-    key = ("recording-match-v5", *(source[field] for field in MatchSong.model_fields))
+    key = ("recording-match-v6", *(source[field] for field in MatchSong.model_fields))
 
     def load():
         music = YTMusic(requests_session=False)
@@ -240,6 +246,7 @@ def find_recording(song):
         best = (0, None)
         original = (0, None)
         previous = getattr(song, "previous", None) if getattr(song, "refresh", False) else None
+        rejected = set(getattr(song,"rejected",())) if previous else set()
         failed = False
         lead_query = f"{song.primary_artist or song.artist} {base_title}".strip()[:160]
         queries = dict.fromkeys(((lead_query, "songs"), (studio_query, "songs"), (query, "songs"), (query, None), (query, "videos"),
@@ -254,8 +261,8 @@ def find_recording(song):
             if previous:
                 same = next((t for t in matches if t["id"] == previous), None)
                 if same:
-                    original = (1, same)
-                matches = [t for t in matches if t["id"] != previous]
+                    original = (recording_score(source, same), same)
+                matches = [t for t in matches if t["id"] != previous and t["id"] not in rejected]
             result = best_recording(source, matches)
             if result[0] > best[0]:
                 best = result
@@ -263,7 +270,7 @@ def find_recording(song):
                 break
         if best[0] >= .7:
             return best[1]
-        if original[0] >= .7:
+        if previous not in rejected and original[0] >= .7:
             return original[1]
         if failed:
             raise HTTPException(503, "Recording lookup is temporarily unavailable.")

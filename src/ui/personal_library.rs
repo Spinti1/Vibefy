@@ -10,21 +10,21 @@ fn send(app: &mut App, action: Edit) {
 }
 
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
-    let mixes=crate::recommendations::available(app);
-    let width=ui.available_width().min(if mixes {1110.} else {810.});
-    if mixes && width>=860. {
+    let has_stats=app.music_accounts[0].connected;
+    let width=ui.available_width().min(if has_stats {1110.} else {810.});
+    if has_stats && width>=860. {
         let side=(width*0.27).min(296.);
         ui.allocate_ui_with_layout(egui::vec2(width,0.),egui::Layout::left_to_right(egui::Align::Min),|ui| {
             ui.spacing_mut().item_spacing.x=14.;
             home_card(app,ui,width-side-248.,playlist_actions);
             home_card(app,ui,220.,account_actions);
-            home_card(app,ui,side,crate::recommendations::home);
+            home_card(app,ui,side,stats_card);
         });
-    } else if mixes && width>=500. {
+    } else if has_stats && width>=500. {
         ui.allocate_ui_with_layout(egui::vec2(width,0.),egui::Layout::left_to_right(egui::Align::Min),|ui| {
             ui.spacing_mut().item_spacing.x=14.;
             home_card(app,ui,220.,account_actions);
-            home_card(app,ui,width-234.,crate::recommendations::home);
+            home_card(app,ui,width-234.,stats_card);
         });
         ui.add_space(12.);
         home_card(app,ui,width,playlist_actions);
@@ -36,7 +36,7 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
         });
     } else {
         home_card(app,ui,width,account_actions);
-        if mixes {ui.add_space(12.);home_card(app,ui,width,crate::recommendations::home);}
+        if has_stats {ui.add_space(12.);home_card(app,ui,width,stats_card);}
         ui.add_space(12.);
         home_card(app,ui,width,playlist_actions);
     }
@@ -54,14 +54,39 @@ fn home_card(app: &mut App, ui: &mut egui::Ui, width: f32, contents: fn(&mut App
     });
 }
 
+fn stats_card(app: &mut App, ui: &mut egui::Ui) {
+    let p=&app.palette;
+    home_heading(ui,p,"Listening stats");
+    let Some((_,Ok(stats)))=app.personal.stats.as_ref().filter(|(scope,_)|
+        app.personal.scope.as_ref()==Some(scope) && app.personal.observed==Some(app.music_accounts_serial[0])) else {
+        ui.small("Waiting for listening history…");
+        return;
+    };
+    let cloud=app.personal.stats_cloud.as_ref();
+    let minutes=cloud.map_or(stats.milliseconds/60_000,|t|t.seconds/60);
+    theme::text(ui,&format!("{} h  {} min",minutes/60,minutes%60),theme::bold(24.),p.accent);
+    ui.small(format!("{} plays  ·  {} songs  ·  {} playlists",cloud.map_or(stats.plays,|t|t.plays),
+        cloud.map_or(stats.tracks.len(),|t|t.songs),cloud.map_or(stats.playlists.len(),|t|t.playlists)));
+    ui.separator();
+    for (label,value) in [
+        ("Song",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.tracks),|t|t.track.as_deref().unwrap_or("—"))),
+        ("Artist",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.artists),|t|t.artist.as_deref().unwrap_or("—"))),
+        ("Playlist",cloud.map_or_else(||crate::listening_stats::Stats::top(&stats.playlists),|t|t.playlist.as_deref().unwrap_or("—"))),
+    ] {
+        ui.horizontal(|ui|{
+            ui.add_sized([48.,18.],egui::Label::new(egui::RichText::new(label).small().color(p.secondary)));
+            ui.add(egui::Label::new(egui::RichText::new(value).strong()).truncate()).on_hover_text(value);
+        });
+    }
+}
+
 fn account_actions(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette;
-    home_heading(ui, &p, "Accounts & stats");
+    home_heading(ui, &p, "Accounts");
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 5.0;
     if account_button(ui, &p, Icon::YouTubeBrand, "YouTube").clicked() { send(app, Edit::Show(Dialog::YouTube)); }
     if account_button(ui, &p, Icon::SpotifyBrand, "Spotify").clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
-    if account_button(ui, &p, Icon::AudioLines, "Listening stats").clicked() { send(app, Edit::ShowStats); }
 
 }
 
@@ -134,13 +159,6 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
         }
 
         if theme::pill_button(ui, &p, "Share to phone · QR", false).clicked() {send(app,Edit::PhoneShare{source:source.into(),revoke:false});}
-        if theme::pill_button(ui, &p, "Change cover", false)
-            .on_hover_text("Choose a JPG, PNG or WebP. People with the playlist link can see the cover.").clicked() {
-            send(app, Edit::Cover(source.into(), false));
-        }
-        if crate::library_covers::valid(&cover) && theme::pill_button(ui, &p, "Remove cover", false).clicked() {
-            send(app, Edit::Cover(source.into(), true));
-        }
         if theme::pill_button(ui, &p, "Edit details", false).clicked() {
             send(
                 app,
@@ -309,6 +327,11 @@ pub fn song_menu(
         let remote = crate::addons::playlist_url(&source).is_ok()
             || app.personal.backups.get(&source).is_some_and(|report|!report.remote.is_empty());
         let song=&tracks[0].uri;
+        if (song.starts_with("spotify:track:")||song.starts_with("vibefy:youtube:"))
+            && super::widgets::menu_item(ui,&palette,Some(Icon::AudioLines),"Report wrong match & retry") {
+            send(app,Edit::ReportMatch(source.clone(),song.clone()));
+            ui.close();
+        }
         if super::widgets::menu_item(ui,&palette,Some(Icon::Refresh),"Reload song") {
             send(app,Edit::ReloadSong(source.clone(),song.clone()));
             ui.close();
@@ -467,6 +490,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     }
                     ui.small("JPG, PNG or WebP · Uploaded to your account. Anyone with the artwork link can view it.");
                     if crate::library_covers::valid(cover) {
+                        if ui.button("Remove cover").clicked() { action = Some(Edit::Cover(source.clone(), true)); }
                         if ui.button("Copy artwork link").clicked() { ui.ctx().copy_text(cover.clone()); }
                     } else { text_field(ui,&p,cover,"Optional artwork URL",600); }
                     let valid_cover=cover.trim().is_empty()||crate::addons::safe_art_url(cover.trim());

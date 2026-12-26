@@ -7,6 +7,35 @@ import java.nio.ByteBuffer;
 /** PCM only. No microphone, capture permission, second decoder or change to device volume. */
 @androidx.media3.common.util.UnstableApi
 final class PlaybackLevel extends BaseAudioProcessor {
+    // Read-only spectrum. Keep the existing PCM path and avoid microphone access.
+    static volatile boolean visual;
+    static volatile int[] spectrum;
+    private final float[] wave = new float[1024];
+    private int cursor, frames;
+    private void analyse(ByteBuffer pcm) {
+        int rate=inputAudioFormat.sampleRate;
+        int stride=2*inputAudioFormat.channelCount;
+        if(rate<=0 || stride<=0)return;
+        for(int i=pcm.position();i+stride<=pcm.limit();i+=stride){
+            wave[cursor]=pcm.getShort(i)/32768f;
+            cursor=(cursor+1)&1023;
+            if(++frames<rate/25)continue;
+            frames=0;
+            int[] bins=new int[24];
+            for(int k=0;k<bins.length;k++){
+                double hz=55*Math.pow(180,k/23.0);
+                if(hz>=rate*0.49)break;
+                double coeff=2*Math.cos(2*Math.PI*hz/rate),a=0,b=0;
+                for(int n=0;n<1024;n++){
+                    double value=wave[(cursor+n)&1023]*(1-Math.abs(n-512)/512.0)+coeff*a-b;
+                    b=a;a=value;
+                }
+                double magnitude=Math.sqrt(Math.max(0,a*a+b*b-coeff*a*b))/256;
+                bins[k]=(int)Math.min(255,45*Math.log1p(380*magnitude));
+            }
+            spectrum=bins;
+        }
+    }
     volatile boolean enabled;
     volatile boolean silent;
     private double gain = 1, power;
@@ -17,6 +46,7 @@ final class PlaybackLevel extends BaseAudioProcessor {
     }
 
     @Override protected void onFlush() {
+        cursor=frames=0; spectrum=null; java.util.Arrays.fill(wave,0);
         gain = 1;
         power = zeros = 0;
         silent = false;
@@ -25,6 +55,7 @@ final class PlaybackLevel extends BaseAudioProcessor {
     @Override public void queueInput(ByteBuffer input) {
         int bytes = input.remaining(), count = bytes / 2;
         if (count == 0) return;
+        if(visual)analyse(input);
         ByteBuffer output = replaceOutputBuffer(bytes);
         boolean normalize = enabled;
         long energy = 0;

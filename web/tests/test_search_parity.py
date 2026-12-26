@@ -150,4 +150,11 @@ class SearchTests(unittest.TestCase):
   self.assertGreater(score(source,clip),.9)
   self.assertEqual(score(source,{**clip,'explicit':False}),0)
   self.assertEqual(score(source,{**clip,'title':'Example – Cantec de seara (Radio Edit)'}),0)
+ def test_upload_channel_does_not_outrank_the_artist(self):
+  score=self.scope()[0]['recording_score']
+  song=dict(artist='Artist Name',title='First Song',duration=210)
+  upload=dict(artist='Archive',title='Artist Name - First Song',duration=210)
+  self.assertGreater(score(song, song), score(song,upload))
+  self.assertLess(score(song,upload),.96)
+  self.assertEqual(score(song,{**upload,'title':'Other Band - First Song'}),0)
 if __name__=='__main__':unittest.main()

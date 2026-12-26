@@ -607,6 +607,12 @@ pub(super) fn background_settings(
                 Background::Orbit,
                 Background::BeatGlow,
                 Background::BeatWaves,
+                Background::Shockwave,
+                Background::SolarFlare,
+                Background::Prism,
+                Background::BassTunnel,
+                Background::NeonTide,
+                Background::Vortex,
             ]
             .into_iter()
             .enumerate()
@@ -658,6 +664,17 @@ pub(super) fn background_settings(
                 .show_value(false),
         )
         .on_hover_text("Follows audio playing in Vibefy.");
+        let names=["Artwork","Spectrum","Ice","Ember","Cyberpunk","Acid","Sunset","Lagoon","Ultraviolet"];
+        ui.horizontal_wrapped(|ui|{
+            egui::ComboBox::from_id_salt("pulse-colors")
+                .selected_text(names[usize::from(appearance.beat_palette.min(8))])
+                .show_ui(ui,|ui|{
+                    for (i,name) in names.iter().enumerate(){
+                        ui.selectable_value(&mut appearance.beat_palette,i as u8,*name);
+                    }
+                });
+            ui.checkbox(&mut appearance.tint_interface,"Color interface");
+        });
     }
     if show_cover {
         ui.checkbox(&mut appearance.show_cover, "Show cover");
@@ -714,6 +731,12 @@ fn background_label(background: Background) -> &'static str {
         Background::Fluid => "Fluid",
         Background::Orbit => "Orbit",
         Background::BeatGlow => "Beat Glow",
+        Background::Shockwave => "Shockwave",
+        Background::SolarFlare => "Solar Flare",
+        Background::Prism => "Prism",
+        Background::BassTunnel => "Bass Tunnel",
+        Background::NeonTide => "Neon Tide",
+        Background::Vortex => "Vortex",
         Background::BeatWaves => "Beat Waves",
         Background::CoverArt => "Cover art",
         Background::CustomImage => "Custom image",

@@ -137,6 +137,8 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         widgets::paint_shadow(ui, &palette, rect, radius);
         if hero.liked {
             super::sidebar::liked_cover(ui, rect, radius);
+        } else if hero.images.image.is_none() && hero.byline.first().is_some_and(|(owner,_)|owner=="Made For You") {
+            crate::recommendations::paint_mix(ui,rect,hero.title);
         } else {
             widgets::paint_cover_with_thumbnail(
                 ui,

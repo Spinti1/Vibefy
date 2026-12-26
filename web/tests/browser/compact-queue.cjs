@@ -20,18 +20,40 @@ const root=path.resolve(__dirname,'../../public');
   }
   await context.addInitScript(()=>localStorage.setItem('vibefy-phone-gesture-guide-v2','1'));
   const page=await openPhone();
+  page.setDefaultTimeout(5000);
+  await page.evaluate(()=>{
+   const lib=window.vibefyWebLibrary;
+   lib.save({id:'local:test',title:'Test',tracks:[{id:'abcdefghijk',artist:'Test',title:'First',duration:120}]});
+   lib.open('local:test');
+   document.getElementById('edit-collection').click();
+  });
+  assert(await page.locator('#library-view #edit-playlist-dialog').isVisible());
+  await page.locator('#playlist-cover-file').setInputFiles(path.join(root,'assets/icon.png'));
+  await page.waitForFunction(()=>window.vibefyWebLibrary.selected()?.cover?.startsWith('data:image/'));
+  await page.evaluate(()=>{
+   closeInlinePanels();
+   Object.defineProperty(navigator,'serviceWorker',{value:{controller:{}}, configurable:true});
+   document.getElementById('offline-playlist').click();
+  });
+  await page.getByText('Choose MP3 files',{exact:true}).waitFor();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('input[accept="audio/mpeg"]').setInputFiles({name:'Test - First.mp3',mimeType:'audio/mpeg',buffer:Buffer.from('test storage only')});
+  await page.waitForFunction(()=>window.vibefyOfflineUrl(window.vibefyWebLibrary.selected().tracks[0]));
+  await page.evaluate(()=>document.getElementById('remove-offline-playlist').click());
+  await page.waitForFunction(()=>!window.vibefyWebLibrary.selected().tracks[0].audioId);
+  await page.evaluate(()=>window.vibefyWebLibrary.open(null));
   await page.waitForFunction(()=>!!window.vibefyWebLibrary);
   await page.evaluate(()=>{
    queue=['First','Second','Third','Fourth'].map((title,i)=>({title,artist:'Test',duration:120,id:String(i+1).repeat(11)}));
-   index=0;queueOrder=[0,2,1,3];embedded.active=true;
+   index=0;queueOrder=[0,2,1,3];embedded.active=true;embedded.loadQueue=async()=>{};
    openDialog('queue');
   });
   const popup=page.locator('#queue-dialog'),rows=popup.locator('.track-play');
-  assert(await popup.evaluate(el=>el.matches(':modal')));
+  assert(await popup.evaluate(el=>!el.matches(':modal')&&!!el.closest('#view')));
   await popup.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
   const box=await popup.boundingBox();
   const viewport=await page.evaluate(()=>({h:innerHeight,w:innerWidth}));
-  assert(Math.abs(box.y+box.height/2-viewport.h/2)<5,JSON.stringify({box,viewport,style:await popup.evaluate(el=>{const s=getComputedStyle(el);return [s.position,s.margin,s.inset,s.height,s.transform]})}));
+  assert(box.width<=viewport.w && box.y<viewport.h && box.y+box.height>0);
   assert.equal(await rows.first().getAttribute('aria-label'),'Play Third by Test');
   await rows.first().evaluate(el=>{
    for(const [type,x] of [['pointerdown',210],['pointermove',175],['pointerup',110]]){
@@ -51,6 +73,11 @@ const root=path.resolve(__dirname,'../../public');
    openDialog('now');
    document.dispatchEvent(new Event('vibefy-playback'));
   });
+  await page.evaluate(()=>openDialog('queue'));
+  assert(await page.locator('#now-dialog #queue-dialog').isVisible());
+  assert(await popup.evaluate(el=>!el.matches(':modal')));
+  await page.locator('#queue-dialog [data-close]').click();
+  assert(await page.locator('#now-dialog').isVisible());
   const lines=page.locator('.phone-preview-lines'),follow=page.locator('.phone-lyrics-preview .lyric-follow');
   await lines.locator('.current').waitFor();
   await lines.evaluate(el=>{el.dispatchEvent(new WheelEvent('wheel',{deltaY:-100}));el.scrollTop=0;});
@@ -63,6 +90,10 @@ const root=path.resolve(__dirname,'../../public');
   assert.deepEqual(await page.evaluate(()=>[current().id,audio.currentTime,audio.paused]),before);
   await page.evaluate(()=>document.querySelector('#now-dialog').close());
   await page.setViewportSize({width:1280,height:800});
+  await page.evaluate(()=>openDialog('queue'));
+  assert(await page.locator('#view #queue-dialog').isVisible());
+  await page.evaluate(()=>openDialog('queue'));
+  assert(!await popup.isVisible());
   const accountBox=await page.locator('.home-accounts .account-action').first().boundingBox();
   assert(accountBox.width<190 && accountBox.height<=34,JSON.stringify(accountBox));
   await page.evaluate(()=>{
@@ -74,6 +105,29 @@ const root=path.resolve(__dirname,'../../public');
   await page.locator('#lyrics-follow').click();
   assert.equal(await page.locator('#lyrics-follow').isVisible(),false);
   assert.deepEqual(await page.evaluate(()=>[current().id,audio.currentTime,audio.paused]),desktopBefore);
+  await page.evaluate(()=>{
+   $('lyrics-dialog').close();
+   const a=window.vibefyYouTube;
+   Object.defineProperties(a,{connected:{value:true,configurable:true},sessionVersion:{value:111,configurable:true}});
+   a.listeningStats=async()=>({seconds:3660,plays:42,songs:20,playlists:2,track:'Test Song',artist:'Test Artist',playlist:'Mix'});
+   a.forYou=async()=>({prefs:{},mixes:[{name:'On Repeat',tracks:[{id:'abcdefghijk',title:'Test Song',artist:'Test Artist',duration:180}],updated:'today'}]});
+   window.dispatchEvent(new Event('vibefy-account'));
+  });
+  await page.waitForTimeout(300);
+  for(const width of [1280,390]){
+   await page.setViewportSize({width,height:844});
+   assert.match(await page.locator('#stats-card').innerText(),/42/);
+   assert.match(await page.locator('#home-collections').innerText(),/On Repeat/);
+   assert(await page.locator('#stats-card').isVisible());
+  }
+  await page.locator('#home-collections').getByText('On Repeat',{exact:true}).first().click({timeout:2000});
+  assert.equal(await page.evaluate(()=>window.vibefyWebLibrary.selected()?.title),'On Repeat');
+  await page.evaluate(()=>{
+   Object.defineProperties(window.vibefyYouTube,{connected:{value:false},sessionVersion:{value:112}});
+   window.dispatchEvent(new Event('vibefy-account'));
+  });
+  assert.equal(await page.locator('#stats-card').isVisible(),false);
+  assert.doesNotMatch(await page.locator('#home-collections').textContent(),/On Repeat/);
   assert.deepEqual(errors,[]);
   console.log('Queue gestures, phone and desktop button sizes, and returning to lyrics without changing playback verified.');
  }finally{await browser.close();}

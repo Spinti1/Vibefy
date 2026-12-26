@@ -110,9 +110,11 @@ test('a failed revision check preserves existing cards and backs off',async()=>{
  assert.equal(count,1);assert.equal(x.dom['for-you'].children[0],first);
 });
 
-test('Made For You lives next to accounts with automatic mixes and privacy checkboxes only',async()=>{
+test('Made For You lives in Vibefy playlists with automatic mixes and privacy checkboxes only',async()=>{
  const html=fs.readFileSync(path.resolve(__dirname,'../public/app.html'),'utf8');
- assert.match(html,/class="home-accounts"[^]*?<\/section><section id="for-you" hidden><\/section><section class="welcome-card"/);
+ assert.match(html,/id="vibefy-playlist-section"[^]*?id="for-you"[^]*?id="home-collections"/);
+ assert.doesNotMatch(html,/id="open-stats"/);
+ assert.match(html,/id="stats-card"/);
  assert.equal(html.split('id="for-you"').length,2);
  const x=setup();await next();
  const bar=x.dom['for-you'].children[0];
@@ -126,15 +128,17 @@ test('a mix opens in the library without persisting it and a copy is independent
  const x=setup();await next();
  const library=x.window.vibefyWebLibrary;
  let opened,copy;
- Object.assign(library,{open:id=>opened=id,save:c=>copy=c,toast:()=>{}});
+ Object.assign(library,{art:url=>url,open:id=>opened=id,save:c=>copy=c,toast:()=>{}});
  x.account.sessionVersion++;
- x.account.forYou=async()=>({prefs:{},mixes:[{name:'On Repeat',tracks:[x.track],updated:'today'}]});
+ x.account.forYou=async()=>({prefs:{},mixes:[{name:'On Repeat',tracks:[x.track,{...x.track,id:'lmnopqrstuv',image:'https://i.scdn.co/album'}],updated:'today'}]});
  x.handlers['vibefy-account']();await next();
- x.dom['for-you'].children[1].children[0].onclick();
+ assert.equal(x.window.vibefyTaste.mixes().length,1);
+ library.open(x.window.vibefyTaste.mixes()[0].id);
  assert.match(opened,/^mix:/);
  assert.ok(!x.dom['taste-dialog'].open);
  const taste=x.window.vibefyTaste,mix=taste.playlist(opened);
  assert.equal(mix.title,'On Repeat');
+ assert.equal(mix.cover,'https://i.scdn.co/album');
  assert.equal(mix.tracks[0].id,x.track.id);
  assert.equal(copy,undefined);
  taste.saveCopy(opened);

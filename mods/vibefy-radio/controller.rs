@@ -6,21 +6,8 @@ use std::time::{Duration, Instant};
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 static TAP: AtomicU64 = AtomicU64::new(0);
-pub fn left_tap() {
+pub fn tablet_tap() {
     TAP.store(protocol::now(), Ordering::Release);
-}
-static WHEEL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static HELD: AtomicU64 = AtomicU64::new(0);
-pub fn held_open() {
-    HELD.store(protocol::now(), Ordering::Relaxed);
-}
-fn wheel_requested() -> bool {
-    let now = protocol::now();
-    now.saturating_sub(WHEEL.load(Ordering::Relaxed)) < 145
-        || now.saturating_sub(HELD.load(Ordering::Relaxed)) < 90
-}
-pub fn wheel_drawn() {
-    WHEEL.store(protocol::now(), Ordering::Relaxed);
 }
 static VOLUME: AtomicU8 = AtomicU8::new(100);
 pub fn gain() -> f32 {
@@ -114,6 +101,23 @@ impl Controller {
         }
         u8::from(self.menu())
     }
+    fn set_transport(&mut self, play: bool) {
+        if !play {
+            self.paused = true;
+            self.tx.data.clear();
+        } else {
+            if !self.paused
+                && self.tx.mode == 1
+                && matches!(self.state.get(1..), Some("pause" | "error"))
+                && !self.tx.data.contains('t')
+            {
+                self.tx.data.push('t');
+                self.tx.seq += 1;
+            }
+            self.paused = false;
+            self.suspended = false;
+        }
+    }
     fn key(&mut self, key: Skip) -> Option<char> {
         if matches!(key, Skip::Softer | Skip::Louder) {
             let current = VOLUME.load(Ordering::Relaxed);
@@ -159,18 +163,18 @@ impl Controller {
             && self.connected
             && !self.state.ends_with("off")
     }
-    fn permitted(&mut self, want: bool, front: bool, stop: bool, resume: bool) -> bool {
-        if stop || !front {
-            self.suspended |= self.tx.mode == 1 || want;
+    fn permitted(&mut self, want: bool, _front: bool, stop: bool, resume: bool) -> bool {
+        if stop {
+            self.suspended |= self.tx.mode == 1 || want || self.menu_until.is_some();
         } else if resume && want {
             self.suspended = false;
         }
-        want && front && !self.suspended && !stop
+        want && !self.suspended && !stop
     }
 
     pub fn fast_poll(&self) -> bool {
         self.wheel
-            || wheel_requested()
+            || TAP.load(Ordering::Acquire) != 0
             || self.lost_signal.is_some()
             || (self.routing() && self.tx.mode == 0 && self.connected)
             || self.awaiting_pause()
@@ -197,10 +201,10 @@ impl Controller {
             self.menu_until = None;
         }
         let menu_wait = self.menu_until.is_some();
-        if menu_wait && !front && selected {
-            self.suspended = true;
-        }
-        let want = if menu_wait {
+
+        let want = if !front && selected && self.tx.mode == 1 && !menu_wait {
+            true
+        } else if menu_wait {
             false
         } else if selected && !audible && self.tuning.is_some() {
             now.duration_since(*self.lost_signal.get_or_insert(now)) < Duration::from_millis(350)
@@ -215,9 +219,7 @@ impl Controller {
         if !allowed {
             self.tx.data.clear();
         }
-        if (!selected && !audible && front && !self.suspended && !menu_wait)
-            || (resuming && allowed)
-        {
+        if resuming && allowed {
             self.paused = false;
         }
         if allowed && self.connected && !resuming {
@@ -308,6 +310,10 @@ impl Controller {
             self.touch = tap.seq;
             if self.hud.mode != 0 && crate::pad::game_in_front() {
                 let key = match tap.data.as_str() {
+                    "pause" | "play" => {
+                        self.set_transport(tap.data == "play");
+                        None
+                    }
                     "toggle" => Some(Skip::Toggle),
                     "prev" => Some(Skip::Previous),
                     "next" => Some(Skip::Next),
@@ -352,9 +358,11 @@ impl Controller {
             && crate::pad::game_in_front()
             && !input.iter().any(|(_, k)| *k == Skip::Suspend);
         let available = available && in_vehicle;
-        self.pin(available, tap != 0 && protocol::now().saturating_sub(tap) < 350);
-        let wheel =
-            self.pinned || wheel_requested() || (self.wheel && crate::tablet_overlay::editing());
+        self.pin(
+            available,
+            tap != 0 && protocol::now().saturating_sub(tap) < 350,
+        );
+        let wheel = self.pinned;
         let mode = self.update_tablet(available, wheel);
         crate::tablet_overlay::UNTIL.store(
             if mode != 0 { protocol::now() + 320 } else { 0 },
@@ -416,7 +424,7 @@ impl Controller {
             );
         }
         if self.suspended {
-            return ("Radio paused".into(), "8 Resume".into());
+            return ("Radio paused".into(), "0 Tablet".into());
         }
         let channel = if self.state.starts_with('c') {
             "JuiceVault Cuts"
@@ -436,11 +444,7 @@ impl Controller {
             Some("off") => "Select radio",
             _ => "",
         };
-        let middle = match status {
-            Some("play" | "load") => "Pause",
-            Some("error") => "Retry",
-            _ => "Play",
-        };
+
         let heading = if !label.is_empty() {
             format!("{channel} / {label}")
         } else if song.0.is_empty() {
@@ -450,10 +454,7 @@ impl Controller {
         };
         (
             heading,
-            format!(
-                "7 Prev   8 {middle}   9 Next   Hold 8 Menu   -/= Vol {}%",
-                VOLUME.load(Ordering::Relaxed)
-            ),
+            format!("0 Tablet   Up/Down Vol {}%", VOLUME.load(Ordering::Relaxed)),
         )
     }
 }
@@ -495,31 +496,20 @@ mod tests {
         let mut c = Controller::new();
         c.connected = true;
         c.enabled = 3;
-        for (state, key) in [
-            ("vplay", "8 Pause"),
-            ("cpause", "8 Play"),
-            ("cload", "8 Pause"),
-            ("verror", "8 Retry"),
-        ] {
-            c.state = state.into();
-            let hint = c.display(("Title".into(), "Artist".into())).1;
-            for binding in ["7 Prev", key, "9 Next", "Hold 8 Menu"] {
-                assert!(hint.contains(binding));
-            }
-        }
+        assert!(c.display(("".into(), "".into())).1.contains("0 Tablet"));
         c.update_tablet(true, true);
         assert!(c.display(("".into(), "".into())).1.contains("Radio tablet"));
     }
     #[test]
 
-    fn explicit_suspension_and_focus_require_resume() {
+    fn explicit_suspension_requires_resume_but_focus_does_not() {
         let mut c = Controller::new();
         assert!(!c.permitted(true, true, true, false));
         assert!(!c.permitted(false, true, false, false));
         assert!(!c.permitted(true, true, false, false));
         assert!(c.permitted(true, true, false, true));
-        assert!(!c.permitted(true, false, false, true));
-        assert!(!c.permitted(true, true, false, false));
+        assert!(c.permitted(true, false, false, true));
+        assert!(c.permitted(true, true, false, false));
         assert!(c.permitted(true, true, false, true));
     }
     #[test]
@@ -592,6 +582,20 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_pause_survives_station_loss() {
+        let (mut c, t) = tuned();
+        c.set_transport(false);
+        c.set_transport(false);
+        c.advance(false, false, true, &[], t);
+        for n in 1..4 {
+            c.advance(true, true, true, &[], t + Duration::from_secs(n));
+            assert_eq!(c.tx.mode, 0);
+        }
+        c.set_transport(true);
+        c.advance(true, true, true, &[], t + Duration::from_secs(5));
+        assert_eq!(c.tx.mode, 1);
+    }
+    #[test]
     fn paused_during_loading_stays_paused_until_resume() {
         let (mut c, t) = tuned();
         c.state = "vload".into();
@@ -640,7 +644,22 @@ mod tests {
         assert_eq!(c.tx.mode, 0);
     }
     #[test]
-    fn focus_loss_consumes_resume_once() {
+    fn alt_tab_keeps_music_and_respects_pause() {
+        let (mut c, t) = tuned();
+        c.advance(true, false, false, &[], t + Duration::from_secs(3));
+        assert_eq!(c.tx.mode, 1);
+        c.advance(
+            true,
+            true,
+            true,
+            &[(t, Skip::Toggle)],
+            t + Duration::from_secs(4),
+        );
+        c.advance(true, true, false, &[], t + Duration::from_secs(5));
+        assert_eq!(c.tx.mode, 0);
+    }
+    #[test]
+    fn explicit_suspend_consumes_resume_once() {
         for front in [true, false] {
             let (mut c, t) = tuned();
             c.advance(true, true, front, &[(t, Skip::Suspend), (t, Skip::Next)], t);

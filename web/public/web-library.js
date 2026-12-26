@@ -5,12 +5,16 @@
  const bridge=window.vibefyWebLibrary;
  $('create-name').oninput=()=>{$('create-preview').textContent=$('create-name').value.trim()||'Your next playlist';};
  $('create-form').onsubmit=async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;const title=$('create-name').value.trim();if(!title){button.disabled=false;return;}const c={id:'local:'+crypto.randomUUID(),title,tracks:[],created:Date.now()};try{if($('create-youtube').checked&&!window.vibefyYouTube.connected)throw Error('Connect YouTube from Home first, or create a local playlist.');bridge.save(c);if($('create-youtube').checked){$('create-status').textContent='Saving your YouTube copy…';await window.vibefyYouTube.save(c);}$('create-dialog').close();$('create-name').value='';bridge.open(c.id);}catch(error){$('create-status').textContent=error.message+' Your local playlist is preserved.';}finally{button.disabled=false;}};
- function showPlaylistDetails(){const c=bridge.selected();if(!c||c.archive||c.mix||c.id==='likes')return;$('rename-playlist').value=c.title;$('rename-playlist').disabled=c.shared?.follow===true;window.vibefyUI.labelIcon($('hide-playlist'),c.hidden?'eye':'eye-off',c.hidden?'Show playlist':'Hide playlist');$('copy-to-youtube').hidden=false;window.vibefyUI.labelIcon($('copy-to-youtube'),'youtube',c.youtubeId?'Sync YouTube copy':'Save a YouTube copy');$('edit-status').textContent='';$('edit-playlist-dialog').showModal();}
+ function showPlaylistDetails(){const c=bridge.selected();if(!c||c.archive||c.mix||c.id==='likes')return;$('rename-playlist').value=c.title;$('rename-playlist').disabled=c.shared?.follow===true;$('rename-form').hidden=!!c.shared?.follow;window.vibefyUI.labelIcon($('hide-playlist'),c.hidden?'eye':'eye-off',c.hidden?'Show playlist':'Hide playlist');$('copy-to-youtube').hidden=false;window.vibefyUI.labelIcon($('copy-to-youtube'),'youtube',c.youtubeId?'Sync YouTube copy':'Save a YouTube copy');$('edit-status').textContent='';const panel=$('edit-playlist-dialog'),visible=!panel.hidden;
+  closeInlinePanels();if(visible)return;
+  $('collection-tracks').before(panel);panel.hidden=false;
+  $('edit-collection').setAttribute('aria-expanded','true');
+  panel.scrollIntoView({block:'nearest'});}
  function showPlaylistMenu(anchor){
   const c=bridge.selected();
   if(!c||c.archive||c.mix||c.id==='likes')return;
   const items=[
-   ['Edit name and cover','pencil',showPlaylistDetails],
+   ['Edit details','pencil',showPlaylistDetails],
    [c.hidden?'Show playlist':'Hide playlist','eye',()=>$('hide-playlist').click()],
    [c.youtubeId?'Update YouTube copy':'Save a YouTube copy','youtube',()=>$('copy-to-youtube').click()],
    ...(c.youtubeId&&window.vibefyYouTube?.connected?[['Delete from YouTube','trash-2',async()=>{
@@ -20,12 +24,13 @@
    ['Remove local copy','trash-2',()=>$('remove-collection').click()]
   ];
   if(!$('offline-playlist').hidden)items.splice(2,0,['Download offline','download',()=>{$('offline-playlist').click();}]);
+  if(!$('remove-offline-playlist').hidden)items.splice(3,0,['Remove download','trash-2',()=>$('remove-offline-playlist').click()]);
   showMenu(anchor,items);
  }
  $('edit-collection').onclick=event=>event.isTrusted?showPlaylistMenu(event.currentTarget):showPlaylistDetails();
  document.addEventListener('vibefy-playlist-menu',event=>showPlaylistMenu(event.detail));
 
- $('rename-form').onsubmit=async e=>{e.preventDefault();const c=bridge.selected();if(!c)return;if(c.shared?.follow){$('edit-status').textContent='Turn off Keep updated to edit this phone copy. Your desktop playlist stays unchanged.';return;}const title=$('rename-playlist').value.trim();if(!title)return;e.submitter.disabled=true;try{if(c.youtubeId){$('edit-status').textContent='Updating your YouTube copy…';await window.vibefyYouTube.rename(c.youtubeId,title);}c.title=title;bridge.save(c);$('edit-playlist-dialog').close();}catch(error){$('edit-status').textContent=error.message;}finally{e.submitter.disabled=false;}};
+ $('rename-form').onsubmit=async e=>{e.preventDefault();const c=bridge.selected();if(!c)return;if(c.shared?.follow){$('edit-status').textContent='Turn off Keep updated to edit this phone copy. Your desktop playlist stays unchanged.';return;}const title=$('rename-playlist').value.trim();if(!title)return;e.submitter.disabled=true;try{if(c.youtubeId){$('edit-status').textContent='Updating your YouTube copy…';await window.vibefyYouTube.rename(c.youtubeId,title);}c.title=title;bridge.save(c);closeInlinePanels();}catch(error){$('edit-status').textContent=error.message;}finally{e.submitter.disabled=false;}};
  $('playlist-cover-file').onchange=async event=>{
   const input=event.target,file=input.files[0],collection=bridge.selected();
   input.value='';
@@ -33,20 +38,24 @@
   const status=$('edit-status');
   try{
    if(file.size>12*1024*1024)throw Error('Choose an image smaller than 12 MB.');
-   const bitmap=await createImageBitmap(file,{resizeWidth:Math.min(512,384)});
+   const bitmap=new Image();
+   const objectURL=URL.createObjectURL(file);
+   try{bitmap.src=objectURL;await bitmap.decode();}finally{URL.revokeObjectURL(objectURL);}
+   if(!bitmap.width||!bitmap.height)throw Error('Choose a valid image.');
    const canvas=document.createElement('canvas');
    canvas.width=canvas.height=window.vibefyYouTube?.connected?384:256;
    const size=Math.min(bitmap.width,bitmap.height);
    canvas.getContext('2d').drawImage(bitmap,(bitmap.width-size)/2,(bitmap.height-size)/2,size,size,0,0,canvas.width,canvas.height);
-   bitmap.close();
+
    if(window.vibefyYouTube?.connected && window.vibefyCovers){
     status.textContent='Saving cover…';
     await window.vibefyCovers.change(collection,canvas.toDataURL('image/jpeg',.9).split(',')[1]);
     status.textContent='Cover saved to your account.';
     return;
    }
-   const cover=canvas.toDataURL('image/webp',.76);
-   if(!cover.startsWith('data:image/webp;base64,')||cover.length>100000)throw Error('Could not save this cover. Try a smaller image.');
+   let cover=canvas.toDataURL('image/webp',.76);
+   if(!cover.startsWith('data:image/webp;'))cover=canvas.toDataURL('image/jpeg',.76);
+   if(cover.length>100000)throw Error('Could not save this cover. Try a smaller image.');
    const latest=bridge.collections().find(item=>item.id===collection.id);
    if(!latest)return;
    bridge.save({...latest,cover});
@@ -61,7 +70,7 @@
   }
   if(collection){bridge.save({...collection,cover:undefined});$('edit-status').textContent='Playlist cover removed.';}
  };
- $('hide-playlist').onclick=()=>{const c=bridge.selected();if(c){c.hidden=!c.hidden;bridge.save(c);$('edit-playlist-dialog').close();bridge.open(null);}};
+ $('hide-playlist').onclick=()=>{const c=bridge.selected();if(c){c.hidden=!c.hidden;bridge.save(c);closeInlinePanels();bridge.open(null);}};
  $('toggle-hidden').onclick=()=>{$('hidden-collections').hidden=!$('hidden-collections').hidden;window.vibefyUI.labelIcon($('toggle-hidden'),$('hidden-collections').hidden?'eye':'eye-off',$('hidden-collections').hidden?'Show hidden playlists':'Hide hidden playlists');};
  $('copy-to-youtube').onclick=async()=>{const c=bridge.selected();if(!c)return;$('copy-to-youtube').disabled=true;try{if(!window.vibefyYouTube.connected)throw Error('Connect YouTube from Home first.');$('edit-status').textContent='Syncing your YouTube copy…';await window.vibefyYouTube.save(c);$('edit-status').textContent='YouTube copy synced.';bridge.toast('YouTube copy synced.');}catch(e){$('edit-status').textContent=e.message+' Your complete local playlist is safe. Retry to check the YouTube copy and continue.';bridge.toast(e.message);}finally{$('copy-to-youtube').disabled=false;}};
  document.addEventListener('vibefy-song-options',e=>{actionTrack=e.detail;if(window.vibefyJam?.active){window.vibefyJamRoom?.songOptions(actionTrack);return;}$('track-action-title').textContent=actionTrack.title;$('track-action-artist').textContent=actionTrack.artist;$('track-action-status').textContent='';const select=$('target-playlist');select.replaceChildren();for(const c of bridge.collections().filter(c=>!c.shared?.follow)){const option=document.createElement('option');option.value=c.id;option.textContent=c.title;select.append(option);}$('add-to-playlist').disabled=!select.options.length;$('remove-from-playlist').hidden=true;$('track-actions-dialog').showModal();});
@@ -159,6 +168,8 @@
    ['Add to queue','list-music',()=>window.vibefyPlayerBridge.addQueue(track,c?.youtubeRecordings)],
   ];
   if(event.detail.mix)items.push(['Not interested','minus',()=>{window.vibefyTaste.signal(track,'hide',true);bridge.toast('Not interested')}]);
+  if(c&&!track.audioId&&/^(?:[A-Za-z0-9_-]{11}|spotify:[A-Za-z0-9]{22})$/.test(track.id))
+   items.push(['Report wrong match & retry','refresh-cw',()=>bridge.reloadSong(c,track,true)]);
   if(c)items.push(['Reload song','refresh-cw',()=>bridge.reloadSong(c,track)]);
   if(track.artistId || /^[A-Za-z0-9_-]{11}$/.test(track.id)){
    items.push(['View artist','user',()=>{actionTrack=track;$('view-artist').click();}]);
@@ -334,7 +345,9 @@
      const match = matches.get(key(song));
      if (!match) { skipped.push(song.title); return []; }
      const spotifyId = song.id?.split(':').pop();
-     return [{...match, title:song.title, artist:song.artist, spotifyId}];
+     const sameCredit=match.artist?.toLowerCase()===song.artist?.toLowerCase();
+     return [{...match, title:song.title, artist:song.artist, spotifyId,
+       artistId:sameCredit?match.artistId:'',channelId:sameCredit?match.channelId:''}];
     });
     unmatched=skipped.length;
     if(skipped.length)importIssues=skipped;

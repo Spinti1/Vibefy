@@ -126,6 +126,7 @@ pub enum Dialog {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    ReportMatch(String,String),
     ReloadSong(String,String),
     Cover(String, bool),
     ShowStats,
@@ -214,12 +215,14 @@ pub struct State {
     pub(crate) stats_next_save: Option<std::time::Instant>,
     pub(crate) stats_google_ready: bool,
     pub(crate) stats_cloud: Option<crate::listening_stats::CloudTotals>,
+    pub(crate) stats_refreshed: Option<std::time::Instant>,
     pub(crate) stats_sync_due: Option<std::time::Instant>,
     pub(crate) stats_uploaded_ms: Option<u64>,
     pub(crate) stats_status: Option<String>,
     pub phone_dialog: bool,
     pub phone_panel: Option<crate::playlist_share::Panel>,
     pub phone_status: String,
+    pub share_keys: std::collections::BTreeMap<String,String>,
     pub phone_revision: Option<u64>,
     pub phone_due: Option<std::time::Instant>,
     pub spotify: Option<crate::spotify_library::Catalog>,
@@ -267,6 +270,7 @@ pub struct Report {
     pub message: Option<String>,
 }
 pub enum Output {
+    MatchFeedback(Option<(Box<LocalTrack>,Option<String>)>,bool),
     Reloaded(Box<LocalTrack>, Option<String>),
     Covers(Option<crate::library_covers::Index>),
     SongRemoved(String),
@@ -275,7 +279,7 @@ pub enum Output {
     OfflineSaved(usize),
     OfflineRemoved,
     PhoneShared(Option<crate::playlist_share::Panel>),
-    PhoneSynced,
+    PhoneSynced(std::collections::BTreeMap<String,String>),
     SpotifyImported {
         collection: Collection,
         editable: bool,
@@ -320,6 +324,7 @@ pub enum Output {
 }
 #[derive(Clone)]
 pub enum Task {
+    ReportMatch(Box<LocalTrack>,String),
     ReloadSong(Box<LocalTrack>),
     Covers(String, Option<(String, bool)>),
     BindCover(String, String, String),
@@ -385,7 +390,11 @@ pub struct ContextData {
 }
 
 // Keep the playlist identity for remote edits, likes and QR sync.
-fn refreshed_song(mut track: LocalTrack, found: LocalTrack) -> Output {
+fn refreshed_song(track: LocalTrack, found: LocalTrack) -> Output {
+    let (song,id)=refreshed_pair(track,found);
+    Output::Reloaded(song,id)
+}
+fn refreshed_pair(mut track: LocalTrack, found: LocalTrack) -> (Box<LocalTrack>,Option<String>) {
     let video=found.uri.strip_prefix("vibefy:youtube:").map(str::to_owned);
     if let Some(url)=found.cover_url.or(found.art_url).or(found.art_small_url)
         .filter(|url|crate::addons::safe_art_url(url)) {
@@ -393,13 +402,60 @@ fn refreshed_song(mut track: LocalTrack, found: LocalTrack) -> Output {
         track.art_url=Some(url.clone());
         track.art_small_url=Some(url);
     }
-    if !found.artists.is_empty() { track.artists=found.artists; }
+    if !found.artists.is_empty() && track.artists.iter().all(|a|matches!(a.name.trim(), ""|"YouTube"|"Artist unavailable")) { track.artists=found.artists; }
     if !found.album.is_empty() { track.album_name=found.album.clone(); track.album=found.album; }
-    Output::Reloaded(Box::new(track),video)
+    (Box::new(track),video)
 }
 
 pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
     match task {
+        Task::ReportMatch(track,scope) => {
+            let video=context.recording_cache.as_ref()
+                .and_then(|cache|cache.get_video_id(track.uri.strip_prefix("spotify:track:").unwrap_or(&track.uri)))
+                .or_else(|| track.uri.strip_prefix("vibefy:youtube:").map(str::to_owned))
+                .filter(|v| crate::addons::valid_video_id(v))
+                .context("Play the song once before reporting its match.")?;
+            // Keep rejections per account and recording, outside playlist backups.
+            let folder=context.root.join("match-feedback").join(crate::listening_stats::fingerprint(&scope));
+            let path=folder.join(crate::listening_stats::fingerprint(&track.uri));
+            let mut avoided:Vec<String>=tokio::fs::read(&path).await.ok()
+                .and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
+            avoided.retain(|v|crate::addons::valid_video_id(v)&&v!=&video);
+            avoided.insert(0,video.clone());
+            avoided.truncate(12);
+            if tokio::fs::create_dir_all(&folder).await.is_ok() {
+                let _=tokio::fs::write(path,serde_json::to_vec(&avoided)?).await;
+            }
+            let report=async {
+                let session=crate::music_accounts::youtube_session(&context.config,&context.proxy).await?;
+                let (_,token)=session.stats_token(&context.proxy).await?.context("Sign in again")?;
+                let (owner,_)=session.identity(&context.proxy).await?;
+                anyhow::ensure!(crate::listening_stats::fingerprint(&owner)==scope,"Account changed");
+                let response=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?
+                    .post("https://vibefy-neon.vercel.app/api/match-feedback").bearer_auth(token)
+                    .timeout(std::time::Duration::from_secs(8))
+                    .json(&serde_json::json!({"title":track.title.chars().take(300).collect::<String>(),
+                        "artist":track.artist_names().chars().take(300).collect::<String>(),
+                        "video":video,"platform":"windows"})).send().await?.error_for_status()?;
+                anyhow::ensure!(response.json::<serde_json::Value>().await?["saved"]==true,"Unconfirmed report");
+                Ok::<(),anyhow::Error>(())
+            };
+            let retry=async {
+                let search=crate::music::Client::new(context.http.clone());
+                let query=format!("{} {}",track.title,track.artist_names());
+                for filter in [crate::music::Filter::Songs,crate::music::Filter::All] {
+                    if let Ok(page)=search.search(&query,filter,None).await {
+                        let alternatives=page.entries.into_iter().filter_map(|e|e.track)
+                            .filter(|t|t.uri.strip_prefix("vibefy:youtube:").is_some_and(|id|!avoided.iter().any(|bad|bad==id))).collect::<Vec<_>>();
+                        if let Some(found)=crate::playlist_tools::choose_recording(&track,&alternatives){return Some(found);}
+                    }
+                }
+                None
+            };
+            let (sent,found)=tokio::join!(report,retry);
+            let replacement=found.map(|song|refreshed_pair(*track,song));
+            Ok(Output::MatchFeedback(replacement,sent.is_ok()))
+        }
         Task::ReloadSong(track) => {
             if track.uri.starts_with("vibefy:") && !track.uri.starts_with("vibefy:youtube:") {
                 return Ok(Output::Reloaded(track,None));

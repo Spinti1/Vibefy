@@ -146,4 +146,13 @@ def recording_score(source, candidate):
         return 0
     if title < .65 or artist < .65 or (source.get("duration") and candidate.get("duration") and duration > max(15, source["duration"] * .08)):
         return 0
-    return title * .65 + artist * .35 - min(duration / 300, .1)
+    # A title credit can identify a label upload, but never let it end the
+    # search early if the channel itself does not match the lead artist.
+    credit_terms = terms(credited_artist)
+    direct = primary <= credit_terms and not (credit_terms - primary) & {"fan", "fans", "uploads", "lyrics", "archive", "covers"}
+    score = title * .65 + artist * .35 - min(duration / 300, .1)
+    if not direct:
+        if not primary <= video_credit:
+            return 0
+        return min(.94, score - .05)
+    return score

@@ -52,6 +52,7 @@ struct Tablet {
     refresh: bool,
     bus: Option<tablet_bus::Bus>,
     clicks: u32,
+    last_pointer: Option<egui::Pos2>,
     down: bool,
     pixels: Vec<u32>,
     last_render: Instant,
@@ -267,7 +268,14 @@ impl Tablet {
                 self.refresh = true;
                 return;
             }
-            Action::Tap(s) => tap = s,
+            Action::Tap(s) => {
+                if s=="pause" {
+                    self.selected_song=None;
+                    self.pending=None;
+                    self.cmd(Player::SetPlaying(false));
+                }
+                tap = s;
+            },
             Action::Tab(p) => {
                 self.page = p;
                 if let Some(b) = &self.bus {
@@ -293,9 +301,12 @@ impl Tablet {
             }
             Action::Select(Page::Main, 4) => self.cmd(Player::Shuffle(!self.local.shuffle)),
             Action::Select(Page::Main, 5) => self.cmd(Player::Repeat(self.local.repeat.next())),
+            Action::Select(Page::Next, i) if !self.tuned => {
+                if let Some(n)=self.local.upcoming_indices().nth(i-1) && let Some(t)=self.local.queue_tracks.get(n){self.cmd(Player::RadioNext(n,t.uri.clone())); self.refresh=true;}
+            }
             Action::Select(page, i) if !self.tuned => {
                 self.selected_song = Some((page, i));
-                tap = "toggle".into();
+                tap = "play".into();
             }
             Action::Select(Page::Search, i) => {
                 if i > 0 && i <= self.panel.results.len() {
@@ -784,7 +795,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         .corner_radius(9.)
         .paint_at(ui, rect(29., 24., 36., 36.));
     text(ui, 72., 42., 80., 21., WHITE, "Vibefy");
-    let playing = r.tuned && q.playback == crate::player::Playback::Playing;
+    let playing = r.tuned && (q.loading || r.pending.is_some() || q.playback == crate::player::Playback::Playing);
     p.circle_filled(pos2(149., 42.), 3., if playing { accent } else { DIM });
     text(
         ui,
@@ -1035,7 +1046,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         accent,
         24.,
     ) {
-        action = Some(Action::Tap("toggle".into()))
+        action = Some(Action::Tap(if playing {"pause"} else {"play"}.into()))
     }
     if button(
         ui,
@@ -1340,11 +1351,14 @@ impl eframe::App for Tablet {
                 });
                 self.down = false;
             }
-            raw.events.push(egui::Event::PointerGone);
+            if self.last_pointer.take().is_some() { raw.events.push(egui::Event::PointerGone); }
             return;
         };
         let pos = pos2(x as f32, y as f32);
-        raw.events.push(egui::Event::PointerMoved(pos));
+        if self.last_pointer != Some(pos) {
+            self.last_pointer = Some(pos);
+            raw.events.push(egui::Event::PointerMoved(pos));
+        }
         let click = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1376,7 +1390,7 @@ impl eframe::App for Tablet {
             self.cmd(Player::SetPlaying(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.shown { 16 } else { 75 }));
+        ctx.request_repaint_after(Duration::from_millis(if self.shown { 12 } else { 75 }));
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
@@ -1418,9 +1432,9 @@ impl eframe::App for Tablet {
                             || i.pointer.any_down()
                             || i.smooth_scroll_delta != egui::Vec2::ZERO
                     }) {
-                        16
+                        15
                     } else {
-                        70
+                        45
                     },
                 )
             {
@@ -1475,6 +1489,7 @@ pub fn run(session: u64) -> eframe::Result<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    crate::player::set_radio_library(!memory.unlinked);
     let mut panel = panel::Panel::default();
     let mut lists = if memory.unlinked {
         Vec::new()
@@ -1524,6 +1539,7 @@ pub fn run(session: u64) -> eframe::Result<()> {
                 refresh: false,
                 bus: tablet_bus::Bus::open(session),
                 clicks: 0,
+                last_pointer: None,
                 down: false,
                 pixels: vec![0; tablet_bus::W * tablet_bus::H],
                 last_render: Instant::now() - Duration::from_secs(2),

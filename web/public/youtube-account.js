@@ -96,9 +96,18 @@
     image:'https://i.ytimg.com/vi/'+item.id+'/hqdefault.jpg'}];
   }).filter(item=>item.duration>0&&item.duration<=86400&&item.title);
  }
- async function playlistTracks(id){
+ function importedCredits(){
+  const credits=new Map();
+  for(const list of window.vibefyWebLibrary.collections()){
+   for(const t of list.tracks||[]){
+    if(t.spotifyId&&t.artist&&t.title)credits.set(t.id,t);
+   }
+  }
+  return credits;
+ }
+ async function playlistTracks(id,credits=importedCredits()){
   const tracks=[],pages=new Set();let page='';
-  do{const data=await api('playlistItems',{part:'snippet,contentDetails',playlistId:id,maxResults:50,...(page?{pageToken:page}:{})});for(const i of data.items||[]){const s=i.snippet||{},video=i.contentDetails?.videoId;if(!/^[A-Za-z0-9_-]{11}$/.test(video)||['Private video','Deleted video'].includes(s.title))continue;tracks.push({id:video,title:s.title,artist:String(s.videoOwnerChannelTitle||'').replace(/\s+-\s+Topic$/i,''),channelId:s.videoOwnerChannelId||'',album:'YouTube',duration:0,image:s.thumbnails?.medium?.url||''});}page=data.nextPageToken||'';if(page&&(pages.has(page)||tracks.length>=10000))throw Error('The complete YouTube playlist could not load. Your saved copy is unchanged.');pages.add(page);}while(page);
+  do{const data=await api('playlistItems',{part:'snippet,contentDetails',playlistId:id,maxResults:50,...(page?{pageToken:page}:{})});for(const i of data.items||[]){const s=i.snippet||{},video=i.contentDetails?.videoId;if(!/^[A-Za-z0-9_-]{11}$/.test(video)||['Private video','Deleted video'].includes(s.title))continue;const known=credits.get(video);tracks.push({id:video,...(known?{artist:known.artist,title:known.title,artistId:known.artistId,spotifyId:known.spotifyId}:youtubeCredit(s.title,s.videoOwnerChannelTitle,s.videoOwnerChannelId)),album:'YouTube',duration:0,image:s.thumbnails?.medium?.url||''});}page=data.nextPageToken||'';if(page&&(pages.has(page)||tracks.length>=10000))throw Error('The complete YouTube playlist could not load. Your saved copy is unchanged.');pages.add(page);}while(page);
   return tracks;
  }
  let accountPlaylists=[];
@@ -132,13 +141,14 @@
   const ticket=generation, button=$('youtube-import-selected'), failed=[];let saved=0;
   button.disabled=true;
   try{
+   const credits=importedCredits();
    for(const p of accountPlaylists.filter(p=>selected.has(p.id))){
     status('Importing '+(p.snippet?.title||'playlist')+'…');
     try{
-     const tracks=await playlistTracks(p.id);
+     const tracks=await playlistTracks(p.id,credits);
      if(ticket!==generation)return;
      const id='youtube:'+p.id, previous=window.vibefyWebLibrary.collections().find(c=>c.id===id);
-     window.vibefyWebLibrary.save({...previous,id,title:p.snippet?.title||'YouTube playlist',cover:p.snippet?.thumbnails?.medium?.url,tracks,youtubeId:p.id},{deferRender:true});window.vibefyCovers?.updated();
+     window.vibefyWebLibrary.save({...previous,id,title:p.snippet?.title||'YouTube playlist',cover:previous?.cover||p.snippet?.thumbnails?.medium?.url,tracks,youtubeId:p.id},{deferRender:true});window.vibefyCovers?.updated();
      saved++;
     }catch(error){failed.push((p.snippet?.title||p.id)+': '+error.message);}
    }
@@ -319,6 +329,13 @@
    await api('playlists',{id},'DELETE');
    accountPlaylists=accountPlaylists.filter(p=>p.id!==id);renderPicker();
   },get sessionVersion(){return generation;},
+ async reportMatch(track,video,version=generation){
+   await ensureAccess();
+   if(version!==generation)throw Error('Account changed');
+   const body={title:track.title,artist:track.artist||'',video,platform:window.vibefyNativeInfo?.platform==='android'?'android':'web'};
+   const r=await fetch('/api/match-feedback',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+   if(!r.ok||version!==generation||!(await r.json()).saved)throw Error('Report not sent.');
+ },
  async covers(body,version=generation){
    await ensureAccess();
    if(version!==generation)throw Error('Account changed');

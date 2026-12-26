@@ -58,7 +58,9 @@ impl App {
         }
         let Some((scope, Ok(snapshot))) = &self.personal.stats else { return };
         let changed = self.personal.stats_uploaded_ms != Some(snapshot.milliseconds);
-        if !changed && !self.personal.stats_open && self.personal.stats_cloud.is_some() {
+        if !changed && !self.personal.stats_open && self.personal.stats_cloud.is_some()
+            && self.personal.stats_refreshed.is_some_and(|last| now.duration_since(last).as_secs() < 300)
+        {
             self.personal.stats_sync_due = Some(now + std::time::Duration::from_secs(60));
             return;
         }
@@ -80,6 +82,7 @@ impl App {
         let seconds = std::time::Duration::from_secs;
         match result {
             Ok(Output::StatsCloud { totals: Some(totals), uploaded_ms }) => {
+                self.personal.stats_refreshed = Some(now);
                 self.personal.stats_cloud = Some(totals);
                 if uploaded_ms.is_some() {
                     self.personal.stats_uploaded_ms = uploaded_ms;
@@ -137,7 +140,7 @@ impl App {
         if self.personal.cover_due.is_none_or(|due| now >= due)
             && !self.personal.tasks.values().any(|task| task.fingerprint == "covers")
         {
-            self.personal.cover_due = Some(now + std::time::Duration::from_secs(300));
+            self.personal.cover_due = Some(now + std::time::Duration::from_secs(90));
             self.personal_request(Task::Covers(scope.clone(), None), None, true, "covers".into(), "");
         }
         let Some(index) = &self.personal.cover_index else { return };
@@ -153,7 +156,9 @@ impl App {
             {
                 binding = Some((local.clone(), format!("youtube:{id}")));
             }
-            let url = index.get(&local).or_else(|| index.get(&key));
+            let url = self.personal.share_keys.get(&list.source).and_then(|k| index.get(k))
+                .or_else(|| index.get(&local)).or_else(|| index.get(&key))
+                .or_else(|| remote.and_then(|id| index.get(&format!("youtube:{id}"))));
             if url != list.image.as_ref() && (url.is_some() || list.image.as_deref().is_some_and(crate::library_covers::valid)) {
                 list.image = url.cloned();
                 if let Some(library::Dialog::Rename { source, cover, .. }) = &mut self.personal.dialog
@@ -289,8 +294,10 @@ impl App {
                 }
                 let remote = self.personal.backups.get(&source).map(|r| r.remote.as_str());
                 let local = crate::library_covers::key(&source, &scope, None);
-                let alias = crate::library_covers::key(&source, &scope, remote);
-                let key = if self.personal.cover_index.as_ref().is_some_and(|index| !index.contains_key(&local) && index.contains_key(&alias)) {
+                let alias = remote.map(|id| format!("youtube:{id}")).unwrap_or_else(||local.clone());
+                let key = if let Some(shared) = self.personal.share_keys.get(&source).filter(|k| self.personal.cover_index.as_ref().is_some_and(|idx|idx.contains_key(*k))) {
+                    shared.clone()
+                } else if self.personal.cover_index.as_ref().is_some_and(|index| !index.contains_key(&local) && index.contains_key(&alias)) {
                     alias
                 } else { local };
                 self.personal_request(Task::Covers(scope, Some((key,remove))), Some(source), true, "covers".into(), "Updating playlist cover…");
@@ -664,6 +671,18 @@ impl App {
                     }
                 }
             }
+            Edit::ReportMatch(source,uri) => {
+                if !self.personal.stats_google_ready {
+                    self.toast("Connect Google to report a match. Reload song works locally.");
+                    return;
+                }
+                if let Some(scope)=self.personal.scope.clone()
+                    && let Some(track)=self.source_collection(&source).and_then(|list|list.tracks.iter().find(|t|t.uri==uri)).cloned()
+                    && !self.personal.tasks.values().any(|p|p.source.as_ref()==Some(&source)) {
+                    self.personal_request(Task::ReportMatch(Box::new(track),scope),Some(source),true,
+                        "match-feedback".into(),"Reporting match and checking alternatives…");
+                }
+            }
             Edit::ReloadSong(source,uri) => {
                 if self.personal.tasks.values().any(|p|p.source.as_ref()==Some(&source)) {
                     self.toast("Playlist is updating. Try again shortly.");
@@ -879,8 +898,19 @@ impl App {
         }
         if pending.fingerprint.starts_with("phone-") {
             match result {
-                Ok(Output::PhoneShared(panel))=>{self.personal.phone_panel=panel;self.personal.phone_status=if self.personal.phone_panel.is_some(){"Scan with your phone camera. No account is required."}else{"Sharing disabled. Existing phone copies are kept."}.into();},
-                Ok(Output::PhoneSynced)=>{
+                Ok(Output::PhoneShared(panel))=>{
+                    if let Some(p) = &panel {
+                        if let Some((_, id))=p.url.rsplit_once('/') {
+                            self.personal.share_keys.insert(p.source.clone(),format!("shared:{id}"));
+                        }
+                    } else if let Some(source)=pending.source.as_ref() {
+                        self.personal.share_keys.remove(source);
+                    }
+                    self.personal.cover_revision=None;
+                    self.personal.phone_panel=panel;self.personal.phone_status=if self.personal.phone_panel.is_some(){"Scan with your phone camera. No account is required."}else{"Sharing disabled. Existing phone copies are kept."}.into();},
+                Ok(Output::PhoneSynced(keys))=>{
+                    self.personal.share_keys=keys;
+                    self.personal.cover_revision=None;
                     self.personal.phone_due.get_or_insert(std::time::Instant::now()+std::time::Duration::from_secs(86400));
                 },
                 Err(error)=>{self.personal.phone_status=error;self.personal.phone_due=Some(std::time::Instant::now()+std::time::Duration::from_secs(60));},
@@ -888,12 +918,24 @@ impl App {
             }
             return;
         }
+        let mut report_status=None;
+        let result=match result {
+            Ok(Output::MatchFeedback(Some((track,id)),reported))=>{
+                report_status=Some(reported);
+                Ok(Output::Reloaded(track,id))
+            },
+            other=>other
+        };
         let mut failed = result.is_err();
         let imported_editable = match &result {
             Ok(Output::SpotifyImported { editable, .. }) => Some(*editable),
             _ => None,
         };
         match result {
+            Ok(Output::MatchFeedback(None,reported))=>{
+                self.toast(if reported {"Reported. No verified alternative yet."} else {"Report not sent. No verified alternative found."});
+            }
+            Ok(Output::MatchFeedback(Some(_),_))=>unreachable!(),
             Ok(Output::Reloaded(track,video)) => {
                 if pending.epoch!=self.music_accounts_serial[0] {return;}
                 let Some(row)=self.addons.collections.iter_mut()
@@ -906,7 +948,7 @@ impl App {
                     self.request_spicy_lyrics(true);
                 }
                 self.backend.send(Command::ReloadSong(track,video));
-                self.toast("Song refreshed");
+                self.toast(match report_status {Some(true)=>"Reported · Alternative saved",Some(false)=>"Alternative saved · Report not sent",None=>"Song refreshed"});
             }
             Ok(Output::SongMoved { from,to,song,anchor }) => {
                 if pending.epoch==self.music_accounts_serial[0]
@@ -937,7 +979,7 @@ impl App {
                 self.toast(message);
             }
             Ok(Output::OfflineRemoved) => self.toast("Offline download removed"),
-            Ok(Output::Covers(_) | Output::PhoneShared(_) | Output::PhoneSynced) => {},
+            Ok(Output::Covers(_) | Output::PhoneShared(_) | Output::PhoneSynced(_)) => {},
             Ok(Output::SpotifyMatches{serial,tracks}) => {
                 if serial==self.personal.spotify_search_serial {
                     if let Some(library::Dialog::SpotifyAdd{results,..})=&mut self.personal.dialog {*results=crate::model::Loadable::Loaded(tracks);}
@@ -1092,7 +1134,7 @@ impl App {
                 self.personal.cover_revision = None;
             }
             Err(error)=>{
-                if pending.fingerprint=="song-reload" || pending.fingerprint.starts_with("offline-") || matches!(pending.fingerprint.as_str(),"song-remove"|"song-move") {
+                if pending.fingerprint=="song-reload" || pending.fingerprint=="match-feedback" || pending.fingerprint.starts_with("offline-") || matches!(pending.fingerprint.as_str(),"song-remove"|"song-move") {
                     self.toast(error.clone());
                 }
                 if pending.fingerprint.starts_with("spotify-watch") {

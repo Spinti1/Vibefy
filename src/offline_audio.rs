@@ -29,6 +29,7 @@ pub struct Plan {
     pub matched: usize,
     pub bytes: u64,
     origin: String,
+    files: BTreeMap<String, PathBuf>,
     tracks: BTreeMap<String, Recording>,
 }
 
@@ -74,19 +75,97 @@ fn media(origin: &str, hash: &str) -> String {
     format!("{origin}/media/{hash}")
 }
 
+fn file_key(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+// Only files explicitly selected by the listener. Never guess between duplicate titles.
+async fn local_plan(collection: crate::addons::Collection) -> Result<Plan> {
+    let selected = rfd::AsyncFileDialog::new()
+        .set_title("No catalog audio · Choose your MP3s named Artist - Title or Title")
+        .add_filter("MP3", &["mp3"])
+        .pick_files()
+        .await
+        .context("Offline import cancelled")?;
+    let mut keys = BTreeMap::<String, BTreeSet<String>>::new();
+    for track in &collection.tracks {
+        if let Some(id) = reference(&track.uri) {
+            for name in [
+                track.title.clone(),
+                format!("{} - {}", track.artist_names(), track.title),
+            ] {
+                keys.entry(file_key(&name)).or_default().insert(id.clone());
+            }
+        }
+    }
+    let mut plan = Plan {
+        source: collection.source,
+        title: collection.title,
+        total: collection.tracks.len(),
+        matched: 0,
+        bytes: 0,
+        origin: String::new(),
+        files: BTreeMap::new(),
+        tracks: BTreeMap::new(),
+    };
+    for file in selected {
+        let path = file.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(ids) = keys.get(&file_key(stem)).filter(|ids| ids.len() == 1) else {
+            continue;
+        };
+        let id = ids.first().unwrap();
+        if plan.tracks.contains_key(id) {
+            continue;
+        }
+        let size = tokio::fs::metadata(path).await?.len();
+        if !(1..=FILE_MAX).contains(&size) {
+            continue;
+        }
+        let bytes = tokio::fs::read(path).await?;
+        ensure!(bytes.len() as u64 == size, "File changed during import");
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        if plan.files.insert(hash.clone(), path.to_owned()).is_none() {
+            plan.bytes += size;
+        }
+        ensure!(
+            plan.bytes <= LIBRARY_MAX,
+            "This playlist exceeds the 512 MB offline storage limit"
+        );
+        plan.tracks
+            .insert(id.clone(), Recording { hash, bytes: size });
+    }
+    plan.matched = plan.tracks.len();
+    ensure!(
+        plan.matched > 0,
+        "No matching MP3s (up to 24 MB each). Use Artist - Title.mp3 or a unique Title.mp3."
+    );
+    Ok(plan)
+}
+
 pub async fn estimate(collection: crate::addons::Collection) -> Result<Plan> {
     let client = client()?;
-    let config = client
-        .get(CONFIG)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<serde_json::Value>()
-        .await?;
-    let origin = config["origin"]
-        .as_str()
-        .filter(|origin| !origin.is_empty())
-        .context("The authorized audio catalog is unavailable")?;
+    let config = async {
+        client
+            .get(CONFIG)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await
+    }
+    .await
+    .unwrap_or_default();
+    let Some(origin) = config["origin"].as_str().filter(|v| !v.is_empty()) else {
+        return local_plan(collection).await;
+    };
     let url = reqwest::Url::parse(origin)?;
     ensure!(
         url.scheme() == "https"
@@ -132,10 +211,9 @@ pub async fn estimate(collection: crate::addons::Collection) -> Result<Plan> {
             }
         }
     }
-    ensure!(
-        !found.is_empty(),
-        "This playlist has no authorized audio available for offline use"
-    );
+    if found.is_empty() {
+        return local_plan(collection).await;
+    }
     let mut sizes = BTreeMap::new();
     let mut bytes = 0;
     for hash in found.values().collect::<BTreeSet<_>>() {
@@ -185,6 +263,7 @@ pub async fn estimate(collection: crate::addons::Collection) -> Result<Plan> {
         matched,
         bytes,
         origin: origin.to_owned(),
+        files: BTreeMap::new(),
         tracks,
     })
 }
@@ -232,19 +311,28 @@ pub async fn save(
                 "Offline storage has reached 512 MB"
             );
             progress(format!("Saving offline · {}/{}", i + 1, recordings.len()));
-            let mut response = client
-                .get(media(&plan.origin, hash))
-                .send()
-                .await?
-                .error_for_status()?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
+            let bytes = if let Some(file) = plan.files.get(hash.as_str()) {
                 ensure!(
-                    bytes.len() + chunk.len() <= recording.bytes as usize,
+                    tokio::fs::metadata(file).await?.len() == recording.bytes,
                     "Audio size changed"
                 );
-                bytes.extend_from_slice(&chunk);
-            }
+                tokio::fs::read(file).await?
+            } else {
+                let mut response = client
+                    .get(media(&plan.origin, hash))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await? {
+                    ensure!(
+                        bytes.len() + chunk.len() <= recording.bytes as usize,
+                        "Audio size changed"
+                    );
+                    bytes.extend_from_slice(&chunk);
+                }
+                bytes
+            };
             ensure!(
                 bytes.len() as u64 == recording.bytes
                     && format!("{:x}", Sha256::digest(&bytes)) == hash.as_str(),
@@ -316,18 +404,30 @@ mod tests {
         tokio::fs::create_dir(&root).await.unwrap();
         let content = b"Offline recording fixture".to_vec();
         let hash = format!("{:x}", Sha256::digest(&content));
-        tokio::fs::write(root.join(format!("{hash}.mp3")), &content).await.unwrap();
-        let tracks = BTreeMap::from([("youtube:abcdefghijk".into(), Recording {
-            hash, bytes: content.len() as u64,
-        })]);
-        let expected = BTreeMap::from([("first".into(), tracks.clone()), ("second".into(), tracks)]);
+        tokio::fs::write(root.join(format!("{hash}.mp3")), &content)
+            .await
+            .unwrap();
+        let tracks = BTreeMap::from([(
+            "youtube:abcdefghijk".into(),
+            Recording {
+                hash,
+                bytes: content.len() as u64,
+            },
+        )]);
+        let expected =
+            BTreeMap::from([("first".into(), tracks.clone()), ("second".into(), tracks)]);
         write(&root, &expected).await.unwrap();
-        let track = LocalTrack { uri: "vibefy:youtube:abcdefghijk".into(), ..Default::default() };
+        let track = LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            ..Default::default()
+        };
         remove(root.clone(), "first".into()).await.unwrap();
         assert_eq!(playback(&root, &track).await, Some(content));
         remove(root.clone(), "second".into()).await.unwrap();
         assert!(playback(&root, &track).await.is_none());
-        tokio::fs::remove_file(root.join("index.json")).await.unwrap();
+        tokio::fs::remove_file(root.join("index.json"))
+            .await
+            .unwrap();
         tokio::fs::remove_dir(root).await.unwrap();
     }
 }

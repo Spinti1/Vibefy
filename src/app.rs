@@ -15357,10 +15357,9 @@ mod tests {
                 }
                 for label in [
                     "Create playlist",
-                    "Accounts & stats",
+                    "Accounts",
                     "Spotify",
                     "YouTube",
-                    "Listening stats",
                     "Vibefy playlists",
                 ] {
                     assert!(
@@ -15368,6 +15367,7 @@ mod tests {
                         "missing {label} at {width}: {rendered}"
                     );
                 }
+                assert!(!rendered.contains("Listening stats"));
                 assert!(!rendered.contains("Connect Spotify"));
                 assert!(!rendered.contains("Step 1"));
                 assert!(!rendered.contains("Bring your playlists along"));
@@ -22328,6 +22328,17 @@ mod tests {
     fn game_radio_ignores_duplicate_input_and_restores_control() {
         let mut app = test_app("radio-wheel");
         crate::game_radio::check_controller(&mut app);
+    }
+
+    #[test]
+    fn device_connect_requires_explicit_request_even_with_a_saved_id() {
+        let mut app=test_app("connect-manual");
+        app.device_sync_account_ready=true;
+        app.music_accounts[0].connected=true;
+        app.network_reachable=true;
+        app.settings.device_sync_id=Some(crate::device_sync::Session::new_id());
+        app.tick_device_sync(&egui::Context::default());
+        assert!(app.device_sync.is_none());
     }
 
     #[test]

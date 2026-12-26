@@ -777,6 +777,32 @@ fn video_id(value: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .filter(|id| crate::addons::valid_video_id(id))
 }
+// An upload channel is not necessarily the performing artist. Preserve Topic
+// and VEVO credits, and only split titles with a separate artist prefix.
+pub(crate) fn upload_credit<'a>(title: &'a str, channel: &'a str) -> (&'a str,&'a str) {
+    let owner = channel.trim();
+    if let Some(artist)=owner.strip_suffix(" - Topic").or_else(||owner.strip_suffix("VEVO")) {
+        return (title,artist.trim());
+    }
+    for sep in [" - "," – "," — "] {
+        if let Some((credit,song))=title.split_once(sep) {
+            let artist=credit.trim();
+            let lower=artist.to_lowercase();
+            let right=song.trim().to_lowercase();
+            if right==owner.to_lowercase() {return (artist,owner); }
+            if !song.trim().is_empty() && artist.chars().count()<=96
+                && artist.chars().any(char::is_alphabetic)
+                && !right.contains("remaster")
+                && !artist.contains(['[',']','(',')','|',':'])
+                && !["official","lyrics","audio","video","remaster","live","remix","acoustic","visualizer","instrumental","feat.","ft."].iter()
+                    .any(|tag|right==*tag || right.starts_with(&format!("{tag} ")) || lower==*tag) {
+                return (song.trim(),artist);
+            }
+        }
+    }
+    (title,owner)
+}
+
 pub fn parse_track(value: &Value) -> Option<LocalTrack> {
     let id = video_id(value)?;
     let snippet = &value["snippet"];
@@ -784,10 +810,7 @@ pub fn parse_track(value: &Value) -> Option<LocalTrack> {
     if matches!(title, "Deleted video" | "Private video") {
         return None;
     }
-    let artist = snippet["videoOwnerChannelTitle"]
-        .as_str()
-        .unwrap_or("YouTube")
-        .trim_end_matches(" - Topic");
+    let (title,artist) = upload_credit(title,snippet["videoOwnerChannelTitle"].as_str().unwrap_or("YouTube"));
     Some(LocalTrack {
         uri: format!("vibefy:youtube:{id}"),
         name: title.into(),

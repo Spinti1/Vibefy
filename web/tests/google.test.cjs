@@ -1,7 +1,17 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const source=fs.readFileSync(require('node:path').join(__dirname,'../public/youtube-account.js'),'utf8');
+const player=fs.readFileSync(require('node:path').join(__dirname,'../public/player.js'),'utf8');
+const credit=player.slice(player.indexOf('function youtubeCredit('),player.indexOf('function normalizeTrack('));
+test('YouTube import separates upload channels and artist credits',()=>{
+ const context={};vm.runInNewContext(credit,context);
+ const parsed=context.youtubeCredit('Artist Name — Song','Fan Archive','upload');
+ assert.equal(parsed.artist,'Artist Name');
+ assert.equal(parsed.title,'Song');
+ assert.equal(parsed.channelId,'');
+ assert.equal(context.youtubeCredit('Song - Live','Band - Topic','official').artist,'Band');
+});
+const source=credit+'\n'+fs.readFileSync(require('node:path').join(__dirname,'../public/youtube-account.js'),'utf8');
 async function page(options={}){
  options.collections ||= [];
  const nodes=new Map(),grants=[],calls=[],timers=[],responses=[];let config,deny=false,popupError=false;

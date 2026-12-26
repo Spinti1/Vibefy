@@ -43,4 +43,21 @@ public class PlaybackLevelTest {
         level.flush();
         assertFalse(level.silent);
     }
+    @Test public void spectrumTracksToneWithoutChangingSamples() throws Exception {
+        PlaybackLevel level=level();
+        PlaybackLevel.visual=true;
+        try {
+            ByteBuffer data=ByteBuffer.allocateDirect(16000).order(ByteOrder.nativeOrder());
+            for(int i=0;i<8000;i++)data.putShort((short)(8000*Math.sin(2*Math.PI*520*i/8000)));
+            data.flip();
+            ByteBuffer expected=data.asReadOnlyBuffer();
+            level.queueInput(data);
+            assertEquals(expected,level.getOutput());
+            int[] bins=PlaybackLevel.spectrum;
+            assertEquals(24,bins.length);
+            assertTrue(bins[10]>bins[3] && bins[10]>bins[15]);
+            level.flush();
+            assertNull(PlaybackLevel.spectrum);
+        } finally {PlaybackLevel.visual=false;}
+    }
 }

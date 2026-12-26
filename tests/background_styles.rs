@@ -11,6 +11,12 @@ fn backgrounds_are_bounded_and_animate() {
         Background::Orbit,
         Background::BeatGlow,
         Background::BeatWaves,
+        Background::Shockwave,
+        Background::SolarFlare,
+        Background::Prism,
+        Background::BassTunnel,
+        Background::NeonTide,
+        Background::Vortex,
     ] {
         let mut changes = 0;
         for x in 0..32 {

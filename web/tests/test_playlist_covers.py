@@ -69,6 +69,10 @@ class CoverTests(unittest.TestCase):
             self.assertTrue(link.startswith(covers.ORIGIN))
             sync("user1", {"bind": local, "remote": remote})
             self.assertEqual(sync("user1", {})[remote], link)
+            updated = sync("user1", {"playlist": remote, "image": base64.b64encode(data.getvalue()).decode()})
+            self.assertEqual(updated[remote], updated[local])
+            self.assertNotEqual(updated[remote], link)
+            link = updated[remote]
             self.assertEqual(sync("user2", {}), {})
             self.assertEqual(client.get(link).headers["content-type"], "image/jpeg")
             self.assertEqual(sync("user1", {"playlist": remote, "image": None}), {})

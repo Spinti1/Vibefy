@@ -2,7 +2,17 @@
 use crate::spicy_lyrics::Background;
 
 pub fn reactive(style: Background) -> bool {
-    matches!(style, Background::BeatGlow | Background::BeatWaves)
+    matches!(
+        style,
+        Background::BeatGlow
+            | Background::BeatWaves
+            | Background::Shockwave
+            | Background::SolarFlare
+            | Background::Prism
+            | Background::BassTunnel
+            | Background::NeonTide
+            | Background::Vortex
+    )
 }
 pub fn animated(style: Background) -> bool {
     reactive(style)
@@ -34,7 +44,33 @@ pub fn shade(style: Background, u: f32, v: f32, time: f32, pulse: f32) -> f32 {
         }
         Background::BeatGlow => (1.0 - radius * (2.2 - p)).max(0.0) * (0.35 + p * 0.65),
         Background::BeatWaves => {
-            0.2 + (0.15 + p * 0.65) * ((radius * 23.0 - t * 3.0).sin() * 0.5 + 0.5)
+            let wave = (radius * 29.0 - t * 5.0 - 2.4 * p + (x * 8.0 + t).sin() * 0.7).cos();
+            0.06 + (0.32 + p * 0.78) * (0.5 + 0.5 * wave).powi(2) + 0.18 * p
+        }
+        Background::Shockwave => {
+            let ring = (radius - 0.52 * (1.0 - p) - 0.04).abs();
+            0.12 + 0.12 * (radius * 20.0 - t * 3.0).sin() + (1.0 - ring * 9.0).max(0.0) * p.sqrt()
+        }
+        Background::SolarFlare => {
+            let flare = (x * 14.0 + t * 2.0 + (y * 7.0 - t).cos() * 3.0).sin();
+            (1.0 - y + 0.14 * flare + p * 0.37).powi(3)
+        }
+        Background::Prism => {
+            let a = (x * 10.0 + y * 7.0 + t * 2.0 + p).sin();
+            let b = (y * 12.0 - x * 6.0 - t * 1.5).cos();
+            (a + b).abs() * (0.32 + 0.38 * p)
+        }
+        Background::BassTunnel => {
+            let d = (x - 0.5).abs().max((y - 0.5).abs());
+            (0.5 + 0.5 * (d * 34.0 - t * 4.0 - 2.0 * p).cos()).powi(2) * (0.48 + 0.52 * p)
+        }
+        Background::NeonTide => {
+            let line = (y - 0.5 - (x * 9.0 + t * 2.0).sin() * (0.1 + 0.24 * p)).abs();
+            (1.0 - line * 3.0).max(0.0) * (0.55 + 0.45 * p)
+        }
+        Background::Vortex => {
+            let a = (y - 0.5).atan2(x - 0.5);
+            (0.5 + 0.5 * (a * 3.0 + radius * 19.0 - t * 3.0 - p * 2.0).sin()) * (0.45 + p * 0.55)
         }
         _ => 0.5 + 0.25 * (x * 5.0 + t).sin() + 0.25 * (y * 4.0 - t * 0.7).cos(),
     };

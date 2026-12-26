@@ -58,6 +58,38 @@ final class OfflineAudio {
  void remove(String hash) throws IOException {
   Files.deleteIfExists(file(hash).toPath());
  }
+ // Only one bounded staging file. No caller-supplied paths or remote URLs.
+ void append(String hash,long offset,long total,String encoded) throws Exception {
+  File destination=file(hash);
+  if(destination.isFile())return;
+  if(total<=0||total>FILE_LIMIT||offset<0||offset>=total||encoded.length()>524288)throw new IOException("Invalid chunk");
+  byte[] chunk=java.util.Base64.getDecoder().decode(encoded);
+  if(chunk.length==0||offset+chunk.length>total)throw new IOException("Invalid length");
+  if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Storage unavailable");
+  File temp=new File(directory,"local-import.tmp");
+  if(offset==0){
+   Files.deleteIfExists(temp.toPath());
+   long used=0;
+   File[] files=directory.listFiles(File::isFile);
+   if(files==null)throw new IOException("Storage unavailable");
+   for(File f:files)used+=f.length();
+   if(used+total>LIBRARY_LIMIT)throw new IOException("Storage limit");
+  }
+  if(temp.length()!=offset)throw new IOException("Unexpected chunk");
+  try(OutputStream out=new FileOutputStream(temp,true)){out.write(chunk);}
+  if(temp.length()!=total)return;
+  try{
+   MessageDigest digest=MessageDigest.getInstance("SHA-256");
+   try(InputStream input=new FileInputStream(temp)){
+    byte[] buffer=new byte[16384];int count;
+    while((count=input.read(buffer))!=-1)digest.update(buffer,0,count);
+   }
+   StringBuilder actual=new StringBuilder(64);
+   for(byte part:digest.digest())actual.append(Character.forDigit((part>>4)&15,16)).append(Character.forDigit(part&15,16));
+   if(!hash.contentEquals(actual))throw new IOException("Recording verification failed");
+   Files.move(temp.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE);
+  }finally{Files.deleteIfExists(temp.toPath());}
+ }
  void save(String hash) throws Exception {
   File destination=file(hash);
   if(destination.isFile())return;

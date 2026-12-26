@@ -90,6 +90,7 @@ async def covers(request: Request, response: Response):
             if not isinstance(key, str) or not KEY.fullmatch(key) or "image" not in body:
                 raise HTTPException(400, "Invalid playlist.")
             key = next((r["playlist"] for r in rows if r.get("remote") == key), key)
+            remote = next((r.get("remote") for r in rows if r["playlist"] == key), None)
             if body["image"] is None:
                 await store(client, "DELETE", params={"owner": "eq."+owner, "playlist": "eq."+key})
             else:
@@ -102,7 +103,7 @@ async def covers(request: Request, response: Response):
                 headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
                 try:
                     result = await client.post(origin+"/rest/v1/vibefy_covers", headers=headers,
-                        json={"owner": owner, "playlist": key, "code": secrets.token_hex(24), "jpeg": jpeg})
+                        json={"owner": owner, "playlist": key, "remote": remote, "code": secrets.token_hex(24), "jpeg": jpeg})
                     result.raise_for_status()
                 except httpx.HTTPError:
                     raise HTTPException(503, "Could not save this cover. Check the cover limit.") from None

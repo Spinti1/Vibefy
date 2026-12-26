@@ -1,8 +1,6 @@
 use crate::{
     app::{App, NowPlaying},
-    model::Action,
     player::LocalTrack,
-    theme::Icon,
 };
 use serde_json::{Value, json};
 use std::{
@@ -24,7 +22,7 @@ pub(crate) struct State {
     allowed_at: Option<Instant>,
     visible: bool,
     dirty: bool,
-    playlists: Vec<crate::addons::Collection>,
+    pub(crate) playlists: Vec<crate::addons::Collection>,
     pub(crate) revision: u64,
     options: bool,
     warning: bool,
@@ -303,8 +301,8 @@ pub(crate) fn available(app: &App) -> bool {
 pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
     let s = &mut app.personal.recommendations;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Made For You").font(crate::theme::semibold(20.)).color(app.palette.text));
-        if s.data.is_object() && ui.small_button("Privacy").clicked() {
+
+        if s.data.is_object() && ui.small_button("Mix privacy").clicked() {
             s.options = !s.options;
         }
         if s.request.is_some() {
@@ -363,31 +361,22 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
         ui.small("Recommendations paused");
         return;
     }
-    let Some(mixes) = s.data["mixes"].as_array().filter(|a| !a.is_empty()) else {
-        if s.data.is_object() {
-            ui.label("Your mixes will appear as you listen.");
-        }
-        return;
-    };
-    ui.add_space(6.);
-    egui::ScrollArea::vertical().id_salt("taste-cards").max_height(136.).show(ui, |ui| {
-        for (i,m) in mixes.iter().enumerate() {
-            let name=m["name"].as_str().unwrap_or_default();
-            let response=ui.horizontal(|ui| {
-                crate::ui::widgets::cover(ui,&app.palette,
-                    m["tracks"][0]["image"].as_str().filter(|v| !v.is_empty()),38.,9.,Icon::Music);
-                ui.vertical(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate().selectable(false));
-                    ui.add(egui::Label::new(egui::RichText::new(format!("{} songs · {}",m["tracks"].as_array().map_or(0,Vec::len),
-                        m["updated"].as_str().unwrap_or_default())).size(11.).color(app.palette.secondary)).truncate().selectable(false));
-                });
-            }).response.interact(egui::Sense::click()).on_hover_text(m["description"].as_str().unwrap_or_default());
-            if response.clicked() && let Some(list)=s.playlists.get(i) {
-                app.actions.push(Action::Open(crate::model::Page::LocalCollection(list.source.clone())));
-            }
-        }
-    });
 }
+
+pub(crate) fn paint_mix(ui:&egui::Ui, rect:egui::Rect, name:&str) {
+    let seed=name.bytes().fold(0usize,|h,c|(h*31+c as usize)%360);
+    let color=|h:usize,v:f32| egui::Color32::from(egui::ecolor::Hsva::new((h%360) as f32/360.,0.78,v,1.));
+    let p=ui.painter_at(rect);
+    let w=rect.width();
+    p.rect_filled(rect,6.,color(seed+75,0.42));
+    let center=rect.min+egui::vec2(w*0.76,w*0.22);
+    for i in 0..14 {
+        p.circle_stroke(center,w*(0.1+i as f32*0.043),egui::Stroke::new(w*0.022,color(seed+i*3,0.96)));
+    }
+    let initials:String=name.split_whitespace().filter_map(|s|s.chars().next()).take(3).collect();
+    p.text(rect.left_bottom()+egui::vec2(w*0.06,-w*0.04),egui::Align2::LEFT_BOTTOM,initials,egui::FontId::proportional(w*0.32),egui::Color32::WHITE);
+}
+
 pub(crate) const PREFIX: &str = "made-for-you:";
 
 impl State {
@@ -401,7 +390,8 @@ impl State {
             }).collect();
             crate::addons::Collection {
                 title, tracks, source: format!("{PREFIX}{key:x}"),
-                owner: Some("Made For You".into()), image: None,
+                owner: Some("Made For You".into()), image: mix["tracks"].as_array().into_iter().flatten()
+                    .filter_map(|track| track["image"].as_str()).find(|url| crate::addons::safe_art_url(url)).map(str::to_owned),
             }
         }).collect();
     }

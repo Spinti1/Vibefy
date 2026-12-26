@@ -50,41 +50,41 @@
    flush().catch(()=>{});
   }
  };
- byId('open-stats').onclick=async()=>{
-  const list=byId('listening-stats-results');
-  list.replaceChildren();
-  dialog.showModal();
-  if(!currentAccount()){
-   status.textContent='Connect YouTube to see your private listening stats.';
-   return;
-  }
-  status.textContent='Loading listening stats…';
-  const session=version;
+ let reading=false,last=0,displayVersion;
+ const card=byId('stats-card'),summary=byId('stats-summary'),metrics=byId('home-metrics');
+ async function showStats(force=false){
+  const changed=displayVersion!==account.sessionVersion;
+  displayVersion=account.sessionVersion;
+  card.hidden=!currentAccount();
+  if(card.hidden||changed){metrics.replaceChildren();summary.textContent='';last=0;}
+  if(card.hidden||reading||document.hidden||(!force&&last&&Date.now()-last<300000))return;
+  reading=true;const session=version;
+  if(!last)summary.textContent='…';
   try{
-   enqueue();
    await flush();
    const data=await account.listeningStats(undefined,session);
-   if(!dialog.open||session!==account.sessionVersion)return;
+   if(session!==account.sessionVersion||!account.connected)return;
    const minutes=Math.floor(data.seconds/60);
-   for(const [name,value] of [
-    ['Time listened',Math.floor(minutes/60)+' hr '+minutes%60+' min'],
-    ['Most played playlist',data.playlist||'No playlist plays yet'],
-    ['Most played song',data.track||'No songs played yet'],
-    ['Most played artist',data.artist||'—'],
-    ['Plays',data.plays],['Unique songs',data.songs],['Playlists listened to',data.playlists??'—']
-   ]){
-    const term=document.createElement('dt'),description=document.createElement('dd');
-    const card=document.createElement("div");card.className="stat-metric";term.textContent=name;description.textContent=value;card.append(term,description);list.append(card);
+   summary.textContent=Math.floor(minutes/60)+' h  '+minutes%60+' min';
+   metrics.replaceChildren();
+   for(const [label,value] of [['Plays',data.plays],['Songs',data.songs],['Playlists',data.playlists],['Song',data.track],['Artist',data.artist],['Playlist',data.playlist]]){
+    const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=dd.title=String(value??'—');
+    row.append(dt,dd);metrics.append(row);
    }
-   status.textContent='';
-  }catch(error){if(dialog.open&&session===account.sessionVersion)status.textContent=error.message;}
- };
+   last=Date.now();
+  }catch{if(session===account.sessionVersion&&!last)summary.textContent='Unavailable';}
+  finally{reading=false;if(session!==account.sessionVersion)showStats(true);}
+ }
+ setInterval(()=>{if(!byId('home-view').hidden)showStats();},60000);
+ showStats();
  window.addEventListener('vibefy-account',()=>{
   if(version!==account.sessionVersion&&dialog.open)dialog.close();
-  currentAccount();
+  showStats();
  });
  document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState!=='hidden'||!currentAccount())return;
+  if(document.visibilityState!=='hidden'){showStats();return;}
+  if(!currentAccount())return;
   enqueue();
   if(pending.length)flush().catch(()=>{});
  });

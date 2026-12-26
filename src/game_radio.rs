@@ -405,7 +405,7 @@ fn choose(app: &mut App, cuts: bool, manual: bool) {
         {
             return Ok(Some(folder));
         }
-        let mut picker = rfd::FileDialog::new().set_title("Choose VIctoryBogdy or its mods folder");
+        let mut picker = rfd::FileDialog::new().set_title("Choose VIctory, Vodka, LarpCity or the mods folder");
         if let Some(dir) = last
             .filter(|p| p.is_dir())
             .or_else(crate::radio_install::default_root)
@@ -473,7 +473,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
             } else if copied {
                 ui.label("Plugin found, no signal from the game. Load a save using the same VIctory launcher. Check ASI support and game build 1.0.2.1.");
             } else {
-                ui.label("Choose Install for game, then confirm the selected Bogdy version or choose its victory-amd.exe folder. Enabling a station alone does not install it.");
+                ui.label("Choose Install for game, then select the game folder containing the engine executable or its mods folder.");
             }
         });
         ui.menu_button("Controls", |ui| {
@@ -533,7 +533,7 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
                 state.copied = true;
                 set_enabled(app, cuts, true);
                 app.toast(if new {
-                    "Plugin copied. Start VIctory and look for the Vibefy station."
+                    "Plugin copied. Start the game and look for the Vibefy station."
                 } else {
                     "Plugin verified. Start the game from this launcher with ASI support."
                 });

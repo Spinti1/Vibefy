@@ -2,7 +2,8 @@
 (() => {
  const $=id=>document.getElementById(id),key='vibefy-web-mods-v1';
  const phone=window.vibefyPhone||!!(window.vibefyNativeInfo||window.vibefyMobileShell)||matchMedia('(pointer:coarse) and (max-width:900px)').matches;
- const names=['juicevault','unreleased','nyan',...(phone?[]:['catjam'])],prefs={juicevault:false,unreleased:false,nyan:false,catjam:false,size:90,tempo:135};
+ const canSpectrum=phone&&!!document.createElement('canvas').getContext?.('2d')&&typeof ResizeObserver==='function';
+ const names=['juicevault','unreleased','nyan',...(canSpectrum?['spectrum']:phone?[]:['catjam'])],prefs={juicevault:false,unreleased:false,nyan:false,catjam:false,size:90,tempo:135};
  try{const saved=JSON.parse(localStorage.getItem(key)||'{}');for(const n of names)prefs[n]=saved[n]===true;for(const [n,min,max] of [['size',50,180],['tempo',60,200]])if(Number.isFinite(saved[n]))prefs[n]=Math.max(min,Math.min(max,saved[n]));}catch{}
  window.vibefyBrowserMods=prefs;
  const el=(tag,value)=>{const n=document.createElement(tag);n.textContent=value;return n;};
@@ -11,6 +12,7 @@
  function sourceButtons(){buttons.replaceChildren();buttons.hidden=!prefs.juicevault;if(prefs.juicevault){const b=el('button','JuiceVault search');b.prepend(window.vibefyUI.icon('music'));b.className='button small';b.type='button';b.onclick=()=>window.vibefySourceSearch('juicevault');buttons.append(b);}window.dispatchEvent(new Event('vibefy-mods'));}
  const catalogue=[['juicevault','JuiceVault','Search the catalogue. Connect your account to import playlists.','https://juicevault.xyz','JuiceVault'],['nyan','Nyan Cat Progress Bar','Original Nyan artwork follows playback progress.','https://github.com/NoahClemmensen/spicetify-nyan-bar-synced','NoahClemmensen'],...(!phone?[['catjam','Cat Jam','Original animation with size and manual tempo controls.','https://github.com/BlafKing/spicetify-cat-jam-synced','BlafKing']]:[])];
  catalogue.splice(1,0,['unreleased','Unreleased World','Browse the artist catalogue and recent tracks.','https://www.unreleased.world/artists','Unreleased World']);
+ if(canSpectrum)catalogue.push(["spectrum","Spectrum Bar","Live spectrum on Android. Playback animation for embedded audio.","https://github.com/Spinti1/Vibefy","Vibefy"]);
  for(const [id,name,description,url,author] of catalogue){
   const card=el('article','');card.className='mod-card';card.dataset.mod=id;
   const heading=el('div','');heading.className='mod-heading';const art=el('span','');art.className='mod-art mod-art-'+id;art.setAttribute('aria-hidden','true');
@@ -20,6 +22,66 @@
   const actions=el('div','');actions.className='mod-action-buttons';const settings=el('button','');settings.type='button';settings.className='icon-button mod-settings-trigger';const label=id==='catjam'?'Cat Jam settings':'JuiceVault account';settings.setAttribute('aria-label',label);settings.title=label;settings.append(window.vibefyUI.icon(id==='catjam'?'settings':'user'));settings.onclick=()=>$(id==='catjam'?'cat-settings-dialog':'juice-account-dialog').showModal();const button=el('button','');button.type='button';
   const render=()=>{const active=prefs[id];settings.hidden=!active||!['catjam','juicevault'].includes(id);window.vibefyUI.labelIcon(button,active?'x':'plus',active?'Remove':'Install');button.className='button small'+(active?'':' primary');button.setAttribute('aria-pressed',String(active));button.setAttribute('aria-label',(active?'Remove ':'Install ')+name);state.textContent=active?'Installed':'Not installed';card.classList.toggle('installed',active);};
   render();button.onclick=()=>{prefs[id]=!prefs[id];save();render();sourceButtons();updateSettings();schedule();};actions.append(settings,button);footer.append(link,actions);card.append(heading,descriptionNode,footer);$('mod-catalogue').append(card);
+ }
+ if(canSpectrum){
+  const host=$('mini-player'),canvas=el('canvas','');
+  canvas.setAttribute('aria-hidden','true');
+  canvas.className='bar-spectrum';
+  canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;z-index:0';
+  host.prepend(canvas);
+  const g=canvas.getContext('2d'),motion=matchMedia('(prefers-reduced-motion: reduce)');
+  let active=false,frameId=0,last=0,data=null,gradient,width=0,height=0;
+  const levels=new Float32Array(40),peaks=new Float32Array(40);
+  window.vibefySpectrum=bins=>{if(active&&Array.isArray(bins)&&bins.length===24)data=bins;};
+  function resize(){
+   const scale=Math.min(2,window.devicePixelRatio||1);
+   width=host.clientWidth;height=host.clientHeight;
+   canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+   g.setTransform(scale,0,0,scale,0,0);
+   gradient=g.createLinearGradient(0,0,width,0);
+   gradient.addColorStop(0,'#ffde88');gradient.addColorStop(.42,'#71ffd6');gradient.addColorStop(1,'#82cfff');
+  }
+  function draw(now){
+   if(!active)return;
+   frameId=requestAnimationFrame(draw);
+   if(now-last<32)return;
+   const dt=Math.min(.1,(now-last)/1000);last=now;
+   let bins=window.vibefyReadSpectrum?.(true)||data;
+   if(!bins&&!window.vibefyNativeInfo?.backgroundAudio){
+    // Cross-origin embeds expose position only. Decorative, never a measured spectrum.
+    const t=window.vibefyPlayerBridge?.snapshot()?.position||0;
+    bins=Array.from({length:24},(_,i)=>60+90*(.5+.5*Math.sin(i*.65+t*2.7))+42*Math.cos(t*4.3-i*.36));
+   }
+   g.clearRect(0,0,width,height);
+   if(!bins||!width)return;
+   const unit=width/40;
+   g.fillStyle=gradient;
+   for(let i=0;i<40;i++){
+    const f=i*23/39,k=Math.floor(f),p=f-k;
+    const value=(bins[k]*(1-p)+bins[Math.min(23,k+1)]*p)/255;
+    levels[i]=Math.max(value,levels[i]-dt*1.85);
+    peaks[i]=Math.max(levels[i],peaks[i]-dt*.53);
+    const x=i*unit,h=height*.88*levels[i];
+    g.globalAlpha=.16;g.fillRect(x,height-h,unit-1,h);
+    if(peaks[i]>.025){g.globalAlpha=.54;g.fillRect(x,height-height*.93*peaks[i],unit-1,1.3);}
+   }
+  }
+  function sync(){
+   const next=!!(prefs.spectrum&&!document.hidden&&!motion.matches&&!host.hidden&&!host.classList.contains('empty')&&$('mini-play').getAttribute('aria-label')?.toLowerCase().includes('pause'));
+   if(next===active)return;
+   active=next;canvas.hidden=!active;
+   if(window.vibefyNativeInfo?.backgroundAudio)window.VibefyMobile?.postMessage(JSON.stringify({action:'barSpectrum',active}));
+   if(active){resize();frameId=requestAnimationFrame(draw);}
+   else{cancelAnimationFrame(frameId);window.vibefyReadSpectrum?.(false);levels.fill(0);peaks.fill(0);data=null;g.clearRect(0,0,width,height);}
+  }
+  new ResizeObserver(()=>{if(active)resize();}).observe(host);
+  const changes=new MutationObserver(sync);
+  changes.observe(host,{attributes:true,attributeFilter:['hidden','class']});
+  changes.observe($('mini-play'),{attributes:true,attributeFilter:['aria-label']});
+  motion.addEventListener('change',sync);
+  document.addEventListener('visibilitychange',sync);
+  window.addEventListener('vibefy-mods',sync);
+  sync();
  }
  const cat=el('div',''),nyan=new Image();cat.className='browser-mod cat-jam';nyan.className='browser-mod nyan';nyan.alt='';for(const node of (phone?[nyan]:[cat,nyan])){node.hidden=true;node.setAttribute('aria-hidden','true');document.body.append(node);}let timer=null;
  function updateSettings(){$('cat-controls').hidden=!prefs.catjam;for(const [id,key,suffix] of [['cat-size','size','%'],['cat-tempo','tempo',' BPM']]){$(id).value=prefs[key];$(id+'-label').textContent=prefs[key]+suffix;}}

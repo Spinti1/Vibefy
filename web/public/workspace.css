@@ -42,14 +42,18 @@
 
 .lyric-follow[hidden]{display:none}
 .phone-lyrics-preview .lyric-follow{justify-self:start;margin-block:0 6px}
-@media(max-width:900px){
- .player-app #queue-dialog[open]{
-  position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(420px,calc(100% - 28px));height:fit-content;
-  max-height:min(78dvh,620px);display:flex;flex-direction:column;gap:10px;padding:16px;
-  border-radius:var(--menu-radius);overflow:hidden
- }
- #queue-dialog::backdrop{background:rgb(0 0 0 / 62%)}
- .player-app #queue-dialog #queue-tracks{min-height:0;overflow-y:auto;overscroll-behavior:contain}
- .player-app #queue-dialog .track-play{touch-action:pan-y}
- .player-app #queue-dialog #clear-queue{align-self:flex-start}
+
+.player-app :is(#queue-dialog,#edit-playlist-dialog):not([hidden]){
+ display:flex;flex-direction:column;gap:12px;width:100%;min-width:0;box-sizing:border-box;
+ padding:16px clamp(12px,3vw,26px);margin:8px 0 18px;flex:none;
+ border-radius:var(--menu-radius,16px);background:color-mix(in srgb,var(--ink) 6%,var(--bg));
+ color:var(--ink);scroll-margin-top:12px;text-align:left;
 }
+.player-app #queue-dialog .dialog-header,.player-app #edit-playlist-dialog .dialog-header{display:flex;align-items:center;justify-content:space-between}
+.player-app #queue-dialog #queue-tracks{min-height:0;max-height:52dvh;overflow-y:auto}
+.player-app #queue-dialog .track-play{touch-action:pan-y}
+.player-app #queue-dialog #clear-queue{align-self:flex-start}
+.player-app [data-dialog="queue"][aria-expanded=true]{color:var(--mint)}
+#edit-playlist-dialog form:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#edit-playlist-dialog label:not(.file-label){flex:1 1 200px;min-width:0}
+#edit-playlist-dialog input{max-width:100%}

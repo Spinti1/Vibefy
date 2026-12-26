@@ -37,7 +37,7 @@
     const openUpload = byId('open-catalog-upload');
     const bridge = window.vibefyWebLibrary;
     const checked = new Map();
-    const pending = new Set();
+    const pending = new Map();
 
     async function request(path, options = {}) {
         const response = await fetch(origin + path, {
@@ -48,7 +48,7 @@
         return data;
     }
 
-    fetch('/api/audio-catalog-config', {signal: AbortSignal.timeout(5000)})
+    const ready=fetch('/api/audio-catalog-config', {signal: AbortSignal.timeout(5000)})
         .then(response => response.ok ? response.json() : {})
         .then(data => {
             if (!/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(data.origin || '')) return;
@@ -57,13 +57,19 @@
             preparePlaylist(bridge.selected());
         }).catch(() => {});
 
+    window.vibefyAudioCatalog.prepare=async playlist=>{
+        await ready;
+        if(!origin)return;
+        if(pending.has(playlist.id))await pending.get(playlist.id);
+        else await preparePlaylist(playlist);
+    };
     async function preparePlaylist(playlist, announce = false) {
         if (!origin || !playlist || pending.has(playlist.id)) return;
         const sources = [...new Set(playlist.tracks.flatMap(references))];
         const signature = sources.join(',');
         const last = checked.get(playlist.id);
         if (!announce && last?.signature === signature && Date.now() - last.at < 60000) return;
-        pending.add(playlist.id);
+        let finish;pending.set(playlist.id,new Promise(resolve=>{finish=resolve;}));
         if (announce) {
             prepare.disabled = true;
             prepare.textContent = 'Preparing audio…';
@@ -90,7 +96,7 @@
         } catch (error) {
             if (announce) bridge.toast(error.message);
         } finally {
-            pending.delete(playlist.id);
+            pending.delete(playlist.id);finish();
             if (announce) {
                 prepare.disabled = false;
                 prepare.textContent = 'Prepare audio';

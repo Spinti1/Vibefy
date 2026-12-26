@@ -687,6 +687,26 @@ fn publish_audio_position(
     true
 }
 
+#[cfg(windows)]
+static RADIO_MATCHES: std::sync::Mutex<Option<HashMap<String,CachedMatch>>> = Mutex::new(None);
+#[cfg(windows)]
+pub(crate) fn set_radio_library(linked:bool) {
+    RADIO_LIBRARY_LINKED.store(linked, Ordering::Release);
+    if !linked {
+        if let Ok(mut snapshot)=RADIO_MATCHES.lock(){ *snapshot=None; }
+        return;
+    }
+    tokio::task::spawn_blocking(|| {
+        let path=crate::paths::AppDirs::installed().state.join("youtube_cache.json");
+        let matches=std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Ok(mut snapshot)=RADIO_MATCHES.lock() && RADIO_LIBRARY_LINKED.load(Ordering::Acquire) {
+            *snapshot=matches;
+        }
+    });
+}
+#[cfg(windows)]
+pub(crate) static RADIO_LIBRARY_LINKED: AtomicBool = AtomicBool::new(false);
+
 // Unlike desktop, the standalone radio has no metadata enrichment callback.
 fn standalone_radio() -> bool {
     static RADIO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1173,6 +1193,12 @@ impl MatchCache {
         let key = extract_spotify_id(&track.uri);
         let exact = self.get_match(&key);
         if exact.as_ref().is_some_and(|m| m.matches_track(track)) { return exact; }
+        #[cfg(windows)]
+        if RADIO_LIBRARY_LINKED.load(Ordering::Acquire) && track.uri.starts_with("spotify:track:")
+            && let Ok(snapshot)=RADIO_MATCHES.lock()
+            && let Some(m)=snapshot.as_ref().and_then(|map|map.get(&key))
+            && crate::addons::valid_video_id(&m.youtube_id) && m.matches_track(track)
+        { return Some(m.clone()); }
         // Only imported tracks can alias an identical verified reference. Never
         // substitute a different video for a specifically selected YouTube ID.
         if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0
@@ -1233,7 +1259,21 @@ impl MatchCache {
     async fn read_audio(&self, keys: &[String]) -> Option<Vec<u8>> {
         let cache = self.clone();
         let keys = keys.to_vec();
-        tokio::task::spawn_blocking(move || keys.iter().find_map(|key| cache.get_cached_audio(key)))
+        tokio::task::spawn_blocking(move || {
+            let local = keys.iter().find_map(|key| cache.get_cached_audio(key));
+            #[cfg(windows)]
+            if local.is_none() && RADIO_LIBRARY_LINKED.load(Ordering::Acquire) && standalone_radio() {
+                let dir = crate::paths::AppDirs::installed().audio_cache_dir();
+                return keys.iter().find_map(|key| {
+                    if !crate::addons::valid_video_id(key) { return None; }
+                    let file = dir.join(format!("{key}.m4a"));
+                    let info = file.symlink_metadata().ok()?;
+                    if !info.is_file() || !(1..=64*1024*1024).contains(&info.len()) { return None; }
+                    std::fs::read(file).ok()
+                });
+            }
+            local
+        })
             .await
             .ok()
             .flatten()

@@ -321,7 +321,7 @@ pub async fn publish(
         update_snapshot(&c, &context, &mut b, &bytes).await?;
     }
     if !create {
-        return Ok(crate::personal_library::Output::PhoneSynced);
+        return Ok(crate::personal_library::Output::PhoneSynced(BTreeMap::from([(c.source, format!("shared:{}", b.id))])));
     }
     let url = format!("https://vibefy-neon.vercel.app/share/{}", b.id);
     let qr = Arc::new(qr::render(&url)?);
@@ -355,6 +355,7 @@ pub async fn sync(
     context: ContextData,
 ) -> Result<crate::personal_library::Output> {
     let mut failure = None;
+    let mut keys = BTreeMap::new();
     for c in collections {
         let child = ContextData {
             progress: Box::new(|_| {}),
@@ -364,12 +365,14 @@ pub async fn sync(
             http: context.http.clone(),
             recording_cache: context.recording_cache.clone(),
         };
-        if let Err(error) = publish(c, false, false, child).await {
-            failure.get_or_insert(error);
+        match publish(c, false, false, child).await {
+            Ok(crate::personal_library::Output::PhoneSynced(entries)) => keys.extend(entries),
+            Err(error) => {failure.get_or_insert(error);},
+            _ => {},
         }
     }
     if let Some(error) = failure { return Err(error); }
-    Ok(crate::personal_library::Output::PhoneSynced)
+    Ok(crate::personal_library::Output::PhoneSynced(keys))
 }
 #[cfg(test)]
 mod tests {

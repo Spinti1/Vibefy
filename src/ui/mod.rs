@@ -76,6 +76,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    let original = music_background::tint(app,ctx);
     player_bar::show(app, ui);
     if app.show_queue_panel && (app.addons.fullscreen || app.spicy.open) {
         queue::side_panel(app, ui);
@@ -117,6 +118,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     fastframe_titlebar::resize(ui);
     addon_visuals::overlays(app, ui);
     track_peek::show(app, ctx);
+    if let Some(base)=original {app.palette=base;}
 }
 
 /// The main window's narrowest width with these panels open: their least

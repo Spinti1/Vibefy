@@ -29,7 +29,12 @@ unsafe extern "C" fn typing(
     was: i32,
     up: i32,
 ) {
-    if up != 0 || alt != 0 || key > 255 || !editing() || !crate::pad::game_in_front() {
+    if up != 0 || alt != 0 || key > 255 || !crate::pad::game_in_front() {
+        return;
+    }
+    let visible = UNTIL.load(Ordering::Acquire) > crate::protocol::now();
+    crate::keys::pressed(key, was != 0, visible, editing());
+    if !visible || !editing() {
         return;
     }
     let id = SESSION.load(Ordering::Acquire);
@@ -223,9 +228,10 @@ unsafe extern "C" fn main() {
             rendered = 0;
             continue;
         }
+        // ViceHook: block keys, buttons, wheel and the captured camera pointer.
+        block(1 | 2 | 4 | 8);
         if channel.focused() {
             EDIT_UNTIL.store(now + 200, Ordering::Release);
-            block(1);
         } else {
             EDIT_UNTIL.store(0, Ordering::Release);
         }
@@ -293,7 +299,6 @@ unsafe extern "C" fn main() {
         let x = (m.x - left) / w;
         let y = (m.y - top) / h;
         if m.inside != 0 && (0.0..1.).contains(&x) && (0.0..1.).contains(&y) {
-            block(4);
             channel.mouse(
                 Some((
                     (x * W as f32) as u32,

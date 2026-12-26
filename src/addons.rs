@@ -500,10 +500,13 @@ pub fn parse_collection(
             continue;
         }
         let artist = entry["artist"]
-            .as_str()
+            .as_str().filter(|a| !a.trim().is_empty())
             .or_else(|| entry["uploader"].as_str())
             .or_else(|| entry["channel"].as_str())
             .unwrap_or(if youtube { "YouTube" } else { "SoundCloud" });
+        let (title,artist) = if youtube && entry["artist"].as_str().is_none_or(|a| a.trim().is_empty()) {
+            crate::google_youtube::upload_credit(title,artist)
+        } else { (title,artist) };
         let duration = entry["duration"]
             .as_f64()
             .filter(|d| d.is_finite() && *d > 0.0)
@@ -789,12 +792,28 @@ pub fn load_collections(path: &std::path::Path) -> Vec<Collection> {
     collections
         .into_iter()
         .filter(|c| crate::personal_library::validate(c))
+        .map(|mut c| {
+            if playlist_url(&c.source).is_ok() {
+                for t in &mut c.tracks {
+                    if !t.uri.starts_with("vibefy:youtube:") || t.artists.len()!=1 || t.artists[0].id.is_some() {continue;}
+                    let (title,credit)=crate::google_youtube::upload_credit(&t.title,&t.artists[0].name);
+                    if title!=t.title && credit!=t.artists[0].name {
+                        let (name,artist)=(title.to_owned(),credit.to_owned());
+                        t.name=name.clone();
+                        t.title=name;
+                        t.artists[0].name=artist;
+                    }
+                }
+            }
+            c
+        })
         .collect()
 }
 
 /// Adaptive live onset detector; it does not claim a fixed BPM for every song.
 #[derive(Default)]
 pub struct BeatDetector {
+    previous: f32,
     pub baseline: f32,
     pub pulse: f32,
     last: f64,
@@ -807,7 +826,10 @@ impl BeatDetector {
             0.0
         };
         self.pulse *= (-elapsed.max(0.0) * 8.0).exp();
-        if energy > 0.015 && energy > self.baseline.max(0.008) * 1.4 && time - self.last > 0.22 {
+        let attack = energy - self.previous;
+        self.previous = energy;
+        if energy > 0.012 && attack > (self.baseline*0.17).max(0.006)
+            && energy > self.baseline*1.08 && time-self.last > 0.15 {
             self.pulse = 1.0;
             self.last = time;
         }

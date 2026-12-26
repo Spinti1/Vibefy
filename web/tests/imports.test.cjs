@@ -12,12 +12,30 @@ test('reload keeps source ID and does not restart a different song',async()=>{
  vm.runInNewContext(code.slice(code.indexOf('function applyReload('),code.indexOf('async function lookupPlaybackTrack(')),env);
  await env.reloadSong(list,track);
  assert.equal(saved[0].tracks[0].id,track.id);
- assert.equal(saved[0].tracks[0].artist,'Corrected');
+ assert.equal(saved[0].tracks[0].artist,'Original','a replacement recording must not replace the original artist with its uploader');
  assert.equal(queue[0].id,'lmnopqrstuv');
  assert.equal(env.restarted,undefined);
  env.lookupPlaybackTrack=async()=>{list.tracks=[];return track;};
  await env.reloadSong(list,track);
  assert.equal(saved.length,1);
+});
+test('report excludes the actual played recording and keeps the original when alternatives fail',async()=>{
+ const code=read('player.js'),track={id:'spotify:'+'a'.repeat(22),title:'Title',artist:'Original',rejected:['bbbbbbbbbbb']};
+ const list={id:'local:test',tracks:[track]},saved=[],reports=[];
+ const env={state:{collections:[list]},window:{vibefyWebLibrary:{save:c=>saved.push(c)},
+   vibefyYouTube:{connected:true,sessionVersion:1,reportMatch:async(t,id)=>reports.push(id)}},
+   toast(){},lyricRequests:new Map(),lyricKey:t=>t.id,lyricData:async()=>{},
+   lookupPlaybackTrack:async()=>({id:'bbbbbbbbbbb'}),playingCollection:list,normalizeTrack:t=>({...t}),
+   queue:[],current:()=>({spotifyId:track.id.slice(8),id:'abcdefghijk'}),renderQueue(){}};
+ vm.runInNewContext(code.slice(code.indexOf('function applyReload('),code.indexOf('async function lookupPlaybackTrack(')),env);
+ await env.reloadSong(list,track,true);
+ assert.deepEqual(reports,['abcdefghijk']);
+ assert.equal(saved.length,0);
+ env.lookupPlaybackTrack=async()=>({id:'12345678901',artist:'Uploader'});
+ await env.reloadSong(list,track,true);
+ assert.deepEqual([...saved[0].tracks[0].rejected],['abcdefghijk','bbbbbbbbbbb']);
+ assert.equal(saved[0].tracks[0].artist,'Original');
+ assert.equal(saved[0].tracks[0].reloadId,'12345678901');
 });
 test('playlist drag waits for YouTube and moves only the chosen song in the saved copy', async()=>{
  const code=read('web-library.js');

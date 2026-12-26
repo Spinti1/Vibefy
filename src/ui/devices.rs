@@ -566,6 +566,11 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         }
                         ui.separator();
                         ui.strong("Vibefy Connect");
+                        if app.device_sync.is_some() && ui.button("Disconnect").clicked() {
+                            if let Some(session) = &mut app.device_sync {
+                                session.disconnecting=Some(std::time::Instant::now());
+                            }
+                        }
                         let mut renamed = false;
                         if let Some(session) = &mut app.device_sync {
                             ui.horizontal(|ui| {
@@ -639,9 +644,11 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 }
                             }
                         } else if app.addons.jam.is_some() {
-                            ui.small("Resumes automatically after Jam.");
+                            ui.small("End Jam to connect devices.");
                         } else if app.music_accounts[0].connected {
-                            ui.small("Connecting to your devices…");
+                            if ui.add_enabled(app.network_reachable && app.device_sync_account_ready, egui::Button::new("Connect")).clicked() {
+                                app.connect_devices();
+                            }
                         } else {
                             ui.small("Sign in with the same Google account on your devices.");
                         }
