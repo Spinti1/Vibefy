@@ -32505,7 +32505,9 @@ mod tests {
             id: "me".into(),
             ..User::default()
         });
-        app.media_controls = Some(MediaControls::start(media_app(), || {}));
+        let media = media_app();
+        let service = format!("org.mpris.MediaPlayer2.{}", media.bus_name);
+        app.media_controls = Some(MediaControls::start(media, || {}));
         let client = zbus::blocking::connection::Builder::session()
             .unwrap()
             .method_timeout(Duration::from_secs(2))
@@ -32513,7 +32515,7 @@ mod tests {
             .unwrap();
         let call = |uri: &str| {
             client.call_method(
-                Some("org.mpris.MediaPlayer2.spotifast"),
+                Some(service.as_str()),
                 "/org/mpris/MediaPlayer2",
                 Some("org.mpris.MediaPlayer2.Player"),
                 "OpenUri",
@@ -32540,7 +32542,7 @@ mod tests {
         assert!(matches!(app.actions.as_slice(), [Action::OpenLink(_)]));
         let schemes: Vec<String> = zbus::blocking::Proxy::new(
             &client,
-            "org.mpris.MediaPlayer2.spotifast",
+            service.as_str(),
             "/org/mpris/MediaPlayer2",
             "org.mpris.MediaPlayer2",
         )
