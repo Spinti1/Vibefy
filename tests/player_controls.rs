@@ -140,7 +140,17 @@ fn direct_http_ignores_environment_proxy() {
     let worker = std::thread::spawn(move || {
         let (mut stream, _) = server.accept().unwrap();
         let mut buf = [0; 4096];
-        stream.read(&mut buf).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut used = 0;
+        while !buf[..used].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            assert!(used < buf.len(), "test request headers exceed buffer");
+            let count = stream.read(&mut buf[used..]).unwrap();
+            assert!(count > 0, "client disconnected before sending headers");
+            used += count;
+        }
+        assert!(buf[..used].starts_with(b"GET "));
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
             .unwrap();

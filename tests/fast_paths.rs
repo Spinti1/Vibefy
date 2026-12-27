@@ -220,6 +220,14 @@ fn legacy_soundcloud_metadata_survives_another_import_and_mod_removal() {
         addons::Id::WaveLink,
     )));
     frame(&ctx, &mut app, 1280.0);
+    assert!(app.addons.package_busy.contains(&addons::Id::WaveLink));
+    // Simulate the asynchronous backend acknowledgement in demo mode.
+    app.addons.package_busy.remove(&addons::Id::WaveLink);
+    app.actions
+        .push(Action::Addon(addons::Command::FinishUninstall(
+            addons::Id::WaveLink,
+        )));
+    frame(&ctx, &mut app, 1280.0);
     assert!(app.addons.soundcloud_result.is_none());
     assert!(app.addons.collections.iter().any(|c| c == &soundcloud));
     app.backend.shutdown();

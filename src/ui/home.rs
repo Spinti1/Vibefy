@@ -569,7 +569,13 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
                 .clone()
                 .map(Page::LocalCollection)
                 .unwrap_or_else(|| Page::Playlist(playlist.id.clone())),
-            uri: Some(local_source.unwrap_or_else(|| playlist.uri.clone())),
+            uri: Some(local_source.unwrap_or_else(|| {
+                if playlist.uri.trim().is_empty() {
+                    format!("spotify:playlist:{}", playlist.id)
+                } else {
+                    playlist.uri.clone()
+                }
+            })),
             liked: false,
             owned_playlist: app
                 .user_id()

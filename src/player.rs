@@ -2909,7 +2909,7 @@ impl Engine {
             );
             Some("yt-dlp not found in PATH. Install yt-dlp to enable YouTube playback.".to_string())
         } else {
-            log::info!("yt-dlp found at: {:?}", yt_dlp_path.as_ref().unwrap());
+            log::info!("yt-dlp is available");
             None
         };
 
@@ -2923,7 +2923,7 @@ impl Engine {
             shuffle: false,
             repeat: RepeatMode::Off,
             connected: true,
-            username: "Free Spotify User".into(),
+            username: "Vibefy".into(),
             error: yt_error,
             queue: Vec::new(),
             previous_track: None,

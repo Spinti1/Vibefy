@@ -71,7 +71,7 @@ fn music_rows_keep_exact_sources_real_album_metadata_and_large_official_art() {
     );
     if let spotifast::api::models::PlayableItem::Track(t) = track.to_playable_item() {
         assert!(t.id.is_none());
-        assert!(t.artists[0].id.is_none());
+        assert_eq!(t.artists[0].id.as_deref(), Some("UCARTIST"));
     }
 }
 #[test]

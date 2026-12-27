@@ -146,7 +146,17 @@
               # missing path. The librespot proxy regression test constructs a
               # TLS connector before asserting its CONNECT request, so give the
               # test an explicit, sandboxed trust store.
-              preCheck = ''
+              # Mod packages are not checked in. Use the same pinned test
+              # fixtures as the Windows workflow without network access in tests.
+              preCheck = pkgs.lib.concatMapStringsSep "\n" (entry:
+                let
+                  fixture = pkgs.fetchurl {
+                    url = "https://github.com/Spinti1/Vibefy/releases/download/mods-v1/${entry.slug}.vmod";
+                    sha256 = entry.sha256;
+                  };
+                in "install -Dm644 ${fixture} mods/packages/${entry.slug}.vmod"
+              ) (builtins.fromJSON (builtins.readFile ./mods/catalog.json)) + ''
+
                 export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
               '';
 

@@ -1599,8 +1599,6 @@ mod tests {
         assert_eq!(files.read(&key), Ok(None));
     }
 
-    /// Credential Manager refuses every write on some machines (#748).
-
     /// Credential Manager keeps the entries until Windows restarts, then
     /// drops them (#815).
     #[tokio::test]

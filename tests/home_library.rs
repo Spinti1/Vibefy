@@ -239,7 +239,8 @@ fn youtube_import_saves_once_opens_on_home_and_survives_disabling_the_addon() {
 #[test]
 fn an_existing_import_can_be_updated_at_the_saved_collection_limit() {
     let (ctx, mut app, root) = app();
-    app.addons.collections = (0..30)
+    let limit = spotifast::personal_library::MAX_LISTS;
+    app.addons.collections = (0..limit)
         .map(|i| addons::Collection {
             source: format!("local-source-{i}"),
             ..source()
@@ -254,10 +255,10 @@ fn an_existing_import_can_be_updated_at_the_saved_collection_limit() {
     app.actions
         .push(Action::Addon(addons::Command::SaveCollection));
     frame(&ctx, &mut app, 1280.0, 1000.0, 0.0);
-    assert_eq!(app.addons.collections.len(), 30);
+    assert_eq!(app.addons.collections.len(), limit);
     assert_eq!(app.addons.collections[7].title, "Updated playlist");
     app.demo_source_response(app.addons.request, Ok(source()));
-    assert_eq!(app.addons.collections.len(), 30);
+    assert_eq!(app.addons.collections.len(), limit);
     assert!(app.addons.message.as_ref().unwrap().contains("limit"));
     assert!(app.addons.result.is_some());
     app.backend.shutdown();
@@ -368,6 +369,27 @@ fn source_playlist_uses_shared_hero_controls_and_table_in_both_themes() {
                 "old centered button list is gone"
             );
             let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+            for name in [
+                "Add playlist to queue",
+                "Share to phone · QR",
+                "Edit details",
+                "Save to YouTube",
+                "Remove local copy",
+                "Download offline",
+            ] {
+                let button = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(name))
+                    .unwrap_or_else(|| panic!("missing {name}"))
+                    .1
+                    .bounds()
+                    .unwrap();
+                assert!(
+                    button.x0 >= 250.0 && button.x1 <= f64::from(width),
+                    "{name} at {width}: {button:?}"
+                );
+            }
             let play = tree
                 .nodes
                 .iter()
@@ -389,7 +411,7 @@ fn source_playlist_uses_shared_hero_controls_and_table_in_both_themes() {
                 .unwrap();
             assert!(
                 row.y0 > play.y1 && row.x0 >= 250.0 && row.x1 <= width as f64,
-                "table below hero/actions at {width}"
+                "table below hero/actions at {width}: {row:?}, {play:?}"
             );
         }
     }

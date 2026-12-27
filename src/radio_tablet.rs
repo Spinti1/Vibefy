@@ -1,4 +1,5 @@
 //! Dedicated radio process. Only the installed playlist catalogue is shared, read-only.
+use crate::radio_protocol as protocol;
 use crate::{
     addons::Collection,
     paths::AppDirs,
@@ -6,8 +7,6 @@ use crate::{
         Engine, LoadSpec, LocalState, LocalTrack, Playback, PlayerCommand as Player, RepeatMode,
     },
 };
-#[path = "../mods/vibefy-radio/protocol.rs"]
-mod protocol;
 #[path = "../mods/vibefy-radio/tablet_bus.rs"]
 mod tablet_bus;
 use egui::{Color32 as C, FontId, Rect, pos2, vec2};
@@ -141,15 +140,11 @@ impl Tablet {
     }
     fn save(&mut self) {
         if !self.cuts
-            && self.local.track.is_some()
-            && self
-                .local
-                .queue_tracks
-                .iter()
-                .any(|s| Some(&s.uri) == self.local.track.as_ref().map(|t| &t.uri))
+            && let Some(track) = &self.local.track
+            && self.local.queue_tracks.iter().any(|s| s.uri == track.uri)
         {
             self.memory.offset = self.local.position_now();
-            self.memory.uri = self.local.track.as_ref().unwrap().uri.clone();
+            self.memory.uri.clone_from(&track.uri);
             self.memory.shuffle = self.local.shuffle;
             self.memory.repeat = self.local.repeat.api_name().to_owned();
         }

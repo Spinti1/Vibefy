@@ -1,8 +1,7 @@
 //! Controller for the separately installed VIctory radio plugin.
 #[path = "radio_hud.rs"]
 mod hud;
-#[path = "../mods/vibefy-radio/protocol.rs"]
-mod protocol;
+use crate::radio_protocol as protocol;
 pub(crate) use hud::resume as live_position;
 
 use crate::{

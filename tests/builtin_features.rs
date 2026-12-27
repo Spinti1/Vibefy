@@ -131,7 +131,7 @@ fn listen_together_is_available_without_installation_and_does_not_open_a_session
             let tree = frame(&ctx, &mut app, width, 0.0);
             let text = labels(&tree);
             assert!(app.show_listen_together && !app.show_queue_panel);
-            for label in ["Listen Together", "Host a session", "Join session"] {
+            for label in ["Listen Together", "Start a Jam", "Join session"] {
                 assert!(
                     text.iter().any(|s| s == label),
                     "Missing {label} at {width}: {text:?}"
@@ -167,8 +167,16 @@ fn cat_size_is_persisted_bounded_and_only_exposed_for_installed_cat_jam() {
     app.actions.push(Action::Addon(Command::CatJamScale(1.5)));
     frame(&ctx, &mut app, 760.0, 0.0);
     assert_eq!(app.settings.addons.cat_scale(), 0.9);
+    // The test backend does not download packages. Supply the verified fixture.
+    let bytes = std::fs::read("mods/packages/catjam.vmod").unwrap();
+    let module = spotifast::mod_packages::decode(Id::CatJam, &bytes).unwrap();
+    app.addons.modules.insert(Id::CatJam, module);
+    app.settings.addons.ready_packages.insert(Id::CatJam);
     app.actions
         .push(Action::Addon(Command::Enable(Id::CatJam, true)));
+    frame(&ctx, &mut app, 760.0, 0.0);
+    assert!(app.settings.addons.active(Id::CatJam));
+    app.addons.settings_open = Some(Id::CatJam);
     frame(&ctx, &mut app, 760.0, 0.0);
     let text = labels(&frame(&ctx, &mut app, 760.0, 0.0));
     assert!(text.iter().any(|s| s == "Size") && text.iter().any(|s| s == "Reset size"));
@@ -219,7 +227,7 @@ fn original_cat_art_reaches_the_window_edges_at_every_supported_size() {
 }
 
 #[test]
-fn lyrics_provider_sync_and_connect_are_compact_at_the_top_left() {
+fn lyrics_provider_is_compact_without_retired_sync_or_connect_prompts() {
     for width in [760.0, 1280.0] {
         let (ctx, mut app, root) = setup();
         spotifast::demo::apply_flags(&mut app, None, Some("spicy-plain"));
@@ -227,16 +235,18 @@ fn lyrics_provider_sync_and_connect_are_compact_at_the_top_left() {
             frame(&ctx, &mut app, width, 0.0);
         }
         let tree = frame(&ctx, &mut app, width, 0.0);
-        for label in [
-            "Plain lyrics · Demo lyrics",
-            "Sync",
-            "Connect Spicy Lyrics for additional word-synced lyrics",
-        ] {
+        let label = "Plain lyrics · Demo lyrics";
+        {
             let painted = ctx
                 .data(|data| {
                     data.get_temp::<Vec<(String, egui::Rect)>>(egui::Id::new("test-painted-labels"))
                 })
                 .unwrap();
+            assert!(
+                !painted
+                    .iter()
+                    .any(|(text, _)| text == "Sync" || text.starts_with("Connect Spicy Lyrics"))
+            );
             let bounds = painted
                 .iter()
                 .find(|(text, _)| text == label)

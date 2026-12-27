@@ -70,6 +70,9 @@ pub mod playlist_backup;
 #[cfg(windows)]
 mod radio_install;
 #[cfg(windows)]
+#[path = "../mods/vibefy-radio/protocol.rs"]
+mod radio_protocol;
+#[cfg(windows)]
 pub mod radio_tablet;
 mod recommendations;
 

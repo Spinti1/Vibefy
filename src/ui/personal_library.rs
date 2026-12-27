@@ -418,23 +418,23 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
             .tasks
             .values()
             .any(|p| p.source.as_deref() == Some(source) && p.backup);
-        ui.add_enabled_ui(
-            app.music_accounts[0].connected && app.personal.scope.is_some() && !busy,
-            |ui| {
-                if theme::pill_button(ui, &p, if busy { "Saving…" } else { "Save to YouTube" }, false).on_hover_text("Add missing songs to the existing copy, or recreate a removed copy. Existing YouTube songs are kept.").clicked() {
-                    send(app, Edit::SaveBackup(source.into()));
-                }
-            },
-        );
+        // Allocate on the wrapping row itself. A nested enabled UI can expand
+        // the entire playlist past the right edge before it wraps.
+        let can_save = app.music_accounts[0].connected && app.personal.scope.is_some() && !busy;
+        if ui.add_enabled(can_save, |ui: &mut egui::Ui| {
+            theme::pill_button(ui, &p, if busy { "Saving…" } else { "Save to YouTube" }, false)
+        }).on_hover_text("Add missing songs to the existing copy, or recreate a removed copy. Existing YouTube songs are kept.").clicked() {
+            send(app, Edit::SaveBackup(source.into()));
+        }
         if theme::pill_button(ui, &p, "Remove local copy", false).clicked() {
             send(app, Edit::Show(Dialog::Delete(source.into())));
         }
         let offline_busy = app.personal.tasks.values().any(|p| p.fingerprint.starts_with("offline-"));
-        ui.add_enabled_ui(!offline_busy, |ui| {
-            if theme::pill_button(ui, &p, "Download offline", false).clicked() {
-                send(app, Edit::OfflineEstimate(source.into()));
-            }
-        });
+        if ui.add_enabled(!offline_busy, |ui: &mut egui::Ui| {
+            theme::pill_button(ui, &p, "Download offline", false)
+        }).clicked() {
+            send(app, Edit::OfflineEstimate(source.into()));
+        }
     });
     if let Some(plan) = app
         .personal

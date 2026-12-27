@@ -217,7 +217,6 @@ impl Sink for Tapped {
                 }
                 AudioPacket::Samples(samples)
             }
-            raw => raw,
         };
         self.inner.write(packet, converter)
     }

@@ -227,6 +227,14 @@ fn preview_completion_and_uninstall_release_session_and_restore_main_pause_state
     app.actions
         .push(Action::Addon(addons::Command::Uninstall(Id::TrackPeek)));
     frame(&ctx, &mut app, 1280.0, 0.0);
+    assert!(app.addons.package_busy.contains(&Id::TrackPeek));
+    // Simulate the asynchronous backend acknowledgement in demo mode.
+    app.addons.package_busy.remove(&Id::TrackPeek);
+    app.actions
+        .push(Action::Addon(addons::Command::FinishUninstall(
+            Id::TrackPeek,
+        )));
+    frame(&ctx, &mut app, 1280.0, 0.0);
     assert!(app.peek.is_none());
     assert!(session.cancelled.load(std::sync::atomic::Ordering::Relaxed));
     finish(app, root);
