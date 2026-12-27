@@ -2,7 +2,7 @@
 
 Current source version: **0.4.137**. The imported Spotifast base was 0.14.2.
 
-0.4.137 beta 1 — Drag Home cards and playlists directly. Refresh listening stats across devices on the same account. Isolate radio tablet input and stop the standalone radio on game exit without raising its volume.
+0.4.137 — Drag Home cards and playlists directly. Refresh listening stats across devices on the same account. Isolate radio tablet input and stop the standalone radio on game exit without raising its volume.
 
 0.4.136: Faster recording lookups, verified fallback recordings and shared match feedback. Customizable Home, cover colors and monthly and yearly listening stats. Android 0.2.38.
 

@@ -1,8 +1,8 @@
-# Vibefy Radio 0.4.13-beta.1 • Windows x64
+# Vibefy Radio 0.4.13 • Windows x64
 
 ## Installation
 
-Close the game. Run Vibefy-Radio-0.4.13-beta.1-Setup.exe and click Install / Update. VIctory by Bogdy follows the active version. For another installation, browse to the game folder or drop it on the window. Run Setup again after switching versions.
+Close the game. Run Vibefy-Radio-0.4.13-Setup.exe and click Install / Update. VIctory by Bogdy follows the active version. For another installation, browse to the game folder or drop it on the window. Run Setup again after switching versions.
 
 Portable ZIP: copy vi_radio.asi and VibefyRadio together into the engine mods folder. Never load two radio plugins. Vodka, VIctory and similar engines require ASI loading and a compatible game build. ViceHook is not bundled.
 

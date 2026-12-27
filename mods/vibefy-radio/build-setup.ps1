@@ -18,7 +18,7 @@ try{
 }finally{$archive.Dispose()}
 }
 if((Get-FileHash $helper).Hash -ne 'F5389D3698ECDE4EF06F4E6B1CE0294FE9AC1396228C8990B8D3416D6D177A7D'){throw 'Unexpected helper'}
-$setup="$dist/Vibefy-Radio-0.4.13-beta.1-Setup.exe"
+$setup="$dist/Vibefy-Radio-0.4.13-Setup.exe"
 $known=Get-Content -LiteralPath "$PSScriptRoot/known-versions.txt"
 foreach($pair in @(@('1',$player),@('2',"$PSScriptRoot/vi_radio.asi"))){
     $digest=(Get-FileHash -LiteralPath $pair[1]).Hash
