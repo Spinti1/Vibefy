@@ -51,6 +51,7 @@
               apple-sdk
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
+              rustPlatform.bindgenHook
               dbus
               alsa-lib
               pipewire
@@ -122,7 +123,10 @@
                 [
                   pkg-config
                 ]
-                ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ makeWrapper ]
+                ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                  makeWrapper
+                  pkgs.rustPlatform.bindgenHook
+                ]
                 ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
                   rcodesign
                   icnsify
