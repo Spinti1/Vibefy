@@ -28,7 +28,7 @@ const root=path.resolve(__dirname,'../../public');
    document.getElementById('edit-collection').click();
   });
   assert(await page.locator('#library-view #edit-playlist-dialog').isVisible());
-  await page.locator('#playlist-cover-file').setInputFiles(path.join(root,'assets/icon.png'));
+  await page.locator('#playlist-cover-file').setInputFiles({name:'icon.png',mimeType:'image/png',buffer:fs.readFileSync(path.join(root,'assets/icon.png'))});
   await page.waitForFunction(()=>window.vibefyWebLibrary.selected()?.cover?.startsWith('data:image/'));
   await page.evaluate(()=>{
    closeInlinePanels();
@@ -135,7 +135,12 @@ const root=path.resolve(__dirname,'../../public');
    const img=document.getElementById('mini-cover');
    img.src=picture.toDataURL();await img.decode();
   });
-  await page.waitForSelector('.cover-wash.lit',{timeout:2000});
+  await page.waitForFunction(()=>{
+   const c=document.querySelector('.cover-wash.lit');
+   if(!c)return false;
+   const [r,g,b]=c.getContext('2d').getImageData(1,1,1,1).data;
+   return r>235&&g>110&&g<145&&b<85;
+  });
   const pixel=await page.locator('.cover-wash.lit').evaluate(el=>Array.from(el.getContext('2d').getImageData(1,1,1,1).data));
   // Browser canvas privacy protection can perturb individual channels.
   assert(pixel.every((value,i)=>Math.abs(value-[255,128,64,255][i])<=3));
@@ -147,19 +152,132 @@ const root=path.resolve(__dirname,'../../public');
   assert.match(await page.innerText('#stats-summary'),/11 min/);
   assert.match(await page.innerText('#home-metrics'),/5/);
   await page.click('[data-range="all"]');
-  await page.click('.home-customize');
-  const grips=page.locator('.section-grip');
-  await grips.nth(1).dragTo(grips.first());
+  assert.equal(await page.locator('.home-customize,.home-arrange,.section-grip').count(),0);
   const firstSection=()=>page.evaluate(()=>document.querySelector('#home-view > :is(.home-panels,#vibefy-playlist-section)').id);
+  const playlistHeading=page.locator('#vibefy-playlist-section h2').first();
+  const accountsHeading=page.locator('.home-accounts h2');
+  const statsHeading=page.locator('#stats-card h2');
+  await page.setViewportSize({width:1280,height:844});
+  async function drag(from,to){
+   if(!process.argv.includes('--webkit'))return from.dragTo(to);
+   // WebKit mobile emulation can emit pointermove instead of mousedown for
+   // dragTo. Exercise the actual long-press path on the mobile viewport.
+   await from.scrollIntoViewIfNeeded();
+   const target=await to.elementHandle();
+   await from.evaluate(async(el,dest)=>{
+    const send=(type,node)=>{
+     const r=node.getBoundingClientRect();
+     const x=r.left+Math.min(r.width/2,24),y=r.top+r.height/2;
+     if(!node.contains(document.elementFromPoint(x,y)))throw Error('Drag target is obscured: '+node.textContent.slice(0,40));
+     el.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,isPrimary:true,pointerType:'touch',pointerId:53,button:0,buttons:type==='pointerup'?0:1,clientX:x,clientY:y}));
+    };
+    send('pointerdown',el);
+    await new Promise(resolve=>setTimeout(resolve,370));
+    if(!el.closest('.home-held'))throw Error('Touch hold did not activate');
+    send('pointermove',dest);
+    send('pointerup',dest);
+   },target);
+   await target.dispose();
+  }
+  const getCard=id=>page.locator('[data-home-card="'+id+'"] h2');
+  const readCards=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('vibefy-home-cards-v1')));
+  for(const ids of ['stats library accounts','stats accounts library','accounts stats library','accounts library stats','library accounts stats','library stats accounts']){
+   const expected=ids.split(' ');
+   const current=await readCards()||['library','stats','accounts'];
+   const i=current.findIndex((id,j)=>id!==expected[j]);
+   await drag(getCard(expected[i]),getCard(current[i]));
+   assert.deepEqual(await readCards(),expected);
+  }
+  await drag(playlistHeading,statsHeading);
   assert.equal(await firstSection(),'vibefy-playlist-section');
-  await page.locator('[data-grip="Overview cards:accounts"]').dragTo(page.locator('[data-grip="Overview cards:stats"]'));
-  assert((await page.locator('.home-accounts').boundingBox()).y<(await page.locator('#stats-card').boundingBox()).y);
+  await drag(accountsHeading,statsHeading);
+  assert((await accountsHeading.boundingBox()).x<(await statsHeading.boundingBox()).x);
+  for(const width of [1180,920,768,651,650,390,320]){
+   await page.setViewportSize({width,height:844});
+   const a=await accountsHeading.boundingBox(),s=await statsHeading.boundingBox();
+   assert(a.y<s.y, "Accounts precedes stats on stacked and two-row layouts");
+   assert(await page.evaluate(()=>document.querySelector('.home-panels').scrollWidth<=document.querySelector('.home-panels').clientWidth+1));
+  }
   const again=await openPhone();
   assert.equal(await again.locator('#home-view > :is(.home-panels,#vibefy-playlist-section)').first().getAttribute('id'),'vibefy-playlist-section');
+  const savedOrder=await readCards();
+  await again.setViewportSize({width:1280,height:850});
+  const guestAccounts=again.locator('.home-accounts h2'),guestLibrary=again.locator('.welcome-card h2');
+  await drag(guestAccounts,guestLibrary);
+  assert.deepEqual(await readCards(),['accounts','library','stats']);
+  await guestAccounts.press('Alt+ArrowRight');
+  assert.deepEqual(await readCards(),savedOrder);
+  if(!process.argv.includes('--webkit')){
+   await again.setViewportSize({width:390,height:560});
+   await again.evaluate(()=>{
+    const grid=document.getElementById('home-collections');
+    for(let i=0;i<20;i++){
+     const copy=grid.firstElementChild.cloneNode(true);
+     copy.dataset.homeTile='extra-'+i;grid.append(copy);
+    }
+    document.getElementById('view').scrollTop=0;
+   });
+   const screen=await context.newCDPSession(again);
+   const header=await again.locator('#vibefy-playlist-section h2').first().boundingBox();
+   const event=async(type,y)=>screen.send('Input.dispatchTouchEvent',{type,touchPoints:y?[{x:header.x+13,y}]:[]});
+   await event('touchStart',header.y+10);
+   await event('touchMove',header.y-15);
+   await event('touchMove',header.y-65);
+   await event('touchEnd');
+   await again.waitForTimeout(380);
+   assert(await again.evaluate(()=>document.getElementById('view').scrollTop>0),'swipe scrolls instead of dragging');
+   assert.equal(await again.locator('.home-held').count(),0);
+   await again.evaluate(()=>document.getElementById('view').scrollTop=0);
+   const t=again.locator('#home-collections .collection-tile').first();
+   await t.scrollIntoViewIfNeeded();
+   const box=await t.boundingBox();
+   await again.mouse.move(box.x+15,box.y+10);await again.mouse.down();
+   await again.mouse.move(box.x+15,530,{steps:5});await again.waitForTimeout(220);
+   assert(await again.evaluate(()=>document.getElementById('view').scrollTop>0),'auto scroll at bottom edge');
+   await again.keyboard.press('Escape');await again.mouse.up();
+  }
   await again.close();
-  await page.click('.home-arrange .text-button');
+  await page.bringToFront();
+  await page.setViewportSize({width:390,height:1100});
+  await page.evaluate(()=>document.querySelector('#view').scrollTop=0);
+  if(!process.argv.includes('--webkit')){
+   const session=await context.newCDPSession(page);
+   const touch=async(type,box)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:box?[{x:box.x+12,y:box.y+10}]:[]});
+   const from=await statsHeading.boundingBox(),to=await accountsHeading.boundingBox();
+   await touch('touchStart',from);await touch('touchMove',{x:from.x,y:from.y-38});
+   await touch('touchEnd');await page.waitForTimeout(360);
+   assert.equal(await page.locator('.home-held').count(),0);
+   assert.deepEqual(await readCards(),savedOrder);
+   await page.evaluate(()=>document.querySelector('#view').scrollTop=0);
+   await touch('touchStart',from);await page.waitForTimeout(380);
+   assert.equal(await page.locator('.home-held').count(),1);
+   await touch('touchMove',to);await touch('touchEnd');
+   await page.waitForTimeout(60);
+   assert((await statsHeading.boundingBox()).y<(await accountsHeading.boundingBox()).y);
+   await touch('touchStart',await statsHeading.boundingBox());
+   await page.waitForTimeout(360);await touch('touchCancel');
+   assert.equal(await page.locator('.home-held,.home-drop').count(),0);
+  }
+  await page.setViewportSize({width:1280,height:844});
+  await drag(statsHeading,playlistHeading);
   assert.equal(await firstSection(),'');
-  await page.click('.home-customize');
+  const tiles=page.locator('#home-collections .collection-tile');
+  assert(await tiles.count()>=2);
+  const second=await tiles.nth(1).getAttribute('data-home-tile');
+  await drag(tiles.nth(1),tiles.first());
+  assert.equal(await tiles.first().getAttribute('data-home-tile'),second);
+  await drag(tiles.first(),accountsHeading);
+  assert.equal(await tiles.first().getAttribute('data-home-tile'),second);
+  await page.evaluate(()=>renderCollections());
+  assert.equal(await tiles.first().getAttribute('data-home-tile'),second);
+  const start=await accountsHeading.boundingBox(),end=await statsHeading.boundingBox();
+  const cardsBefore=await page.evaluate(()=>localStorage.getItem('vibefy-home-cards-v1'));
+  await page.mouse.move(start.x+8,start.y+8);await page.mouse.down();await page.mouse.move(end.x+8,end.y+8,{steps:4});
+  await page.keyboard.press('Escape');await page.mouse.up();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('vibefy-home-cards-v1')),cardsBefore);
+  await page.click('[data-range="month"]');
+  assert(await page.locator('#stats-period').isVisible());
+  await page.click('[data-range="all"]');
   await page.locator('#home-collections').getByText('On Repeat',{exact:true}).first().click({timeout:2000});
   assert.equal(await page.evaluate(()=>window.vibefyWebLibrary.selected()?.title),'On Repeat');
   await page.evaluate(()=>{
@@ -169,6 +287,6 @@ const root=path.resolve(__dirname,'../../public');
   assert.equal(await page.locator('#stats-card').isVisible(),false);
   assert.doesNotMatch(await page.locator('#home-collections').textContent(),/On Repeat/);
   assert.deepEqual(errors,[]);
-  console.log('Queue gestures, phone and desktop button sizes, and returning to lyrics without changing playback verified.');
+  console.log('Home drag, touch, keyboard, guest mode, persistence, queue gestures and lyrics verified.');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

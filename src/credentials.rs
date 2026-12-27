@@ -467,7 +467,11 @@ pub(crate) fn music_account_secret(
     if !matches!(
         key,
         "youtube-music-library" | "juicevault-library" | "spotify-library"
-    ) && !key.strip_prefix("playlist-share-").is_some_and(|id| id.len()==64 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+    ) && !key
+        .strip_prefix("playlist-share-")
+        .or_else(|| key.strip_prefix("listening-stats-"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         return Err(Error::Invalid);
     }
     let mut store = SealedFiles {
@@ -1277,6 +1281,23 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.dirs.state.parent().unwrap());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listening_stats_device_secret_survives_restart_and_is_scoped() {
+        let f = Fixture::new();
+        let config = &f.dirs.config;
+        let key = |scope: &str| format!("listening-stats-{scope}");
+        let slot = key(&"a".repeat(64));
+        let secret = vec![b'c'; 64];
+        assert_eq!(music_account_secret(config, &slot, None).unwrap(), None);
+        music_account_secret(config, &slot, Some(Some(secret.clone()))).unwrap();
+        assert_eq!(music_account_secret(config, &slot, None).unwrap(), Some(secret));
+        assert_eq!(music_account_secret(config, &key(&"b".repeat(64)), None).unwrap(), None);
+        for bad in ["a".repeat(63), "a".repeat(65), "g".repeat(64), "../".repeat(21)] {
+            assert!(matches!(music_account_secret(config, &key(&bad), None), Err(Error::Invalid)));
         }
     }
 

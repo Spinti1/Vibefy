@@ -5408,6 +5408,14 @@ impl App {
         if let Some(focused) = focused {
             if focused && !self.window_focused {
                 self.rootlist_wanted = true;
+                if self.personal.stats_cloud.is_some()
+                    && self.personal.stats_status.is_none()
+                    && self.personal.stats_refreshed.is_some_and(|at| at.elapsed() >= Duration::from_secs(15))
+                    && matches!(self.page(), Page::Home)
+                    && !self.stats_request_pending()
+                {
+                    self.personal.stats_sync_due = Some(Instant::now());
+                }
             }
             self.window_focused = focused;
         }
@@ -14003,7 +14011,7 @@ impl App {
             self.tick_device_sync(ctx);
         }
         self.note_listening();
-        self.tick_listening_sync();
+        self.tick_listening_sync(self.window_focused);
         let recommendations_focused = self.window_focused;
         crate::recommendations::tick(self, recommendations_focused);
         self.apply_actions(ctx);
@@ -15354,6 +15362,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn home_drag_moves_cards_sections_and_tiles_without_opening_them() {
+        use egui::{Event, PointerButton, Pos2, Rect, vec2};
+        fn position(shapes: &[egui::epaint::ClippedShape], label: &str) -> Pos2 {
+            fn find(s: &egui::Shape, label: &str) -> Option<Pos2> {
+                match s {
+                    egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos + vec2(6., 6.)),
+                    egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, label)),
+                    _ => None,
+                }
+            }
+            shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label))
+                .unwrap_or_else(|| panic!("missing {label}"))
+        }
+        let mut app = test_app("direct-home-drag");
+        app.backend.set_offline(true);
+        app.offline = true;
+        app.settings.welcome_completed = true;
+        app.music_accounts = Default::default();
+        for title in ["First mix", "Second mix"] {
+            app.addons.collections.push(crate::addons::Collection {
+                title: title.into(),
+                source: format!("local:{title}"),
+                ..Default::default()
+            });
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let draw = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 1024.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::ui::home::show(app, ui),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let drag = |app: &mut App, from: &str, to: &str| {
+            let shapes = draw(app, vec![]);
+            let a = position(&shapes, from);
+            let b = position(&shapes, to);
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(app, vec![Event::PointerMoved(a)]);
+            draw(app, vec![press(a, true)]);
+            draw(app, vec![Event::PointerMoved(a.lerp(b, 0.5))]);
+            draw(app, vec![Event::PointerMoved(b)]);
+            draw(app, vec![press(b, false)]);
+        };
+        drag(&mut app, "Accounts", "Your music, your playlists");
+        assert_eq!(app.settings.home.card_order, [2, 1, 0]);
+        drag(&mut app, "Vibefy playlists", "Accounts");
+        assert_eq!(app.settings.home.section_order[0], 4);
+        drag(&mut app, "First mix", "Second mix");
+        assert_eq!(app.settings.home.tiles["vibefy"][0], "local:First mix");
+        let saved = serde_json::to_string(&app.settings.home).unwrap();
+        app.settings.home = serde_json::from_str(&saved).unwrap();
+        let reordered = draw(&mut app, vec![]);
+        assert!(position(&reordered, "First mix").x < position(&reordered, "Second mix").x);
+        drag(&mut app, "First mix", "Second mix");
+        assert_eq!(app.settings.home.tiles["vibefy"][0], "local:Second mix");
+        app.music_accounts[0].connected = true;
+        drag(&mut app, "Listening stats", "Accounts");
+        assert_eq!(app.settings.home.card_order, [1, 2, 0]);
+        assert!(!app.actions.iter().any(|a| matches!(a, Action::Open(_))));
     }
 
     #[test]
@@ -19784,6 +19868,37 @@ mod tests {
     }
 
     #[test]
+    fn listening_stats_home_reads_shared_totals_and_rejects_stale_accounts() {
+        let mut app = headless_app();
+        app.music_accounts[0].connected = true;
+        app.personal.observed = Some(app.music_accounts_serial[0]);
+        let scope = "a".repeat(64);
+        app.personal.scope = Some(scope.clone());
+        app.personal.stats = Some((scope, Ok(crate::listening_stats::Stats::default())));
+        app.personal.stats_google_ready = true;
+        app.personal.stats_sync_due = Some(Instant::now());
+        app.tick_listening_sync(true);
+        assert!(app.stats_request_pending());
+        let reply = |plays| Ok(crate::personal_library::Output::StatsCloud {
+            totals: Some(crate::listening_stats::CloudTotals { plays, ..Default::default() }),
+            uploaded_ms: Some(0),
+        });
+        app.receive_personal(app.personal.next, reply(5));
+        assert_eq!(app.personal.stats_cloud.as_ref().unwrap().plays, 5);
+        assert_eq!(app.personal.stats.as_ref().unwrap().1.as_ref().unwrap().plays, 0);
+        app.personal.stats_sync_due = Some(Instant::now());
+        app.tick_listening_sync(false);
+        assert!(!app.stats_request_pending());
+        app.personal.stats_sync_due = Some(Instant::now());
+        app.tick_listening_sync(true);
+        assert!(app.stats_request_pending());
+        app.music_accounts_serial[0] += 1;
+        app.receive_personal(app.personal.next, reply(42));
+        assert_eq!(app.personal.stats_cloud.as_ref().unwrap().plays, 5);
+        assert!(!app.stats_profile_ready());
+    }
+
+    #[test]
     fn listening_stats_require_a_verified_profile_and_ignore_seeks() {
         let mut app = headless_app();
         app.local_ready = true;
@@ -22494,8 +22609,7 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// The Listening activity button sits in the player bar beside Lyrics,
-    /// and gives way in a narrow window before it crowds Repeat.
+    /// Jam lives in the header. Check both bars at every supported width.
     #[cfg(feature = "demo")]
     #[test]
     fn the_listen_together_button_never_crowds_the_transport() {
@@ -22504,7 +22618,6 @@ mod tests {
         let mut app = test_app("friends-button-room");
         app.attach(&ctx);
         crate::demo::populate(&mut app);
-        let mut shown_at = None;
         for width in (760..=1600).step_by(8) {
             let width = width as f32;
             let mut tree = None;
@@ -22532,67 +22645,42 @@ mod tests {
             };
             let repeat = button("Repeat").expect("Repeat");
             let lyrics = button("Lyrics").expect("Lyrics");
-            if let Some(friends) = button("Listen Together") {
-                shown_at.get_or_insert(width);
-                assert!(friends.y0 > 700.0, "in the player bar at {width}");
-                assert!(friends.x1 <= lyrics.x0, "before Lyrics at {width}");
-                assert!(friends.x0 - repeat.x1 >= 10.0, "clear of Repeat at {width}");
-            } else {
-                assert!(shown_at.is_none(), "it stays once shown, gone at {width}");
-            }
+            let jam = button("Listen Together").expect("Listen Together in the header");
+            let settings = button("Settings").expect("Settings in the header");
+            assert!(jam.y0 >= 0. && jam.y1 < 100., "Jam outside the header at {width}: {jam:?}");
+            assert!(settings.x0 >= 0. && settings.x1 <= jam.x0 && jam.x1 <= f64::from(width),
+                "Jam and Settings must fit without overlapping at {width}: {jam:?}, {settings:?}");
+            assert!(repeat.y0 > jam.y1 && lyrics.y0 > jam.y1 && repeat.x1 <= lyrics.x0,
+                "transport buttons overlap at {width}: {repeat:?}, {lyrics:?}");
         }
-        assert!(shown_at.is_some_and(|width| width > 760.0 && width <= 840.0));
         app.backend.shutdown();
     }
 
-    /// Long titles truncate instead of widening Friend activity: the panel
-    /// keeps the narrow width chosen for it.
+    /// Unbroken invitation codes and long status text must fit the current Jam dialog.
     #[cfg(feature = "demo")]
     #[test]
-    fn long_friend_titles_never_widen_the_panel() {
+    fn long_jam_messages_stay_inside_the_dialog() {
         let ctx = egui::Context::default();
-        let mut app = test_app("friends-panel-width");
+        let mut app = test_app("jam-dialog-width");
         app.attach(&ctx);
         crate::demo::populate(&mut app);
-        app.settings.queue_width = crate::theme::SIDE_PANEL_MIN_WIDTH;
         app.show_listen_together = true;
-        let long = "A very long song title that never ends ".repeat(4);
-        app.friends = Loadable::Loaded(vec![crate::session_reads::FriendActivity {
-            user_uri: "spotify:user:a".into(),
-            user_name: long.clone(),
-            image_url: None,
-            timestamp_ms: 1,
-            playing: true,
-            track_uri: "spotify:track:1".into(),
-            track_name: long.clone(),
-            artist_uri: Some("spotify:artist:1".into()),
-            artist_name: long.clone(),
-            album_uri: Some("spotify:album:1".into()),
-            album_name: String::new(),
-            context_uri: Some("spotify:playlist:1".into()),
-            context_name: Some(long),
-        }]);
-        for _ in 0..4 {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1400.0, 800.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.frame_ui(ui),
-            );
-            output.textures_delta.clear();
+        app.addons.jam_invite = "A".repeat(200);
+        app.addons.jam_message = Some("A very long song title that never ends ".repeat(6));
+        for width in [1400., 760.] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.));
+            for _ in 0..4 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+            }
+            let bounds = ctx.memory(|memory| memory.area_rect(egui::Id::new("listen-together-dialog")))
+                .expect("Jam dialog is visible");
+            assert!(screen.contains_rect(bounds) && bounds.width() <= 492.,
+                "Jam dialog out of bounds at {width}: {bounds:?}");
         }
-        let width = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("friends-panel"))
-            .unwrap()
-            .size()
-            .x;
-        assert!(
-            width <= crate::theme::SIDE_PANEL_MIN_WIDTH + 1.0,
-            "the panel grew to {width}"
-        );
         app.backend.shutdown();
     }
 

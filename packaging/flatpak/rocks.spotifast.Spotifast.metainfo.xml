@@ -50,6 +50,7 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.4.137" date="2026-12-27" type="development"/>
     <release version="0.4.135" date="2026-12-26"/>
     <release version="0.4.134" date="2026-12-26"/>
     <release version="0.4.133" date="2026-12-26"/>

@@ -11,7 +11,10 @@ Built in Rust, based on [Spotifast](https://github.com/crmne/spotifast).
 
 ## Features
 
-- **Library:** local Vibefy playlists, optional YouTube connection and public Spotify imports by link. On Windows, Connect Spotify opens a separate Spotify browser session to select account playlists and Liked Songs, with optional unlisted YouTube copies and additions-only background refresh. Confirmed songs can also be added to editable Spotify playlists. Export/import metadata backups without storing audio.
+- **Home** — Drag a card, section heading or playlist to reorder it. Hold before dragging on touch screens. Layout preferences stay on the device.
+- **Listening stats** — Home refreshes listening totals for the connected Google account. Offline changes may take time to appear on another device.
+
+- **Library** — Create local playlists, connect YouTube, or import a public Spotify playlist by link.
 - **Vibefy Connect and Jam:** sign in with the same Google account to auto-sync your player and queue between devices. Choose the playback device to transfer audio. Use a Jam invitation to listen with other people.
 - **Playback:** search results appear after 1.5 seconds of inactivity or immediately on submit. Includes artist pages, queue controls and a ten-band equalizer.
 - **Lyrics:** synchronized or plain lyrics from available providers, with background controls.

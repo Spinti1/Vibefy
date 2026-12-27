@@ -4,7 +4,11 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+static EXIT_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn request_exit_pause() {
+    EXIT_PAUSE.store(true, Ordering::Release);
+}
 static TAP: AtomicU64 = AtomicU64::new(0);
 pub fn tablet_tap() {
     TAP.store(protocol::now(), Ordering::Release);
@@ -30,9 +34,11 @@ pub struct Controller {
     state: String,
     hud: Frame,
     worker: Option<std::process::Child>,
+    worker_job: Option<std::os::windows::io::OwnedHandle>,
     retry: Option<Instant>,
     touch: u64,
     dismissed: bool,
+    camera: crate::tablet_camera::CameraGuard,
     pinned: bool,
     wheel: bool,
     enabled: u8,
@@ -58,9 +64,11 @@ impl Controller {
             state: String::new(),
             hud: Frame::default(),
             worker: None,
+            worker_job: None,
             retry: None,
             touch: 0,
             dismissed: false,
+            camera: Default::default(),
             pinned: false,
             wheel: false,
             enabled: 0,
@@ -174,6 +182,7 @@ impl Controller {
 
     pub fn fast_poll(&self) -> bool {
         self.wheel
+            || EXIT_PAUSE.load(Ordering::Acquire)
             || TAP.load(Ordering::Acquire) != 0
             || self.lost_signal.is_some()
             || (self.routing() && self.tx.mode == 0 && self.connected)
@@ -206,7 +215,7 @@ impl Controller {
             true
         } else if menu_wait {
             false
-        } else if selected && !audible && self.tuning.is_some() {
+        } else if selected && !audible && self.tx.mode == 1 && self.tuning.is_some() {
             now.duration_since(*self.lost_signal.get_or_insert(now)) < Duration::from_millis(350)
         } else {
             self.lost_signal = None;
@@ -260,10 +269,21 @@ impl Controller {
         self.tx.mode = u8::from(active);
     }
 
-    pub fn shutdown(&mut self) {
-        crate::tablet_overlay::UNTIL.store(0, Ordering::Release);
+    // Closing a game is not a switch to desktop playback. Drop stale requests
+    // and keep pause latched if the user cancels the game's exit dialog.
+    fn pause_for_exit(&mut self) {
+        self.set_transport(false);
+        self.tuning = None;
+        self.lost_signal = None;
+        self.menu_until = None;
+        self.stopping = None;
         self.tx.mode = 0;
-        self.tx.data.clear();
+    }
+
+    pub fn shutdown(&mut self) {
+        self.camera.release();
+        crate::tablet_overlay::UNTIL.store(0, Ordering::Release);
+        self.pause_for_exit();
         let _ = protocol::write(protocol::GAME, &self.tx);
     }
 
@@ -298,9 +318,14 @@ impl Controller {
                         .arg(self.tx.session.to_string())
                         .spawn()
                         .ok();
+                    self.worker_job = self.worker.as_ref().and_then(crate::radio_job::for_worker);
+                    if self.worker.is_some() && self.worker_job.is_none() {
+                        crate::log("radio: launcher limits child jobs; using silent lease expiry");
+                    }
                 }
             }
         }
+        let front = crate::pad::game_in_front();
         let before = self.tx.mode;
         let seq = self.tx.seq;
         input.retain(|(at, _)| crate::pad::fresh(*at));
@@ -308,7 +333,7 @@ impl Controller {
             station && self.connected && t.session == self.tx.session && t.seq > self.touch
         }) {
             self.touch = tap.seq;
-            if self.hud.mode != 0 && crate::pad::game_in_front() {
+            if self.hud.mode != 0 && front {
                 let key = match tap.data.as_str() {
                     "pause" | "play" => {
                         self.set_transport(tap.data == "play");
@@ -333,16 +358,15 @@ impl Controller {
                 }
             }
         }
-        self.advance(
-            selected,
-            audible,
-            crate::pad::game_in_front(),
-            &input,
-            Instant::now(),
-        );
+        self.advance(selected, audible, front, &input, Instant::now());
+        if EXIT_PAUSE.swap(false, Ordering::AcqRel) {
+            self.pause_for_exit();
+        }
         // Keep requesting the route, but do not start the player while
         // Windows is still creating or attenuating its output session.
-        if self.tx.mode == 1 && before == 0 && !crate::inject::radio_ready() {
+        if self.tx.mode == 1
+            && (!crate::inject::feeding() || (before == 0 && !crate::inject::radio_ready()))
+        {
             self.tx.mode = 0;
         }
         if before != self.tx.mode {
@@ -355,7 +379,7 @@ impl Controller {
         let available = self.menu_until.is_none()
             && station
             && self.connected
-            && crate::pad::game_in_front()
+            && front
             && !input.iter().any(|(_, k)| *k == Skip::Suspend);
         let available = available && in_vehicle;
         self.pin(
@@ -368,6 +392,7 @@ impl Controller {
             if mode != 0 { protocol::now() + 320 } else { 0 },
             Ordering::Release,
         );
+        self.camera.update(mode != 0);
         let hud = Frame {
             session: self.tx.session,
             seq: VOLUME.load(Ordering::Relaxed) as u64,
@@ -559,11 +584,10 @@ mod tests {
             data: "cplay".into(),
         }));
         assert_eq!(c.tx.data, "c");
-        assert!(
-            c.display(("Song".into(), "Artist".into()))
-                .0
-                .starts_with("JuiceVault Cuts")
-        );
+        assert!(c
+            .display(("Song".into(), "Artist".into()))
+            .0
+            .starts_with("JuiceVault Cuts"));
         c.acknowledge(None);
         assert!(c.tx.data.is_empty());
         assert!(!c.connected);
@@ -642,6 +666,34 @@ mod tests {
         assert!(!c.routing());
         c.advance(true, true, true, &[], t + Duration::from_millis(340));
         assert_eq!(c.tx.mode, 0);
+    }
+    #[test]
+    fn closing_during_play_or_loading_never_resumes_on_focus_change() {
+        for state in ["vplay", "vload", "cplay"] {
+            let (mut c, t) = tuned();
+            c.tx.data.push('n');
+            c.state = state.into();
+            c.pause_for_exit();
+            assert!(c.tx.data.is_empty());
+            for n in 1..6 {
+                c.advance(true, n % 2 == 0, n >= 4, &[], t + Duration::from_secs(n));
+                assert_eq!(c.tx.mode, 0);
+                assert!(!c.routing());
+            }
+            c.set_transport(true);
+            c.advance(true, true, true, &[], t + Duration::from_secs(8));
+            assert_eq!(c.tx.mode, 0);
+            c.advance(true, true, true, &[], t + Duration::from_millis(8250));
+            assert_eq!(c.tx.mode, 1);
+        }
+    }
+    #[test]
+    fn lost_emitter_never_restarts_a_stopped_player() {
+        let (mut c, t) = tuned();
+        c.tx.mode = 0;
+        c.advance(true, false, true, &[], t + Duration::from_millis(10));
+        assert_eq!(c.tx.mode, 0);
+        assert!(!c.routing());
     }
     #[test]
     fn alt_tab_keeps_music_and_respects_pause() {

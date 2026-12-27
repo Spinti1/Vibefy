@@ -49,7 +49,7 @@ impl App {
         self.personal.tasks.values().any(|pending| pending.fingerprint.starts_with("stats-"))
     }
 
-    pub(crate) fn tick_listening_sync(&mut self) {
+    pub(crate) fn tick_listening_sync(&mut self, focused: bool) {
         let now = std::time::Instant::now();
         if !self.stats_profile_ready() || self.stats_request_pending()
             || self.personal.stats_sync_due.is_none_or(|due| due > now)
@@ -58,7 +58,8 @@ impl App {
         }
         let Some((scope, Ok(snapshot))) = &self.personal.stats else { return };
         let changed = self.personal.stats_uploaded_ms != Some(snapshot.milliseconds);
-        if !changed && !self.personal.stats_open && self.personal.stats_cloud.is_some()
+        let viewing = focused && (self.personal.stats_open || matches!(self.page(), Page::Home));
+        if !changed && !viewing && self.personal.stats_cloud.is_some()
             && self.personal.stats_refreshed.is_some_and(|last| now.duration_since(last).as_secs() < 300)
         {
             self.personal.stats_sync_due = Some(now + std::time::Duration::from_secs(60));
@@ -91,7 +92,13 @@ impl App {
                 self.personal.stats_status = None;
             }
             Ok(Output::StatsCloud { totals: None, .. }) => {
+                // A missing binding must go through device pairing on the next attempt.
                 self.personal.stats_cloud = None;
+                self.personal.stats_status = Some(if self.personal.stats_google_ready {
+                    "Reconnecting to listening stats…"
+                } else {
+                    "Connect Google to sync listening stats."
+                }.into());
                 self.personal.stats_uploaded_ms = None;
                 self.personal.stats_sync_due = self.personal.stats_google_ready.then(|| now + seconds(60));
             }
@@ -233,6 +240,7 @@ impl App {
             self.personal.cover_revision = None;
             self.personal.stats_sync_due = None;
             self.personal.stats_uploaded_ms = None;
+            self.personal.stats_refreshed = None;
             self.personal.stats_status = None;
             if observed.is_none() {
                 self.personal.stats = None;

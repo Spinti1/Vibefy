@@ -106,7 +106,7 @@ class RadioSetup {
                 return 0;
             }
             Application.EnableVisualStyles();
-            var form=new Form{Text="Vibefy Radio 0.4.12",Width=540,Height=254,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog};
+            var form=new Form{Text="Vibefy Radio 0.4.13-beta.1",Width=540,Height=254,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog};
             var label=new Label{Left=18,Top=16,Width=480,Height=24,Text="Choose your game folder or drop it here"};
             var path=new TextBox{Left=18,Top=48,Width=382,ReadOnly=true};
             var browse=new Button{Left=410,Top=46,Width=92,Text="Browse..."};

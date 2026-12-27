@@ -6,8 +6,19 @@ const root=path.resolve(__dirname,'../../public');
  try{
   const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,userAgent:'iPhone',serviceWorkers:'block'});
   let offlineCover=false,png;
+  // A refused audio request triggers automatic skipping before the tab closes.
+  // Provide 30s of local mono silence so this test isolates cover persistence.
+  const silence=Buffer.alloc(44+8000*30,128);
+  silence.write('RIFF',0);silence.writeUInt32LE(silence.length-8,4);
+  silence.write('WAVEfmt ',8);silence.writeUInt32LE(16,16);
+  silence.writeUInt16LE(1,20);silence.writeUInt16LE(1,22);
+  silence.writeUInt32LE(8000,24);silence.writeUInt32LE(8000,28);
+  silence.writeUInt16LE(1,32);silence.writeUInt16LE(8,34);
+  silence.write('data',36);silence.writeUInt32LE(silence.length-44,40);
   await context.route('**/*',async route=>{
    const url=new URL(route.request().url());
+   if(url.hostname==='api.juicevault.xyz'&&url.pathname.startsWith('/music/stream/'))
+    return route.fulfill({body:silence,contentType:'audio/wav',headers:{'Access-Control-Allow-Origin':'*'}});
    if(url.hostname==='i.scdn.co')return offlineCover?route.abort():route.fulfill({body:png,contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*'}});
    if(url.host!=='phone.test')return route.abort();
    if(url.pathname.startsWith('/api/'))return route.fulfill({json:{}});

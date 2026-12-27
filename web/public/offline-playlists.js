@@ -80,16 +80,16 @@
  local.hidden=true;picker.after(local);
  document.addEventListener('vibefy-collection-open',()=>{local.hidden=true;});
  local.onclick=()=>picker.click();
- async function storeFile(file,hash,cache){
+ async function storeFile(bytes,hash,cache){
   if(!native){
-   await cache.put(route(hash),new Response(file,{headers:{'Content-Type':'audio/mpeg','Content-Length':String(file.size)}}));
+   await cache.put(route(hash),new Response(bytes,{headers:{'Content-Type':'audio/mpeg','Content-Length':String(bytes.byteLength)}}));
    return;
   }
-  for(let offset=0;offset<file.size;offset+=262144){
-   const slice=new Uint8Array(await file.slice(offset,offset+262144).arrayBuffer());
+  for(let offset=0;offset<bytes.byteLength;offset+=262144){
+   const slice=bytes.subarray(offset,offset+262144);
    let binary='';
    for(let i=0;i<slice.length;i+=8192)binary+=String.fromCharCode(...slice.subarray(i,i+8192));
-   await transfer('import',hash,{offset,total:file.size,data:btoa(binary)});
+   await transfer('import',hash,{offset,total:bytes.byteLength,data:btoa(binary)});
   }
  }
  picker.onchange=async()=>{
@@ -119,10 +119,12 @@
    const ids=new Map();
    for(const [id,file] of matches){
     feedback.textContent='Saving offline · '+(ids.size+1)+' / '+matches.size;
-    const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+    // Reuse the exact bytes that were hashed. WebKit can fail to reopen a picker Blob.
+    const audioBytes=new Uint8Array(await file.arrayBuffer());
+    const digest=await crypto.subtle.digest('SHA-256',audioBytes);
     const hash=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
     if(!(native?await transfer('size',hash):await cache.match(route(hash)))){
-     await storeFile(file,hash,cache);
+     await storeFile(audioBytes,hash,cache);
      added.push(hash);
     }
     ids.set(id,hash);

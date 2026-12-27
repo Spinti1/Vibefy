@@ -73,9 +73,10 @@ impl Default for HomeShelfSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HomeSettings {
+    pub tiles: std::collections::BTreeMap<String, Vec<String>>,
     pub made_for_you: HomeShelfSettings,
     pub section_order: [u8; 10],
     pub card_order: [u8; 3],

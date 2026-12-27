@@ -40,6 +40,13 @@ unsafe extern "system" {
 }
 // Keep the kernel handle alive so another process can open the same name.
 pub struct Bus(*mut Surface, *mut c_void);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FrameUpdate {
+    Pending,
+    Identical,
+    Changed,
+}
 impl Drop for Bus {
     fn drop(&mut self) {
         unsafe {
@@ -90,27 +97,38 @@ impl Bus {
         s.sequence.fetch_add(1, Release);
         s.busy.store(0, Release);
     }
-    pub fn read(&self, last: &mut u32, dst: &mut [u32]) -> bool {
+    pub fn read(&self, last: &mut u32, dst: &mut [u32]) -> FrameUpdate {
         let s = self.surface();
         if dst.len() != N
             || s.sequence.load(Acquire) == *last
             || s.busy.compare_exchange(0, 1, Acquire, Relaxed).is_err()
         {
-            return false;
+            return FrameUpdate::Pending;
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(s.pixels.get().cast(), dst.as_mut_ptr(), N);
-        }
+        // The writer cannot touch the shared pixels until we release busy.
+        // Compare whole pixels, without a hash collision risk. An unchanged
+        // frame still refreshes the lease but needs no texture upload.
+        let src = unsafe { &*s.pixels.get() };
+        let update = if dst == src.as_slice() {
+            FrameUpdate::Identical
+        } else {
+            dst.copy_from_slice(src);
+            FrameUpdate::Changed
+        };
         *last = s.sequence.load(Acquire);
         s.busy.store(0, Release);
-        true
+        update
     }
     pub fn mouse(&self, point: Option<(u32, u32, bool)>, delta: i32) {
         let s = self.surface();
         let packed = point.map_or(0, |(x, y, b)| {
             1 << 31 | (b as u32) << 30 | x.min(W as u32 - 1) | (y.min(H as u32 - 1) << 12)
         });
-        let prev = s.pointer.swap(packed, Release);
+        // The script fiber is the only pointer producer.
+        let prev = s.pointer.load(Relaxed);
+        if prev != packed {
+            s.pointer.store(packed, Release);
+        }
         if packed & (1 << 30) != 0 && prev & (1 << 30) == 0 {
             s.down_count.fetch_add(1, Release);
         }
@@ -168,11 +186,21 @@ mod tests {
         let b = Bus::open(id).unwrap();
         let mut image = vec![0; N];
         let mut last = 0;
-        assert!(!b.read(&mut last, &mut image));
+        assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Pending);
         a.send(&vec![0xffcc4411; N]);
-        assert!(b.read(&mut last, &mut image));
+        assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Changed);
         assert_eq!(image[N - 1], 0xffcc4411);
-        assert!(!b.read(&mut last, &mut image));
+        assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Pending);
+        // Idle redraws must renew the worker lease without re-uploading pixels.
+        for _ in 0..60 {
+            a.send(&image);
+            assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Identical);
+        }
+        let mut changed = image.clone();
+        changed[N - 1] = 123;
+        a.send(&changed);
+        assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Changed);
+        assert_eq!(image[N - 1], 123);
         b.type_char('x');
         assert_eq!(a.next_char(), None);
         a.search_focus(true);

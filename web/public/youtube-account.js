@@ -351,7 +351,30 @@
    const data=await r.json();
    if(!r.ok||version!==generation)throw Error('Recommendations unavailable');
    return data;
- },async listeningStats(sample,version=generation){await ensureAccess();if(version!==generation)throw Error("The connected account changed.");const r=await fetch("/api/listening-stats",{method:sample?"POST":"GET",body:sample?JSON.stringify(sample):undefined,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},signal:AbortSignal.timeout(10000)});const data=await r.json();if(version!==generation)throw Error("The connected account changed.");if(!r.ok)throw Error(data.detail||"Listening stats are unavailable.");return data;},
+ },
+ async listeningStats(sample,version=generation){
+  await ensureAccess();
+  const check=()=>{if(version!==generation||!connected())throw Error("The connected account changed.");};
+  const request=()=>{
+   check();
+   return fetch("/api/listening-stats",{
+    method:sample?"POST":"GET",body:sample?JSON.stringify(sample):undefined,
+    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+    cache:'no-store',keepalive:!!sample,signal:AbortSignal.timeout(15000)
+   });
+  };
+  const sentToken=token;
+  let r=await request();
+  check();
+  if(r.status===401&&refreshToken){
+   if(sentToken===token)await renewAccess(true);
+   r=await request();
+  }
+  const data=await r.json();
+  check();
+  if(!r.ok)throw Error(data.detail||"Listening stats are unavailable.");
+  return data;
+ },
  async linkStatsDevice(device,channel,version=generation){
   await ensureAccess();
   if(version!==generation)throw Error('The connected account changed.');

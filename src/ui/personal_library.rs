@@ -9,8 +9,6 @@ fn send(app: &mut App, action: Edit) {
     app.actions.push(Action::Personal(action));
 }
 
-type HomeCard = fn(&mut App, &mut egui::Ui);
-
 pub(super) fn default_cards(width: f32, connected: bool) -> [u8; 3] {
     if width >= 860. || (!connected && width >= 580.) {
         [0, 1, 2]
@@ -24,87 +22,101 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
     let width = ui
         .available_width()
         .min(if connected { 1110.0 } else { 810.0 });
-    let accounts = (220.0, account_actions as HomeCard);
-    let remaining = width - accounts.0 - 14.0;
-    let order = app.settings.home.card_order;
-    if super::home::valid_cards(order) {
+    let stored = app.settings.home.card_order;
+    let order = if super::home::valid_cards(stored) {
+        stored
+    } else {
+        default_cards(width, connected)
+    };
+    let visible: Vec<_> = order
+        .into_iter()
+        .filter(|&id| connected || id != 1)
+        .collect();
+    let mut row = |ui: &mut egui::Ui, cards: &[(u8, f32)]| home_row(app, ui, cards, order);
+    if connected && width >= 860. {
         let stats = (width * 0.27).min(296.);
-        let music = remaining - if connected { stats + 14. } else { 0. };
-        let cards = order.map(|id| match id {
-            0 => (music, playlist_actions as HomeCard),
-            1 => (stats, stats_card as HomeCard),
-            _ => accounts,
-        });
-        if connected && width >= 860. {
-            home_row(app, ui, cards);
-        } else if !connected && width >= 580. {
-            if order.iter().position(|&n| n == 0) < order.iter().position(|&n| n == 2) {
-                home_row(app, ui, [(remaining, playlist_actions), accounts]);
-            } else {
-                home_row(app, ui, [accounts, (remaining, playlist_actions)]);
-            }
-        } else {
-            for (id, (_, draw)) in order.into_iter().zip(cards) {
-                if id == 1 && !connected {
-                    continue;
-                }
-                home_row(app, ui, [(width, draw)]);
-                ui.add_space(12.);
-            }
-        }
-    } else if connected && width >= 860.0 {
-        let stats = (width * 0.27).min(296.0);
-        home_row(
-            app,
+        let widths = [width - 248. - stats, stats, 220.];
+        row(ui, &order.map(|id| (id, widths[id as usize])));
+    } else if connected && width >= 500. {
+        let right = if visible[0] == 2 { width - 234. } else { 220. };
+        row(
             ui,
-            [
-                (remaining - stats - 14.0, playlist_actions),
-                (stats, stats_card),
-                accounts,
+            &[(visible[0], width - right - 14.), (visible[1], right)],
+        );
+        ui.add_space(12.);
+        row(ui, &[(visible[2], width)]);
+    } else if !connected && width >= 580. {
+        let widths = [width - 234., 0., 220.];
+        row(
+            ui,
+            &[
+                (visible[0], widths[visible[0] as usize]),
+                (visible[1], widths[visible[1] as usize]),
             ],
         );
-    } else if connected && width >= 500.0 {
-        home_row(app, ui, [(remaining, stats_card), accounts]);
-        ui.add_space(12.0);
-        home_row(app, ui, [(width, playlist_actions)]);
-    } else if width >= 580.0 {
-        home_row(app, ui, [(remaining, playlist_actions), accounts]);
     } else {
-        if connected {
-            home_row(app, ui, [(width, stats_card)]);
-            ui.add_space(12.0);
+        for (index, id) in visible.into_iter().enumerate() {
+            if index > 0 {
+                ui.add_space(12.);
+            }
+            row(ui, &[(id, width)]);
         }
-        home_row(app, ui, [(width, account_actions)]);
-        ui.add_space(12.0);
-        home_row(app, ui, [(width, playlist_actions)]);
     }
     ui.add_space(20.0);
 }
 
-fn home_row<const N: usize>(app: &mut App, ui: &mut egui::Ui, cards: [(f32, HomeCard); N]) {
-    let frame = egui::Frame::new().fill(app.palette.panel)
-        .stroke(egui::Stroke::new(1.0, app.palette.outline)).corner_radius(16).inner_margin(16);
-    let width = cards.iter().map(|card| card.0).sum::<f32>() + 14.0 * N.saturating_sub(1) as f32;
-    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        // Reserve each slot once, then paint all borders to the tallest content.
-        let panels = cards.map(|(width, contents)| {
-            ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                let mut panel = frame.begin(ui);
-                panel.content_ui.set_width((width - frame.total_margin().sum().x).max(0.0));
-                contents(app, &mut panel.content_ui);
-                panel.allocate_space(ui);
-                panel
-            }).inner
-        });
-        let height = panels.iter().map(|p| p.content_ui.min_rect().height()).fold(0.0, f32::max);
-        for mut panel in panels {
-            let mut bounds = panel.content_ui.min_rect();
-            bounds.set_height(height);
-            panel.content_ui.expand_to_include_rect(bounds);
-            panel.paint(ui);
-        }
-    });
+fn home_row(app: &mut App, ui: &mut egui::Ui, cards: &[(u8, f32)], order: [u8; 3]) {
+    let frame = egui::Frame::new()
+        .fill(app.palette.panel)
+        .stroke(egui::Stroke::new(1.0, app.palette.outline))
+        .corner_radius(16)
+        .inner_margin(16);
+    let width =
+        cards.iter().map(|card| card.1).sum::<f32>() + 14. * cards.len().saturating_sub(1) as f32;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.),
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 14.;
+            let mut panels = Vec::with_capacity(cards.len());
+            for &(id, width) in cards {
+                let item = ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let mut panel = frame.begin(ui);
+                        panel
+                            .content_ui
+                            .set_width((width - frame.total_margin().sum().x).max(0.));
+                        match id {
+                            0 => playlist_actions(app, &mut panel.content_ui),
+                            1 => stats_card(app, &mut panel.content_ui),
+                            _ => account_actions(app, &mut panel.content_ui),
+                        }
+                        panel.allocate_space(ui);
+                        panel
+                    },
+                );
+                panels.push((id, item.inner, item.response));
+            }
+            let height = panels
+                .iter()
+                .map(|(_, p, _)| p.content_ui.min_rect().height())
+                .fold(0., f32::max);
+            for (id, mut panel, mut response) in panels {
+                let mut bounds = panel.content_ui.min_rect();
+                bounds.set_height(height);
+                panel.content_ui.expand_to_include_rect(bounds);
+                panel.paint(ui);
+                response
+                    .rect
+                    .set_height(height + frame.total_margin().sum().y);
+                response.interact_rect = ui.clip_rect().intersect(response.rect);
+                let drag = response.interact(egui::Sense::click_and_drag());
+                super::home::card_drag(app, ui, &drag, id, order);
+            }
+        },
+    );
 }
 
 fn stats_card(app: &mut App, ui: &mut egui::Ui) {
@@ -118,6 +130,15 @@ fn stats_card(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     let cloud = app.personal.stats_cloud.as_ref();
+    if cloud.is_none() {
+        ui.small(if app.personal.stats_status.is_some() {
+            "This device only · Sync unavailable"
+        } else {
+            "This device · Syncing…"
+        });
+    } else if app.personal.stats_status.is_some() {
+        ui.small("Last synced totals · Retrying…");
+    }
     let periods = cloud
         .and_then(|c| c.months.as_ref())
         .unwrap_or(&stats.months);
@@ -167,7 +188,7 @@ fn stats_card(app: &mut App, ui: &mut egui::Ui) {
             p.accent,
         );
         ui.small(format!("{} plays  ·  UTC", total.plays));
-        if cloud.and_then(|c| c.months.as_ref()).is_none() {
+        if cloud.is_some_and(|c| c.months.is_none()) {
             ui.small("This device");
         }
         return;

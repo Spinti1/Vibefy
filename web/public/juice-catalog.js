@@ -87,7 +87,7 @@
   for(const [key,title,icon] of sections){
    const id=prefix+key,list=lists.get(id);
    const button=document.createElement('button');
-   button.type='button';button.className='juice-category';
+   button.type='button';button.className='juice-category';button.dataset.homeTile=id;
    const image=list?.tracks.find(t=>t.image)?.image;
    if(image){
     const img=document.createElement('img');img.alt='';img.loading='lazy';img.src=library.art(image);
