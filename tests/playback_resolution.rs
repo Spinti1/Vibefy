@@ -63,8 +63,8 @@ async fn failed_search_is_not_reported_as_an_incompatible_recording() {
 
 #[tokio::test]
 async fn concurrent_play_and_prefetch_reuse_inspected_metadata_and_one_download() {
-    use std::time::Duration;
     use spotifast::settings::ProxyConfig;
+    use std::time::Duration;
     let root = std::env::temp_dir().join(format!("vibefy-audio-fast-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&root).unwrap();
     let helper = root.join(if cfg!(windows) {
@@ -182,16 +182,30 @@ async fn concurrent_play_and_prefetch_reuse_inspected_metadata_and_one_download(
     assert!(fallback.get_match("fixture").unwrap().matches_track(&track));
     let silent = include_bytes!("fixtures/silent.flac");
     std::fs::write(helper.with_extension("silent"), silent).unwrap();
-    let imported = LocalTrack { uri: "vibefy:youtube:sssssssssss".into(), ..track.clone() };
+    let imported = LocalTrack {
+        uri: "vibefy:youtube:sssssssssss".into(),
+        ..track.clone()
+    };
     let imported_root = root.join("imported");
     let imported_cache = MatchCache::new(&imported_root);
     imported_cache.save_audio("sssssssssss", silent);
-    let repaired = resolve_track_audio(&helper, &imported_cache, &imported, &ProxyConfig::Off).await.unwrap();
+    let repaired = resolve_track_audio(&helper, &imported_cache, &imported, &ProxyConfig::Off)
+        .await
+        .unwrap();
     assert_eq!(repaired, fixture);
-    assert_eq!(imported_cache.get_video_id(&imported.uri).as_deref(), Some("abcdefghijk"));
+    assert_eq!(
+        imported_cache.get_video_id(&imported.uri).as_deref(),
+        Some("abcdefghijk")
+    );
     // Reopen the app offline: the same playlist entry now uses the audible recording.
-    let replay = resolve_track_audio(&root.join("missing-helper"), &MatchCache::new(&imported_root),
-        &imported, &ProxyConfig::Off).await.unwrap();
+    let replay = resolve_track_audio(
+        &root.join("missing-helper"),
+        &MatchCache::new(&imported_root),
+        &imported,
+        &ProxyConfig::Off,
+    )
+    .await
+    .unwrap();
     assert_eq!(replay, fixture);
     // A fully inspected catalogue result must not wait for a slow sibling search.
     std::fs::remove_file(helper.with_extension("fail-reuse")).unwrap();

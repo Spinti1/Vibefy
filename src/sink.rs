@@ -930,7 +930,11 @@ impl Sink for RodioSink {
 }
 
 impl RodioSink {
-    pub(crate) fn write_samples(&mut self, samples: &[f64], converter: &mut Converter) -> SinkResult<()> {
+    pub(crate) fn write_samples(
+        &mut self,
+        samples: &[f64],
+        converter: &mut Converter,
+    ) -> SinkResult<()> {
         if self.control.waiting_for_track() {
             // Muting must not remove decoder backpressure. Otherwise cached
             // audio races to EndOfTrack while Connect is still handling the

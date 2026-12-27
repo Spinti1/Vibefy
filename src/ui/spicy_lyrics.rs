@@ -131,7 +131,9 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::RetrySpicyLyrics);
             }
-            if !app.spicy.following && theme::pill_button(ui, &palette, "Back to current line", false).clicked() {
+            if !app.spicy.following
+                && theme::pill_button(ui, &palette, "Back to current line", false).clicked()
+            {
                 app.actions.push(Action::SetSpicyFollow(true));
             }
         });
@@ -664,16 +666,26 @@ pub(super) fn background_settings(
                 .show_value(false),
         )
         .on_hover_text("Follows audio playing in Vibefy.");
-        let names=["Artwork","Spectrum","Ice","Ember","Cyberpunk","Acid","Sunset","Lagoon","Ultraviolet"];
-        ui.horizontal_wrapped(|ui|{
+        let names = [
+            "Artwork",
+            "Spectrum",
+            "Ice",
+            "Ember",
+            "Cyberpunk",
+            "Acid",
+            "Sunset",
+            "Lagoon",
+            "Ultraviolet",
+        ];
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("pulse-colors")
                 .selected_text(names[usize::from(appearance.beat_palette.min(8))])
-                .show_ui(ui,|ui|{
-                    for (i,name) in names.iter().enumerate(){
-                        ui.selectable_value(&mut appearance.beat_palette,i as u8,*name);
+                .show_ui(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        ui.selectable_value(&mut appearance.beat_palette, i as u8, *name);
                     }
                 });
-            ui.checkbox(&mut appearance.tint_interface,"Color interface");
+            ui.checkbox(&mut appearance.tint_interface, "Color interface");
         });
     }
     if show_cover {

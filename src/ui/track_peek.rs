@@ -27,7 +27,10 @@ pub(super) fn paint_neighbour(app: &App, ui: &egui::Ui, rect: egui::Rect, next: 
     } else {
         "No previous track"
     };
-    let title = track.as_deref().map(|t| t.title.as_str()).unwrap_or(fallback);
+    let title = track
+        .as_deref()
+        .map(|t| t.title.as_str())
+        .unwrap_or(fallback);
     let p = app.palette;
     ui.painter().rect_filled(rect, 21.0, p.surface);
     let width = rect.width();
@@ -94,12 +97,17 @@ pub fn neighbour(app: &App, next: bool) -> Option<std::borrow::Cow<'_, crate::pl
         return None;
     }
     if !next {
-        return app.local.previous_track.as_ref().or_else(|| {
-            app.local
-                .queue_index
-                .checked_sub(1)
-                .and_then(|i| app.local.queue_tracks.get(i))
-        }).map(std::borrow::Cow::Borrowed);
+        return app
+            .local
+            .previous_track
+            .as_ref()
+            .or_else(|| {
+                app.local
+                    .queue_index
+                    .checked_sub(1)
+                    .and_then(|i| app.local.queue_tracks.get(i))
+            })
+            .map(std::borrow::Cow::Borrowed);
     }
     app.local.next_track().map(std::borrow::Cow::Borrowed)
 }

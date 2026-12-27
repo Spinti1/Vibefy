@@ -1294,10 +1294,24 @@ mod tests {
         let secret = vec![b'c'; 64];
         assert_eq!(music_account_secret(config, &slot, None).unwrap(), None);
         music_account_secret(config, &slot, Some(Some(secret.clone()))).unwrap();
-        assert_eq!(music_account_secret(config, &slot, None).unwrap(), Some(secret));
-        assert_eq!(music_account_secret(config, &key(&"b".repeat(64)), None).unwrap(), None);
-        for bad in ["a".repeat(63), "a".repeat(65), "g".repeat(64), "../".repeat(21)] {
-            assert!(matches!(music_account_secret(config, &key(&bad), None), Err(Error::Invalid)));
+        assert_eq!(
+            music_account_secret(config, &slot, None).unwrap(),
+            Some(secret)
+        );
+        assert_eq!(
+            music_account_secret(config, &key(&"b".repeat(64)), None).unwrap(),
+            None
+        );
+        for bad in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "g".repeat(64),
+            "../".repeat(21),
+        ] {
+            assert!(matches!(
+                music_account_secret(config, &key(&bad), None),
+                Err(Error::Invalid)
+            ));
         }
     }
 

@@ -526,7 +526,10 @@ fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) 
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked();
         if artist_clicked {
-            actions.push(crate::music_lookup::artist_action(artist.id.as_deref(), &artist.name));
+            actions.push(crate::music_lookup::artist_action(
+                artist.id.as_deref(),
+                &artist.name,
+            ));
         }
     }
     if !artist_clicked
@@ -544,7 +547,11 @@ fn source_menu(app: &App, response: &egui::Response, e: &Entry, actions: &mut Ve
         return;
     }
     response.context_menu(|ui| {
-        let label = if album { "Add album to Vibefy playlist" } else { "Add to Vibefy playlist" };
+        let label = if album {
+            "Add album to Vibefy playlist"
+        } else {
+            "Add to Vibefy playlist"
+        };
         ui.menu_button(label, |ui| {
             let mut add = |target: Option<String>| {
                 if album {
@@ -552,7 +559,10 @@ fn source_menu(app: &App, response: &egui::Response, e: &Entry, actions: &mut Ve
                         id: e.browse_id.clone().unwrap_or_default(),
                         target,
                         credit: crate::music::album_credit(&e.subtitle).to_owned(),
-                        cover: e.image.clone().filter(|url| crate::music::is_album_art(url)),
+                        cover: e
+                            .image
+                            .clone()
+                            .filter(|url| crate::music::is_album_art(url)),
                     }));
                 } else if let Some(track) = &e.track {
                     let tracks = vec![track.clone()];
@@ -566,22 +576,31 @@ fn source_menu(app: &App, response: &egui::Response, e: &Entry, actions: &mut Ve
                 add(None);
                 ui.close();
             }
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                for c in &app.addons.collections {
-                    if (library::owned(&c.source) || library::spotify_id(&c.source).is_some()
-                        || crate::addons::playlist_url(&c.source).is_ok())
-                        && ui.button(&c.title).clicked()
-                    {
-                        add(Some(c.source.clone()));
-                        ui.close();
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for c in &app.addons.collections {
+                        if (library::owned(&c.source)
+                            || library::spotify_id(&c.source).is_some()
+                            || crate::addons::playlist_url(&c.source).is_ok())
+                            && ui.button(&c.title).clicked()
+                        {
+                            add(Some(c.source.clone()));
+                            ui.close();
+                        }
                     }
-                }
-            });
+                });
         });
         if let Some(t) = &e.track {
             for artist in &t.artists {
-                if ui.button(format!("View artist · {}", artist.name)).clicked() {
-                    actions.push(crate::music_lookup::artist_action(artist.id.as_deref(), &artist.name));
+                if ui
+                    .button(format!("View artist · {}", artist.name))
+                    .clicked()
+                {
+                    actions.push(crate::music_lookup::artist_action(
+                        artist.id.as_deref(),
+                        &artist.name,
+                    ));
                     ui.close();
                 }
             }

@@ -2801,8 +2801,11 @@ mod tests {
             app.lyrics_following = false;
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let follow =
-                accessible_node(&tree, &gettext(locale, "Back to current line"), Role::Button);
+            let follow = accessible_node(
+                &tree,
+                &gettext(locale, "Back to current line"),
+                Role::Button,
+            );
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -2820,8 +2823,11 @@ mod tests {
             assert!(app.lyrics_fullscreen.is_some());
             app.lyrics_following = false;
             let tree = accessible_frame(&ctx, &mut app, vec![]);
-            let follow =
-                accessible_node(&tree, &gettext(locale, "Back to current line"), Role::Button);
+            let follow = accessible_node(
+                &tree,
+                &gettext(locale, "Back to current line"),
+                Role::Button,
+            );
             accessible_frame(
                 &ctx,
                 &mut app,
@@ -3524,7 +3530,10 @@ mod tests {
             output
         };
         run(&mut app, vec![]);
-        let tree = run(&mut app, vec![]).platform_output.accesskit_update.unwrap();
+        let tree = run(&mut app, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
         let liked = tree
             .nodes
             .iter()
@@ -3702,13 +3711,21 @@ mod tests {
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let button = if open_home {
-                let sidebar = egui::containers::panel::PanelState::load(
-                    &ctx, egui::Id::new("sidebar"),
-                ).unwrap().outer_rect;
-                tree.nodes.iter().find(|(_, node)| {
-                    node.role() == Role::Button && node.label() == Some("Home")
-                        && node.bounds().is_some_and(|bounds| bounds.x0 >= f64::from(sidebar.right()))
-                }).expect("Home action in the banner, beyond the sidebar").0
+                let sidebar =
+                    egui::containers::panel::PanelState::load(&ctx, egui::Id::new("sidebar"))
+                        .unwrap()
+                        .outer_rect;
+                tree.nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == Role::Button
+                            && node.label() == Some("Home")
+                            && node
+                                .bounds()
+                                .is_some_and(|bounds| bounds.x0 >= f64::from(sidebar.right()))
+                    })
+                    .expect("Home action in the banner, beyond the sidebar")
+                    .0
             } else {
                 accessible_node(&tree, "Close banner", Role::Button)
             };
@@ -6644,7 +6661,10 @@ mod tests {
             .iter()
             .find(|(text, _)| text == "Copy link")
             .unwrap_or_else(|| panic!("{section}: no menu for {title}"));
-        draw(app, pointer_click(copy.1.center(), egui::PointerButton::Primary));
+        draw(
+            app,
+            pointer_click(copy.1.center(), egui::PointerButton::Primary),
+        );
         assert!(matches!(app.actions.as_slice(), [Action::CopyLink(link)] if link == uri));
     }
 
@@ -7644,10 +7664,13 @@ mod tests {
                         if node.label() == Some("Back to current line")
                             && let Some(bounds) = node.bounds()
                         {
-                            placed.push(("Follow control".into(), egui::Rect::from_min_max(
-                                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
-                                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
-                            )));
+                            placed.push((
+                                "Follow control".into(),
+                                egui::Rect::from_min_max(
+                                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                                ),
+                            ));
                         }
                     }
                 }

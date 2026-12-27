@@ -109,7 +109,9 @@ fn track_peek_uses_reserved_shuffle_and_manual_queue_priority() {
     assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, uri);
     assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, uri);
     let inserted = song("ddddddddddd", "Manual request");
-    app.local.queue_tracks.insert(app.local.queue_index + 1, inserted.clone());
+    app.local
+        .queue_tracks
+        .insert(app.local.queue_index + 1, inserted.clone());
     app.local.manual_queue_count = 1;
     assert_eq!(track_peek::neighbour(&app, true).unwrap().uri, inserted.uri);
 }
@@ -268,7 +270,9 @@ fn reload_later_keeps_playback_and_reload_now_requests_a_normal_quit() {
     app.actions
         .push(model::Action::Addon(addons::Command::ReloadLater));
     let frame = |app: &mut App| {
-        ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui)).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui))
+            .textures_delta
+            .clear();
     };
     frame(&mut app);
     assert!(app.addons.reload_notice.is_none());

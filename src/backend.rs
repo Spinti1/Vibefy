@@ -2209,7 +2209,8 @@ impl Worker {
         }
         let scoped = matches!(
             task,
-            crate::personal_library::Task::MoveSong { .. } | crate::personal_library::Task::Backup { .. }
+            crate::personal_library::Task::MoveSong { .. }
+                | crate::personal_library::Task::Backup { .. }
                 | crate::personal_library::Task::Account
                 | crate::personal_library::Task::BindCover(..)
                 | crate::personal_library::Task::Covers(..)
@@ -2436,9 +2437,13 @@ impl Worker {
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::spawn(async move {
-                        let result = tokio::time::timeout(std::time::Duration::from_secs(45), client.lookup(request))
-                            .await.map_err(|_| "Music lookup timed out".to_string())
-                            .and_then(|r| r.map_err(|e| e.to_string()));
+                        let result = tokio::time::timeout(
+                            std::time::Duration::from_secs(45),
+                            client.lookup(request),
+                        )
+                        .await
+                        .map_err(|_| "Music lookup timed out".to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
                         let _ = events.send(Event::MusicFound(result));
                         waker.wake();
                     });
@@ -2712,7 +2717,9 @@ impl Worker {
                     let waker = self.waker.clone();
                     let proxy = self.engine_config.proxy.clone();
                     tokio::spawn(async move {
-                        let result = crate::juice_catalog::fetch(proxy).await.map_err(|e| e.to_string());
+                        let result = crate::juice_catalog::fetch(proxy)
+                            .await
+                            .map_err(|e| e.to_string());
                         let _ = events.send(Event::JuiceCatalog(revision, result));
                         waker.wake();
                     });
@@ -3293,9 +3300,11 @@ impl Worker {
                         waker.wake();
                     }));
                 }
-                Command::ReloadSong(track,video) => {
-                    if let Some(engine)=self.engine.clone() {
-                        tokio::spawn(async move { engine.reload_song(*track,video).await; });
+                Command::ReloadSong(track, video) => {
+                    if let Some(engine) = self.engine.clone() {
+                        tokio::spawn(async move {
+                            engine.reload_song(*track, video).await;
+                        });
                     }
                 }
                 Command::RematchSpicyAudio => {
@@ -7954,9 +7963,7 @@ mod authorization_tests {
                 next_offset: None,
             })
             .unwrap();
-        commands
-            .send(Command::NetworkStatus(false))
-            .unwrap();
+        commands.send(Command::NetworkStatus(false)).unwrap();
         commands.send(Command::Shutdown).unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
 
@@ -8146,9 +8153,7 @@ mod authorization_tests {
                 })
                 .unwrap();
         }
-        commands
-            .send(Command::NetworkStatus(false))
-            .unwrap();
+        commands.send(Command::NetworkStatus(false)).unwrap();
         commands.send(Command::Shutdown).unwrap();
         let thread = std::thread::spawn(move || runtime.block_on(worker.run(receiver)));
 

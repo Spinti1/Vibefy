@@ -94,14 +94,29 @@ fn youtube_iso_durations_are_converted_without_guessing() {
 
 #[test]
 fn import_uses_artist_credit_instead_of_upload_account() {
-    for (channel,title,artist,song) in [
-        ("Unofficial Archive","Band Name – First Song","Band Name","First Song"),
-        ("Band Name - Topic","First Song - Live","Band Name","First Song - Live"),
-        ("Band Name","First Song - Official Audio","Band Name","First Song - Official Audio"),
+    for (channel, title, artist, song) in [
+        (
+            "Unofficial Archive",
+            "Band Name – First Song",
+            "Band Name",
+            "First Song",
+        ),
+        (
+            "Band Name - Topic",
+            "First Song - Live",
+            "Band Name",
+            "First Song - Live",
+        ),
+        (
+            "Band Name",
+            "First Song - Official Audio",
+            "Band Name",
+            "First Song - Official Audio",
+        ),
     ] {
-        let row=serde_json::json!({"snippet":{"title":title,"videoOwnerChannelTitle":channel,"resourceId":{"videoId":"abcdefghijk"}}});
-        let track=google_youtube::parse_track(&row).unwrap();
-        assert_eq!(track.artist_names(),artist);
-        assert_eq!(track.title,song);
+        let row = serde_json::json!({"snippet":{"title":title,"videoOwnerChannelTitle":channel,"resourceId":{"videoId":"abcdefghijk"}}});
+        let track = google_youtube::parse_track(&row).unwrap();
+        assert_eq!(track.artist_names(), artist);
+        assert_eq!(track.title, song);
     }
 }

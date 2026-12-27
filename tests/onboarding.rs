@@ -210,7 +210,12 @@ fn saved_youtube_account_offers_google_identity_upgrade_only_when_needed() {
         });
         output.textures_delta.clear();
         let tree = output.platform_output.accesskit_update.unwrap();
-        assert_eq!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Continue with Google")), !ready);
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Continue with Google")),
+            !ready
+        );
         button(&tree, "Refresh playlists");
     }
     app.backend.shutdown();

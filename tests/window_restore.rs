@@ -74,6 +74,8 @@ fn invalid_saved_dimensions_are_never_accepted() {
 fn interface_zoom_does_not_make_a_valid_native_window_look_too_small() {
     let ctx = egui::Context::default();
     ctx.set_zoom_factor(1.5);
-    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
     assert!(frame(&ctx, Some([940.0 / 1.5, 680.0 / 1.5]), false, false).is_empty());
 }

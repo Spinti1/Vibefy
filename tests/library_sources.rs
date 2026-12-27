@@ -129,7 +129,12 @@ fn home_provider_shelves_are_ordered_without_linked_section() {
                 .count(),
             1
         );
-        assert!(!tree.nodes.iter().any(|(_, n)| matches!(n.label(), Some("Linked" | "YouTube copy"))));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| matches!(n.label(), Some("Linked" | "YouTube copy")))
+        );
         for label in ["Spotify example", "YouTube example", "Juice example"] {
             button(&tree, label);
         }

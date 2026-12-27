@@ -375,10 +375,19 @@ pub async fn spotify_search(profile: &Profile, query: &str) -> Result<Response> 
 pub async fn spotify_add(profile: &Profile, playlist: &str, uris: &[String]) -> Result<Response> {
     spotify_mutate(profile, playlist, uris, false).await
 }
-pub async fn spotify_remove(profile: &Profile, playlist: &str, uris: &[String]) -> Result<Response> {
+pub async fn spotify_remove(
+    profile: &Profile,
+    playlist: &str,
+    uris: &[String],
+) -> Result<Response> {
     spotify_mutate(profile, playlist, uris, true).await
 }
-async fn spotify_mutate(profile: &Profile, playlist: &str, uris: &[String], remove: bool) -> Result<Response> {
+async fn spotify_mutate(
+    profile: &Profile,
+    playlist: &str,
+    uris: &[String],
+    remove: bool,
+) -> Result<Response> {
     ensure!(
         profile.spotify && crate::spotify_sync::valid_addition(playlist, uris),
         "Invalid Spotify addition"
@@ -1217,12 +1226,12 @@ mod native {
         offset: u32,
         limit: u32,
         query: Option<&str>,
-        mutation: Option<(&[String],bool)>,
+        mutation: Option<(&[String], bool)>,
     ) -> Result<Value> {
         ensure!(
             (crate::spotify_library::valid_path(path)
                 || query.is_some_and(|q| path == "search" && !q.is_empty() && q.len() <= 1000)
-                || mutation.is_some_and(|(u,_)| crate::spotify_sync::valid_addition(path, u)))
+                || mutation.is_some_and(|(u, _)| crate::spotify_sync::valid_addition(path, u)))
                 && crate::spotify_library::player_origin(&source(browser)),
             "Reconnect Spotify to use your library"
         );
@@ -1262,7 +1271,7 @@ mod native {
         let mut url = reqwest::Url::parse(&format!("https://api.spotify.com/v1/{path}"))?;
         let mut method = "GET";
         let mut body = Value::Null;
-        if let Some((uris,remove)) = mutation {
+        if let Some((uris, remove)) = mutation {
             if path == "liked" {
                 method = if remove { "DELETE" } else { "PUT" };
                 url.set_path("/v1/me/library");
@@ -1272,7 +1281,9 @@ mod native {
                 url.set_path(&format!("/v1/playlists/{path}/items"));
                 body = if remove {
                     serde_json::json!({"items":uris.iter().map(|uri| serde_json::json!({"uri":uri})).collect::<Vec<_>>()})
-                } else { serde_json::json!({"uris":uris}) };
+                } else {
+                    serde_json::json!({"uris":uris})
+                };
             }
         } else {
             url.query_pairs_mut()
@@ -1507,7 +1518,11 @@ mod native {
                             }
                             spotify_request(b, &job, &state, "search", 0, 10, Some(query), None)
                         }
-                        Operation::SpotifyMutation { playlist, uris, remove } => {
+                        Operation::SpotifyMutation {
+                            playlist,
+                            uris,
+                            remove,
+                        } => {
                             if !crate::spotify_library::player_origin(&source(b))
                                 || b.spotify_authorization.borrow().is_none()
                             {
@@ -1517,7 +1532,16 @@ mod native {
                                 .map_err(|_| error())?;
                                 spotify_ready(b, &job, &state, false)?;
                             }
-                            spotify_request(b, &job, &state, playlist, 0, 1, None, Some((uris,*remove)))
+                            spotify_request(
+                                b,
+                                &job,
+                                &state,
+                                playlist,
+                                0,
+                                1,
+                                None,
+                                Some((uris, *remove)),
+                            )
                         }
                         Operation::Connect => {
                             unsafe {

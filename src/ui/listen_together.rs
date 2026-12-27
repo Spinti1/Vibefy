@@ -111,12 +111,22 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
                     let Some(text) = text else { continue };
                     let id = ui.id().with(("jam-copy", label));
                     let now = ui.input(|input| input.time);
-                    let copied = ui.data(|data| data.get_temp::<f64>(id)).is_some_and(|until| until > now);
-                    if theme::soft_button(ui, &app.palette, Some(Icon::Copy),
-                        if copied { "Copied!" } else { label }, false).clicked() {
+                    let copied = ui
+                        .data(|data| data.get_temp::<f64>(id))
+                        .is_some_and(|until| until > now);
+                    if theme::soft_button(
+                        ui,
+                        &app.palette,
+                        Some(Icon::Copy),
+                        if copied { "Copied!" } else { label },
+                        false,
+                    )
+                    .clicked()
+                    {
                         ui.ctx().copy_text(text);
                         ui.data_mut(|data| data.insert_temp(id, now + 1.5));
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1550));
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(1550));
                     }
                 }
             });
@@ -186,10 +196,17 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
         crate::nearby::discover();
         let nearby = crate::nearby::snapshot();
         if nearby.searching || nearby.pairing {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
         }
         for device in nearby.devices {
-            if ui.add_enabled(!nearby.pairing, egui::Button::new(format!("Invite to Jam · {}", device.name))).clicked() {
+            if ui
+                .add_enabled(
+                    !nearby.pairing,
+                    egui::Button::new(format!("Invite to Jam · {}", device.name)),
+                )
+                .clicked()
+            {
                 app.actions.push(Action::Addon(Command::PairNearby(device)));
             }
         }

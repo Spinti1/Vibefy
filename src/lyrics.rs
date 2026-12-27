@@ -319,7 +319,9 @@ pub fn metadata_matches(title: &str, artist: &str, query: &Query) -> bool {
     let wanted_title = normalize(&clean_title(&query.title));
     let wanted_artist = normalize(&clean_artist(&query.artist));
     let credited_artist = clean_artist(artist);
-    let primary_credit = credited_artist.split_once(" & ").map(|(primary, _)| primary);
+    let primary_credit = credited_artist
+        .split_once(" & ")
+        .map(|(primary, _)| primary);
     !wanted_title.is_empty()
         && !wanted_artist.is_empty()
         && normalize(&clean_title(title)) == wanted_title

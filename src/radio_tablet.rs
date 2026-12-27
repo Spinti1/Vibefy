@@ -269,13 +269,13 @@ impl Tablet {
                 return;
             }
             Action::Tap(s) => {
-                if s=="pause" {
-                    self.selected_song=None;
-                    self.pending=None;
+                if s == "pause" {
+                    self.selected_song = None;
+                    self.pending = None;
                     self.cmd(Player::SetPlaying(false));
                 }
                 tap = s;
-            },
+            }
             Action::Tab(p) => {
                 self.page = p;
                 if let Some(b) = &self.bus {
@@ -302,7 +302,12 @@ impl Tablet {
             Action::Select(Page::Main, 4) => self.cmd(Player::Shuffle(!self.local.shuffle)),
             Action::Select(Page::Main, 5) => self.cmd(Player::Repeat(self.local.repeat.next())),
             Action::Select(Page::Next, i) if !self.tuned => {
-                if let Some(n)=self.local.upcoming_indices().nth(i-1) && let Some(t)=self.local.queue_tracks.get(n){self.cmd(Player::RadioNext(n,t.uri.clone())); self.refresh=true;}
+                if let Some(n) = self.local.upcoming_indices().nth(i - 1)
+                    && let Some(t) = self.local.queue_tracks.get(n)
+                {
+                    self.cmd(Player::RadioNext(n, t.uri.clone()));
+                    self.refresh = true;
+                }
             }
             Action::Select(page, i) if !self.tuned => {
                 self.selected_song = Some((page, i));
@@ -795,7 +800,8 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         .corner_radius(9.)
         .paint_at(ui, rect(29., 24., 36., 36.));
     text(ui, 72., 42., 80., 21., WHITE, "Vibefy");
-    let playing = r.tuned && (q.loading || r.pending.is_some() || q.playback == crate::player::Playback::Playing);
+    let playing = r.tuned
+        && (q.loading || r.pending.is_some() || q.playback == crate::player::Playback::Playing);
     p.circle_filled(pos2(149., 42.), 3., if playing { accent } else { DIM });
     text(
         ui,
@@ -1046,7 +1052,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         accent,
         24.,
     ) {
-        action = Some(Action::Tap(if playing {"pause"} else {"play"}.into()))
+        action = Some(Action::Tap(if playing { "pause" } else { "play" }.into()))
     }
     if button(
         ui,
@@ -1351,7 +1357,9 @@ impl eframe::App for Tablet {
                 });
                 self.down = false;
             }
-            if self.last_pointer.take().is_some() { raw.events.push(egui::Event::PointerGone); }
+            if self.last_pointer.take().is_some() {
+                raw.events.push(egui::Event::PointerGone);
+            }
             return;
         };
         let pos = pos2(x as f32, y as f32);

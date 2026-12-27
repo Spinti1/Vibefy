@@ -59,7 +59,8 @@ fn rows(app: &App, provider: u8, needle: &str, sort: u8) -> Vec<Row> {
         }
     }
     for (i, account) in app.music_accounts.iter().enumerate() {
-        if i == 0 || !account.connected
+        if i == 0
+            || !account.connected
             || (i == 1 && !app.settings.addons.active(crate::addons::Id::JuiceVault))
         {
             continue;

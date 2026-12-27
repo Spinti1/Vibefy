@@ -1,8 +1,8 @@
 //! Controller for the separately installed VIctory radio plugin.
-#[path = "../mods/vibefy-radio/protocol.rs"]
-mod protocol;
 #[path = "radio_hud.rs"]
 mod hud;
+#[path = "../mods/vibefy-radio/protocol.rs"]
+mod protocol;
 pub(crate) use hud::resume as live_position;
 
 use crate::{
@@ -12,8 +12,8 @@ use crate::{
     theme::{self, Icon},
 };
 use protocol::Frame;
-const APP:&str="player-v2";
-const GAME:&str="wheel-v2";
+const APP: &str = "player-v2";
+const GAME: &str = "wheel-v2";
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -132,16 +132,18 @@ impl Radio {
             }
         }
         let selected = frame.mode == 1;
-        self.observe(app,selected);
+        self.observe(app, selected);
         if selected != self.tuned {
             self.tuned = selected;
-            if !selected || !self.return_live(app) { self.request(app, selected); }
+            if !selected || !self.return_live(app) {
+                self.request(app, selected);
+            }
         }
         if selected || self.hud_open() {
             for button in controls(&frame, self.seq) {
                 match button {
-                    b'l'|b'r'|b'e'=>self.menu_key(app,button),
-                    _ if !selected=>{},
+                    b'l' | b'r' | b'e' => self.menu_key(app, button),
+                    _ if !selected => {}
                     b'v' | b'j' if enabled & (if button == b'j' { 2 } else { 1 }) != 0 => {
                         self.cuts = button == b'j';
                         self.request(app, true);
@@ -245,7 +247,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
 }
 
 pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
-    hud::show(app,ui.ctx());
+    hud::show(app, ui.ctx());
     let p = app.palette;
     ui.add_space((ui.available_height() * 0.22).max(10.));
     ui.vertical_centered(|ui| {
@@ -312,7 +314,7 @@ pub(crate) fn check_controller(app: &mut App) {
         app.backend.take_player_commands(),
         [Player::SetPlaying(true)]
     );
-    hud::exercise_menu(&mut radio,app);
+    hud::exercise_menu(&mut radio, app);
     app.local.playback = Playback::Loading;
     for _ in 0..50 {
         radio.step(app, frame.clone());
@@ -405,7 +407,8 @@ fn choose(app: &mut App, cuts: bool, manual: bool) {
         {
             return Ok(Some(folder));
         }
-        let mut picker = rfd::FileDialog::new().set_title("Choose VIctory, Vodka, LarpCity or the mods folder");
+        let mut picker =
+            rfd::FileDialog::new().set_title("Choose VIctory, Vodka, LarpCity or the mods folder");
         if let Some(dir) = last
             .filter(|p| p.is_dir())
             .or_else(crate::radio_install::default_root)

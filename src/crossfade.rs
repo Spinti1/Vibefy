@@ -88,7 +88,11 @@ mod tests {
         tail.append(&[1., 0.5].repeat(257));
         let mut correlated = [1., 0.5].repeat(257);
         tail.mix(&mut correlated);
-        assert!(correlated.chunks_exact(2).all(|s| s[0] <= 1.0 && s[0] == 2.0*s[1]));
+        assert!(
+            correlated
+                .chunks_exact(2)
+                .all(|s| s[0] <= 1.0 && s[0] == 2.0 * s[1])
+        );
     }
 
     #[test]

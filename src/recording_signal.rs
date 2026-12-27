@@ -53,7 +53,10 @@ fn has_signal(source: Box<dyn MediaSource>) -> bool {
         };
         let capacity = decoded.capacity() * decoded.spec().channels.count();
         if buffer.as_ref().is_none_or(|b| b.capacity() < capacity) {
-            buffer = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec()));
+            buffer = Some(SampleBuffer::<f32>::new(
+                decoded.capacity() as u64,
+                *decoded.spec(),
+            ));
         }
         let pcm = buffer.as_mut().unwrap();
         pcm.copy_interleaved_ref(decoded);

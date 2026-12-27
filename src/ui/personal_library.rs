@@ -247,23 +247,59 @@ fn account_actions(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.style_mut().spacing.button_padding.x = 12.0;
-    if service_button(ui, &p, Icon::YouTubeBrand, "YouTube", 124.0).clicked() { send(app, Edit::Show(Dialog::YouTube)); }
-    if service_button(ui, &p, Icon::SpotifyBrand, "Spotify", 124.0).clicked() { send(app, Edit::Show(Dialog::Import { youtube:false, url:String::new(), backup:false })); }
-
+    if service_button(ui, &p, Icon::YouTubeBrand, "YouTube", 124.0).clicked() {
+        send(app, Edit::Show(Dialog::YouTube));
+    }
+    if service_button(ui, &p, Icon::SpotifyBrand, "Spotify", 124.0).clicked() {
+        send(
+            app,
+            Edit::Show(Dialog::Import {
+                youtube: false,
+                url: String::new(),
+                backup: false,
+            }),
+        );
+    }
 }
 
 fn home_heading(ui: &mut egui::Ui, p: &theme::Palette, title: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(title).font(theme::semibold(20.0)).color(p.text))
-        .wrap().selectable(false));
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(title)
+                .font(theme::semibold(20.0))
+                .color(p.text),
+        )
+        .wrap()
+        .selectable(false),
+    );
 }
 
-fn account_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str) -> egui::Response {
+fn account_button(
+    ui: &mut egui::Ui,
+    p: &theme::Palette,
+    icon: Icon,
+    label: &str,
+) -> egui::Response {
     service_button(ui, p, icon, label, 0.0)
 }
 
-fn service_button(ui: &mut egui::Ui, p: &theme::Palette, icon: Icon, label: &str, width: f32) -> egui::Response {
+fn service_button(
+    ui: &mut egui::Ui,
+    p: &theme::Palette,
+    icon: Icon,
+    label: &str,
+    width: f32,
+) -> egui::Response {
     let tint = menu_icon_color(p, icon);
-    ui.add(egui::Button::image_and_text(icon.image(tint,16.0), egui::RichText::new(label).size(13.0).color(p.text)).min_size(egui::vec2(width, 30.0)).fill(p.surface).corner_radius(MENU_CONTROL_RADIUS))
+    ui.add(
+        egui::Button::image_and_text(
+            icon.image(tint, 16.0),
+            egui::RichText::new(label).size(13.0).color(p.text),
+        )
+        .min_size(egui::vec2(width, 30.0))
+        .fill(p.surface)
+        .corner_radius(MENU_CONTROL_RADIUS),
+    )
 }
 
 const MENU_RADIUS: u8 = 20;
@@ -279,10 +315,15 @@ fn menu_icon_color(p: &theme::Palette, icon: Icon) -> egui::Color32 {
 
 fn menu_header(ui: &mut egui::Ui, p: &theme::Palette, title: &str, icon: Icon) {
     let tint = menu_icon_color(p, icon);
-    let font = theme::bold(if ui.available_width() < 350.0 { 19.0 } else { 21.0 });
+    let font = theme::bold(if ui.available_width() < 350.0 {
+        19.0
+    } else {
+        21.0
+    });
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, tint.gamma_multiply(0.13));
+        ui.painter()
+            .rect_filled(rect, MENU_CONTROL_RADIUS, tint.gamma_multiply(0.13));
         theme::paint_icon(ui, icon, rect, 18.0, tint);
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new(title).font(font).color(p.text)).wrap());
@@ -294,20 +335,57 @@ fn playlist_actions(app: &mut App, ui: &mut egui::Ui) {
     home_heading(ui, &p, "Your music, your playlists");
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing=egui::vec2(10.0,10.0);
-        if theme::soft_button(ui,&p,Some(Icon::Plus),"Create playlist",true).clicked(){send(app,Edit::Show(Dialog::New{name:String::new(),backup:app.music_accounts[0].connected}));}
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        if theme::soft_button(ui, &p, Some(Icon::Plus), "Create playlist", true).clicked() {
+            send(
+                app,
+                Edit::Show(Dialog::New {
+                    name: String::new(),
+                    backup: app.music_accounts[0].connected,
+                }),
+            );
+        }
     });
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
-    ui.label(egui::RichText::new(format!("File backup · {} playlists · {} songs · Metadata only",app.addons.collections.len(),app.addons.collections.iter().map(|c|c.tracks.len()).sum::<usize>())).size(12.0).color(p.secondary));
+    ui.label(
+        egui::RichText::new(format!(
+            "File backup · {} playlists · {} songs · Metadata only",
+            app.addons.collections.len(),
+            app.addons
+                .collections
+                .iter()
+                .map(|c| c.tracks.len())
+                .sum::<usize>()
+        ))
+        .size(12.0)
+        .color(p.secondary),
+    );
     ui.horizontal_wrapped(|ui| {
-        if theme::soft_button(ui,&p,Some(Icon::Copy),"Export backup",false).clicked(){send(app,Edit::Export);}
-        if theme::pill_button(ui,&p,"Import backup",false).clicked(){send(app,Edit::Restore);}
+        if theme::soft_button(ui, &p, Some(Icon::Copy), "Export backup", false).clicked() {
+            send(app, Edit::Export);
+        }
+        if theme::pill_button(ui, &p, "Import backup", false).clicked() {
+            send(app, Edit::Restore);
+        }
     });
     ui.add_space(8.0);
-    for pending in app.personal.tasks.values().filter(|p| !p.fingerprint.starts_with("stats-")) {ui.horizontal(|ui| {ui.spinner();ui.label(&pending.message);});}
-    if let Some(message)=&app.personal.message {ui.add_space(6.0);ui.add(egui::Label::new(egui::RichText::new(message).color(p.secondary)).wrap());}
+    for pending in app
+        .personal
+        .tasks
+        .values()
+        .filter(|p| !p.fingerprint.starts_with("stats-"))
+    {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(&pending.message);
+        });
+    }
+    if let Some(message) = &app.personal.message {
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(egui::RichText::new(message).color(p.secondary)).wrap());
+    }
 }
 pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     let p = app.palette;
@@ -358,9 +436,19 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
             }
         });
     });
-    if let Some(plan) = app.personal.offline_plan.as_ref().filter(|plan| plan.source == source) {
-        let estimate = format!("{} · {} of {} songs · {}", plan.title, plan.matched, plan.total,
-            crate::storage::size_label(plan.bytes));
+    if let Some(plan) = app
+        .personal
+        .offline_plan
+        .as_ref()
+        .filter(|plan| plan.source == source)
+    {
+        let estimate = format!(
+            "{} · {} of {} songs · {}",
+            plan.title,
+            plan.matched,
+            plan.total,
+            crate::storage::size_label(plan.bytes)
+        );
         ui.horizontal_wrapped(|ui| {
             ui.label(estimate);
             if theme::pill_button(ui, &p, "Save offline", true).clicked() {
@@ -374,13 +462,31 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     if let Some(task) = app.personal.tasks.values().find(|task| {
         task.source.as_deref() == Some(source) && task.fingerprint.starts_with("offline-")
     }) {
-        ui.horizontal(|ui| { ui.spinner(); ui.label(&task.message); });
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(&task.message);
+        });
     }
-    if let Some(report) = app.personal.message.as_deref().and_then(|message| message.strip_prefix("Skipped songs: ")) {
-        ui.collapsing("Import report", |ui| { ui.label(report); });
+    if let Some(report) = app
+        .personal
+        .message
+        .as_deref()
+        .and_then(|message| message.strip_prefix("Skipped songs: "))
+    {
+        ui.collapsing("Import report", |ui| {
+            ui.label(report);
+        });
     }
-    if let Some(pending) = app.personal.tasks.values().find(|task| task.backup && task.source.as_deref() == Some(source)) {
-        ui.horizontal(|ui| { ui.spinner(); ui.small(&pending.message); });
+    if let Some(pending) = app
+        .personal
+        .tasks
+        .values()
+        .find(|task| task.backup && task.source.as_deref() == Some(source))
+    {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.small(&pending.message);
+        });
     }
     if let Some(report) = app.personal.backups.get(source)
         && let Some(error) = &report.message
@@ -390,7 +496,14 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, source: &str) {
     ui.add_space(10.0);
 }
 pub fn menu(app: &mut App, ui: &mut egui::Ui, source: &str, name: &str) {
-    if super::widgets::menu_item(ui,&app.palette,Some(Icon::Copy),"Share to phone · QR") {app.actions.push(Action::Personal(crate::personal_library::Action::PhoneShare{source:source.into(),revoke:false}));}
+    if super::widgets::menu_item(ui, &app.palette, Some(Icon::Copy), "Share to phone · QR") {
+        app.actions.push(Action::Personal(
+            crate::personal_library::Action::PhoneShare {
+                source: source.into(),
+                revoke: false,
+            },
+        ));
+    }
 
     let p = app.palette;
     if super::widgets::menu_item(ui, &p, Some(Icon::Play), "Open playlist") {
@@ -403,7 +516,10 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui, source: &str, name: &str) {
     if app.source_collection(source).is_some()
         && super::widgets::menu_item(ui, &p, Some(Icon::Pencil), "Edit playlist details")
     {
-        let cover = app.source_collection(source).and_then(|list| list.image.clone()).unwrap_or_default();
+        let cover = app
+            .source_collection(source)
+            .and_then(|list| list.image.clone())
+            .unwrap_or_default();
         send(
             app,
             Edit::Show(Dialog::Rename {
@@ -447,7 +563,9 @@ pub fn song_menu(
         .collections
         .iter()
         .filter(|c| {
-            library::owned(&c.source) || library::spotify_id(&c.source).is_some() || crate::addons::playlist_url(&c.source).is_ok()
+            library::owned(&c.source)
+                || library::spotify_id(&c.source).is_some()
+                || crate::addons::playlist_url(&c.source).is_ok()
         })
         .map(|c| (c.source.clone(), c.title.clone()))
         .collect();
@@ -476,7 +594,12 @@ pub fn song_menu(
             }
         },
     );
-    if let Some(crate::model::RowContext::Context { uri, .. } | crate::model::RowContext::View { context_uri:uri, .. }) = context
+    if let Some(
+        crate::model::RowContext::Context { uri, .. }
+        | crate::model::RowContext::View {
+            context_uri: uri, ..
+        },
+    ) = context
         && let Some(Page::LocalCollection(source)) = Page::decode(uri)
         && source.starts_with(crate::recommendations::PREFIX)
         && tracks.len() == 1
@@ -485,45 +608,98 @@ pub fn song_menu(
         app.personal.recommendations.hide_song(&tracks[0]);
         ui.close();
     }
-    if let Some(crate::model::RowContext::Context { uri, .. } | crate::model::RowContext::View { context_uri:uri, .. }) = context
+    if let Some(
+        crate::model::RowContext::Context { uri, .. }
+        | crate::model::RowContext::View {
+            context_uri: uri, ..
+        },
+    ) = context
         && let Some(Page::LocalCollection(source)) = Page::decode(uri)
         && app.source_collection(&source).is_some()
         && tracks.len() == 1
     {
         let remote = crate::addons::playlist_url(&source).is_ok()
-            || app.personal.backups.get(&source).is_some_and(|report|!report.remote.is_empty());
-        let song=&tracks[0].uri;
-        if (song.starts_with("spotify:track:")||song.starts_with("vibefy:youtube:"))
-            && super::widgets::menu_item(ui,&palette,Some(Icon::AudioLines),"Report wrong match & retry") {
-            send(app,Edit::ReportMatch(source.clone(),song.clone()));
-            ui.close();
-        }
-        if super::widgets::menu_item(ui,&palette,Some(Icon::Refresh),"Reload song") {
-            send(app,Edit::ReloadSong(source.clone(),song.clone()));
-            ui.close();
-        }
-        if let Some(list)=app.source_collection(&source)
-            && let Some(index)=list.tracks.iter().position(|t| &t.uri==song)
+            || app
+                .personal
+                .backups
+                .get(&source)
+                .is_some_and(|report| !report.remote.is_empty());
+        let song = &tracks[0].uri;
+        if (song.starts_with("spotify:track:") || song.starts_with("vibefy:youtube:"))
+            && super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::AudioLines),
+                "Report wrong match & retry",
+            )
         {
-            let len=list.tracks.len();
-            for (down, label) in [(false,"Move up in playlist"),(true,"Move down in playlist")] {
-                if ((down && index+1<len)||(!down && index>0)) && super::widgets::menu_item(ui,&palette,None,label) {
-                    send(app,Edit::MoveSong{source:source.clone(),uri:song.clone(),from:index,to:if down {index+1} else {index-1}});
+            send(app, Edit::ReportMatch(source.clone(), song.clone()));
+            ui.close();
+        }
+        if super::widgets::menu_item(ui, &palette, Some(Icon::Refresh), "Reload song") {
+            send(app, Edit::ReloadSong(source.clone(), song.clone()));
+            ui.close();
+        }
+        if let Some(list) = app.source_collection(&source)
+            && let Some(index) = list.tracks.iter().position(|t| &t.uri == song)
+        {
+            let len = list.tracks.len();
+            for (down, label) in [
+                (false, "Move up in playlist"),
+                (true, "Move down in playlist"),
+            ] {
+                if ((down && index + 1 < len) || (!down && index > 0))
+                    && super::widgets::menu_item(ui, &palette, None, label)
+                {
+                    send(
+                        app,
+                        Edit::MoveSong {
+                            source: source.clone(),
+                            uri: song.clone(),
+                            from: index,
+                            to: if down { index + 1 } else { index - 1 },
+                        },
+                    );
                     ui.close();
                 }
             }
         }
-        let label=if remote {"Remove from playlist and source"} else {"Remove from this playlist"};
-        if super::widgets::menu_item(ui,&app.palette,Some(Icon::Minus),label) {
-            send(app,Edit::Remove{source:source.clone(),uri:tracks[0].uri.clone(),local_only:false});
+        let label = if remote {
+            "Remove from playlist and source"
+        } else {
+            "Remove from this playlist"
+        };
+        if super::widgets::menu_item(ui, &app.palette, Some(Icon::Minus), label) {
+            send(
+                app,
+                Edit::Remove {
+                    source: source.clone(),
+                    uri: tracks[0].uri.clone(),
+                    local_only: false,
+                },
+            );
             ui.close();
         }
         // Public imports can be edited locally. For synced copies a local-only
         // removal would be undone by the next synchronization.
-        if remote && !app.settings.spotify_playlists.contains_key(&source)
+        if remote
+            && !app.settings.spotify_playlists.contains_key(&source)
             && !app.settings.playlist_backups.contains_key(&source)
-            && super::widgets::menu_item(ui,&app.palette,Some(Icon::Minus),"Remove from Vibefy copy") {
-            send(app,Edit::Remove{source,uri:tracks[0].uri.clone(),local_only:true});
+            && super::widgets::menu_item(
+                ui,
+                &app.palette,
+                Some(Icon::Minus),
+                "Remove from Vibefy copy",
+            )
+        {
+            send(
+                app,
+                Edit::Remove {
+                    source,
+                    uri: tracks[0].uri.clone(),
+                    local_only: true,
+                },
+            );
             ui.close();
         }
     }
@@ -701,44 +877,106 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
     let p = app.palette;
     let mut close = false;
     let response = egui::Modal::new(egui::Id::new("listening-stats"))
-        .frame(egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.0, p.outline))
-            .corner_radius(MENU_RADIUS).inner_margin(16.0))
+        .frame(
+            egui::Frame::new()
+                .fill(p.panel)
+                .stroke(egui::Stroke::new(1.0, p.outline))
+                .corner_radius(MENU_RADIUS)
+                .inner_margin(16.0),
+        )
         .show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 72.0).clamp(200.0, 380.0));
             menu_header(ui, &p, "Listening stats", Icon::AudioLines);
             ui.add_space(10.0);
-            let stats = app.personal.stats.as_ref()
+            let stats = app
+                .personal
+                .stats
+                .as_ref()
                 .filter(|(scope, _)| app.personal.scope.as_ref() == Some(scope))
                 .filter(|_| app.personal.observed == Some(app.music_accounts_serial[0]));
             if !app.music_accounts[0].connected {
                 ui.label("Connect YouTube to see your private listening stats.");
             } else if let Some((_, Ok(stats))) = stats {
                 let cloud = app.personal.stats_cloud.as_ref();
-                let minutes = cloud.map_or(stats.milliseconds / 60_000, |totals| totals.seconds / 60);
+                let minutes =
+                    cloud.map_or(stats.milliseconds / 60_000, |totals| totals.seconds / 60);
                 let values = [
-                    ("Time listened", format!("{} hr {} min", minutes / 60, minutes % 60)),
-                    ("Most played playlist", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.playlists), |data| data.playlist.as_deref().unwrap_or("—")).into()),
-                    ("Most played song", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.tracks), |data| data.track.as_deref().unwrap_or("—")).into()),
-                    ("Most played artist", cloud.map_or_else(|| crate::listening_stats::Stats::top(&stats.artists), |data| data.artist.as_deref().unwrap_or("—")).into()),
-                    ("Plays", cloud.map_or(stats.plays, |data| data.plays).to_string()),
-                    ("Unique songs", cloud.map_or(stats.tracks.len(), |data| data.songs).to_string()),
-                    ("Playlists listened to", cloud.map_or(stats.playlists.len(), |data| data.playlists).to_string()),
+                    (
+                        "Time listened",
+                        format!("{} hr {} min", minutes / 60, minutes % 60),
+                    ),
+                    (
+                        "Most played playlist",
+                        cloud
+                            .map_or_else(
+                                || crate::listening_stats::Stats::top(&stats.playlists),
+                                |data| data.playlist.as_deref().unwrap_or("—"),
+                            )
+                            .into(),
+                    ),
+                    (
+                        "Most played song",
+                        cloud
+                            .map_or_else(
+                                || crate::listening_stats::Stats::top(&stats.tracks),
+                                |data| data.track.as_deref().unwrap_or("—"),
+                            )
+                            .into(),
+                    ),
+                    (
+                        "Most played artist",
+                        cloud
+                            .map_or_else(
+                                || crate::listening_stats::Stats::top(&stats.artists),
+                                |data| data.artist.as_deref().unwrap_or("—"),
+                            )
+                            .into(),
+                    ),
+                    (
+                        "Plays",
+                        cloud.map_or(stats.plays, |data| data.plays).to_string(),
+                    ),
+                    (
+                        "Unique songs",
+                        cloud
+                            .map_or(stats.tracks.len(), |data| data.songs)
+                            .to_string(),
+                    ),
+                    (
+                        "Playlists listened to",
+                        cloud
+                            .map_or(stats.playlists.len(), |data| data.playlists)
+                            .to_string(),
+                    ),
                 ];
-                let (time_label,time)=&values[0];
-                egui::Frame::new().fill(p.accent.gamma_multiply(0.13)).inner_margin(12).corner_radius(MENU_CONTROL_RADIUS).show(ui,|ui|{
-                    ui.set_min_width((ui.available_width()-2.0).max(0.0));
-                    ui.small(*time_label); theme::text(ui,time,theme::bold(26.0),p.text);
-                });
-                for (label,value) in &values[1..4] {
-                    ui.add_space(3.0);ui.small(*label);
+                let (time_label, time) = &values[0];
+                egui::Frame::new()
+                    .fill(p.accent.gamma_multiply(0.13))
+                    .inner_margin(12)
+                    .corner_radius(MENU_CONTROL_RADIUS)
+                    .show(ui, |ui| {
+                        ui.set_min_width((ui.available_width() - 2.0).max(0.0));
+                        ui.small(*time_label);
+                        theme::text(ui, time, theme::bold(26.0), p.text);
+                    });
+                for (label, value) in &values[1..4] {
+                    ui.add_space(3.0);
+                    ui.small(*label);
                     ui.label(egui::RichText::new(value).strong().color(p.text));
                 }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    for (label,value) in &values[4..] {
-                        egui::Frame::new().fill(p.surface).corner_radius(8).inner_margin(7).show(ui,|ui|{
-                            ui.vertical(|ui|{ui.strong(value);ui.small(*label);});
-                        });
+                    for (label, value) in &values[4..] {
+                        egui::Frame::new()
+                            .fill(p.surface)
+                            .corner_radius(8)
+                            .inner_margin(7)
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.strong(value);
+                                    ui.small(*label);
+                                });
+                            });
                     }
                 });
                 ui.add_space(6.0);
@@ -746,7 +984,12 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
                     ui.label(status);
                 }
                 if cloud.is_some() {
-                    theme::text(ui, "Synced across devices", theme::regular(12.0), p.secondary);
+                    theme::text(
+                        ui,
+                        "Synced across devices",
+                        theme::regular(12.0),
+                        p.secondary,
+                    );
                 } else if app.personal.stats_google_ready {
                     if app.personal.stats_status.is_none() {
                         ui.label("Syncing listening stats…");
@@ -754,7 +997,9 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
                 } else if app.stats_request_pending() {
                     ui.label("Checking sync status…");
                 } else {
-                    ui.small("Manage Google access in the YouTube menu to sync your listening stats.");
+                    ui.small(
+                        "Manage Google access in the YouTube menu to sync your listening stats.",
+                    );
                     if let Some(message) = &app.music_accounts[0].message {
                         ui.label(message);
                     }
@@ -762,8 +1007,16 @@ fn listening_stats_dialog(app: &mut App, ctx: &egui::Context) {
             } else if let Some((_, Err(error))) = stats {
                 ui.label(error);
             } else {
-                ui.label(if app.music_accounts[0].busy { "Finish signing in with Google in your browser." } else { "Waiting for YouTube account verification." });
-                if let Some(error) = app.music_accounts[0].message.as_deref().or(app.personal.message.as_deref()) {
+                ui.label(if app.music_accounts[0].busy {
+                    "Finish signing in with Google in your browser."
+                } else {
+                    "Waiting for YouTube account verification."
+                });
+                if let Some(error) = app.music_accounts[0]
+                    .message
+                    .as_deref()
+                    .or(app.personal.message.as_deref())
+                {
                     ui.label(error);
                 }
             }
@@ -839,7 +1092,11 @@ fn dialog_button(
             p.text
         };
         let fill = if primary && enabled {
-            if r.hovered() { p.accent_hover } else { p.accent }
+            if r.hovered() {
+                p.accent_hover
+            } else {
+                p.accent
+            }
         } else if r.hovered() {
             p.surface_hover
         } else {
@@ -847,8 +1104,12 @@ fn dialog_button(
         };
         ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, fill);
         if !primary || !enabled {
-            ui.painter().rect_stroke(rect, MENU_CONTROL_RADIUS,
-                egui::Stroke::new(1.0, p.outline), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                rect,
+                MENU_CONTROL_RADIUS,
+                egui::Stroke::new(1.0, p.outline),
+                egui::StrokeKind::Inside,
+            );
         }
         ui.painter().text(
             rect.center(),
@@ -952,27 +1213,36 @@ fn checked_option(
 
 fn phone_qr(ui: &mut egui::Ui, panel: &crate::playlist_share::Panel) {
     let id = egui::Id::new("vibefy-phone-qr-texture");
-    let texture = ui.ctx()
+    let texture = ui
+        .ctx()
         .data(|data| data.get_temp::<(String, egui::TextureHandle)>(id))
         .filter(|(url, _)| url == &panel.url)
         .map(|(_, texture)| texture)
         .unwrap_or_else(|| {
             let size = [panel.qr.width() as usize, panel.qr.height() as usize];
             let pixels = egui::ColorImage::from_rgba_unmultiplied(size, panel.qr.as_raw());
-            let texture = ui.ctx().load_texture("vibefy-phone-qr", pixels, egui::TextureOptions::NEAREST);
-            ui.ctx().data_mut(|data| data.insert_temp(id, (panel.url.clone(), texture.clone())));
+            let texture =
+                ui.ctx()
+                    .load_texture("vibefy-phone-qr", pixels, egui::TextureOptions::NEAREST);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id, (panel.url.clone(), texture.clone())));
             texture
         });
     ui.vertical_centered(|ui| {
         egui::Frame::new()
             .fill(egui::Color32::from_rgb(5, 24, 35))
-            .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(32, 210, 185)))
+            .stroke(egui::Stroke::new(
+                1.5,
+                egui::Color32::from_rgb(32, 210, 185),
+            ))
             .corner_radius(MENU_RADIUS)
             .inner_margin(12.0)
             .show(ui, |ui| {
-                ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(244.0)))
-                    .corner_radius(8)
-                    .alt_text("Scan the Vibefy playlist QR code"));
+                ui.add(
+                    egui::Image::new((texture.id(), egui::Vec2::splat(244.0)))
+                        .corner_radius(8)
+                        .alt_text("Scan the Vibefy playlist QR code"),
+                );
             });
     });
 }
@@ -983,7 +1253,11 @@ pub fn phone_dialog(app: &mut App, ctx: &egui::Context) {
     }
     let palette = app.palette;
     let panel = app.personal.phone_panel.clone();
-    let busy = app.personal.tasks.values().any(|task| task.fingerprint.starts_with("phone-"));
+    let busy = app
+        .personal
+        .tasks
+        .values()
+        .any(|task| task.fingerprint.starts_with("phone-"));
     let mut action = None;
     let response = egui::Modal::new(egui::Id::new("playlist-phone-share"))
         .frame(egui::Frame::new().fill(palette.panel)

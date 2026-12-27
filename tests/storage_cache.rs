@@ -100,7 +100,9 @@ fn vibefy_version_does_not_enable_the_spotifast_update_feed() {
     assert_eq!(CONFIG.repository, "Spinti1/Vibefy");
     assert_eq!(CONFIG.slug, "vibefy");
     assert!(source_allowed(&Source::github()));
-    assert!(!source_allowed(&Source::local("http://127.0.0.1:9999").unwrap()));
+    assert!(!source_allowed(
+        &Source::local("http://127.0.0.1:9999").unwrap()
+    ));
 }
 #[test]
 fn only_catalogue_evidence_with_matching_duration_uses_fast_playback() {

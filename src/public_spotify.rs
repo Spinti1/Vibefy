@@ -119,60 +119,87 @@ fn parse_page(entity: &Value, id: &str) -> Result<Page> {
         let track = &row["itemV2"]["data"];
         match parse_track(track) {
             Ok(song) => tracks.push(song),
-            Err(_) => skipped.push((index, track["name"].as_str().filter(|name| !name.trim().is_empty())
-                .map(|name| name.chars().take(200).collect()).unwrap_or_else(|| "Title unavailable".into()))),
+            Err(_) => skipped.push((
+                index,
+                track["name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(|name| name.chars().take(200).collect())
+                    .unwrap_or_else(|| "Title unavailable".into()),
+            )),
         }
     }
-    let image = entity["images"]["items"].as_array().and_then(|a| a.iter().find_map(|i| art(&i["sources"])));
-    Ok(Page { title, image, total, rows: rows.len(), next, tracks, skipped })
+    let image = entity["images"]["items"]
+        .as_array()
+        .and_then(|a| a.iter().find_map(|i| art(&i["sources"])));
+    Ok(Page {
+        title,
+        image,
+        total,
+        rows: rows.len(),
+        next,
+        tracks,
+        skipped,
+    })
 }
 
 fn parse_track(track: &Value) -> Result<LocalTrack> {
-        ensure!(track["__typename"].as_str()==Some("Track"), "Unsupported Spotify entry");
-        let uri = track["uri"]
-            .as_str()
-            .filter(|s| s.strip_prefix("spotify:track:").is_some_and(valid_id))
-            .ok_or_else(|| anyhow::anyhow!("Spotify returned an invalid song identity"))?;
-        let title = track["name"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
-            .ok_or_else(|| anyhow::anyhow!("Spotify returned a song without a valid title"))?;
-        let artists = track["artists"]["items"]
-            .as_array()
-            .filter(|a| !a.is_empty() && a.len() <= 50)
-            .ok_or_else(|| anyhow::anyhow!("Spotify returned a song without artist metadata"))?;
-        let artists = artists
-            .iter()
-            .map(|a| {
-                let name = a["profile"]["name"]
+    ensure!(
+        track["__typename"].as_str() == Some("Track"),
+        "Unsupported Spotify entry"
+    );
+    let uri = track["uri"]
+        .as_str()
+        .filter(|s| s.strip_prefix("spotify:track:").is_some_and(valid_id))
+        .ok_or_else(|| anyhow::anyhow!("Spotify returned an invalid song identity"))?;
+    let title = track["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+        .ok_or_else(|| anyhow::anyhow!("Spotify returned a song without a valid title"))?;
+    let artists = track["artists"]["items"]
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= 50)
+        .ok_or_else(|| anyhow::anyhow!("Spotify returned a song without artist metadata"))?;
+    let artists = artists
+        .iter()
+        .map(|a| {
+            let name = a["profile"]["name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 1000)
+                .ok_or_else(|| anyhow::anyhow!("Invalid Spotify artist metadata"))?;
+            Ok(ArtistRef {
+                name: name.into(),
+                uri: a["uri"]
                     .as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= 1000)
-                    .ok_or_else(|| anyhow::anyhow!("Invalid Spotify artist metadata"))?;
-                Ok(ArtistRef {
-                    name: name.into(),
-                    uri: a["uri"]
-                        .as_str()
-                        .filter(|s| s.strip_prefix("spotify:artist:").is_some_and(valid_id))
-                        .map(str::to_owned),
-                    ..Default::default()
-                })
+                    .filter(|s| s.strip_prefix("spotify:artist:").is_some_and(valid_id))
+                    .map(str::to_owned),
+                ..Default::default()
             })
-            .collect::<Result<Vec<_>>>()?;
-        let duration_ms = track["duration"]["totalMilliseconds"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| anyhow::anyhow!("Invalid Spotify song duration"))?;
-        let album = track["albumOfTrack"]["name"]
-            .as_str()
-            .filter(|s| s.len() <= 4096)
-            .unwrap_or_default()
-            .to_owned();
-        let image = art(&track["albumOfTrack"]["coverArt"]["sources"]);
-        Ok(LocalTrack {
-            uri: uri.into(), name: title.into(), title: title.into(), artists, duration_ms,
-            album_name: album.clone(), album, cover_url: image.clone(), art_url: image.clone(),
-            art_small_url: image, ..Default::default()
         })
+        .collect::<Result<Vec<_>>>()?;
+    let duration_ms = track["duration"]["totalMilliseconds"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| anyhow::anyhow!("Invalid Spotify song duration"))?;
+    let album = track["albumOfTrack"]["name"]
+        .as_str()
+        .filter(|s| s.len() <= 4096)
+        .unwrap_or_default()
+        .to_owned();
+    let image = art(&track["albumOfTrack"]["coverArt"]["sources"]);
+    Ok(LocalTrack {
+        uri: uri.into(),
+        name: title.into(),
+        title: title.into(),
+        artists,
+        duration_ms,
+        album_name: album.clone(),
+        album,
+        cover_url: image.clone(),
+        art_url: image.clone(),
+        art_small_url: image,
+        ..Default::default()
+    })
 }
 fn valid_id(id: &str) -> bool {
     id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -241,7 +268,10 @@ async fn query(client: &reqwest::Client, token: &str, id: &str, offset: usize) -
     parse_page(&value["data"]["playlistV2"], id)
 }
 
-pub async fn import(id: &str, progress: &(dyn Fn(String) + Send + Sync)) -> Result<(Collection, Vec<String>)> {
+pub async fn import(
+    id: &str,
+    progress: &(dyn Fn(String) + Send + Sync),
+) -> Result<(Collection, Vec<String>)> {
     ensure!(valid_id(id), "Paste a public Spotify playlist link");
     let seconds = RETRY_AT
         .load(Ordering::Relaxed)
@@ -282,7 +312,11 @@ pub async fn import(id: &str, progress: &(dyn Fn(String) + Send + Sync)) -> Resu
             "Spotify returned an incomplete playlist page"
         );
         tracks.extend(page.tracks);
-        skipped_rows.extend(page.skipped.into_iter().map(|(index,name)| format!("#{} {name}",offset+index+1)));
+        skipped_rows.extend(
+            page.skipped
+                .into_iter()
+                .map(|(index, name)| format!("#{} {name}", offset + index + 1)),
+        );
         progress(format!(
             "Importing public Spotify playlist · {end}/{total} entries"
         ));
@@ -315,21 +349,25 @@ pub async fn import(id: &str, progress: &(dyn Fn(String) + Send + Sync)) -> Resu
     let skipped = total - tracks.len();
     ensure!(
         total == 0 || !tracks.is_empty(),
-        "No songs imported. Skipped: {}", skipped_rows.join("; ")
+        "No songs imported. Skipped: {}",
+        skipped_rows.join("; ")
     );
-    Ok((Collection {
-        title,
-        source: format!("https://open.spotify.com/playlist/{id}"),
-        image,
-        tracks,
-        owner: Some(if skipped == 0 {
-            "Imported from public Spotify".into()
-        } else {
-            format!(
-                "Imported from public Spotify · {skipped} unavailable or unsupported entries skipped"
-            )
-        }),
-    }, skipped_rows))
+    Ok((
+        Collection {
+            title,
+            source: format!("https://open.spotify.com/playlist/{id}"),
+            image,
+            tracks,
+            owner: Some(if skipped == 0 {
+                "Imported from public Spotify".into()
+            } else {
+                format!(
+                    "Imported from public Spotify · {skipped} unavailable or unsupported entries skipped"
+                )
+            }),
+        },
+        skipped_rows,
+    ))
 }
 
 #[cfg(test)]
@@ -359,7 +397,7 @@ mod tests {
         assert!(parse_page(&e, ID).is_err());
         let mut e = entity();
         e["content"]["items"][0]["itemV2"]["data"]["uri"] = json!("file:///secret");
-        let page=parse_page(&e, ID).unwrap();
+        let page = parse_page(&e, ID).unwrap();
         assert_eq!(page.skipped, vec![(0, "Example".into())]);
         assert_eq!(page.tracks.len(), 1);
     }

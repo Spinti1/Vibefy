@@ -183,11 +183,21 @@ fn search_borrows_a_matching_cover_while_retaining_the_clip_for_playback() {
     let value = &mut clip["musicResponsiveListItemRenderer"];
     value["thumbnail"] = json!({"thumbnails":[{"url":"https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg","width":480,"height":360}]});
     value["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
-        .as_array_mut().unwrap().truncate(1);
-    let mut parsed = music::parse(&json!({"contents":[clip,row("iEtJQmv7-LY","Digital Bath")]}), Filter::Songs).unwrap();
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let mut parsed = music::parse(
+        &json!({"contents":[clip,row("iEtJQmv7-LY","Digital Bath")]}),
+        Filter::Songs,
+    )
+    .unwrap();
     assert!(parsed.entries[0].image.is_none());
     music::rank_results(&mut parsed, "Digital Bath");
-    let clip = parsed.entries.iter().find(|e| e.id == "abcdefghijk").unwrap();
+    let clip = parsed
+        .entries
+        .iter()
+        .find(|e| e.id == "abcdefghijk")
+        .unwrap();
     assert!(clip.image.as_deref().is_some_and(music::is_album_art));
     let track = clip.track.as_ref().unwrap();
     assert_eq!(track.art_small_url, clip.image);

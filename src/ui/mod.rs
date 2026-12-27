@@ -22,6 +22,8 @@ pub mod new_releases;
 pub(crate) mod personal_library;
 pub mod player_bar;
 
+mod juice_visual;
+mod music_background;
 mod prerelease;
 pub mod queue;
 pub mod radio;
@@ -30,13 +32,11 @@ pub mod settings;
 pub mod show;
 pub mod sidebar;
 mod spicy_lyrics;
-mod music_background;
 pub mod topbar;
 mod track_peek;
 mod unreleased_world;
 mod update;
 mod visualizer_style;
-mod juice_visual;
 pub mod widgets;
 pub mod winamp;
 
@@ -76,7 +76,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
-    let original = music_background::tint(app,ctx);
+    let original = music_background::tint(app, ctx);
     player_bar::show(app, ui);
     if app.show_queue_panel && (app.addons.fullscreen || app.spicy.open) {
         queue::side_panel(app, ui);
@@ -118,7 +118,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     fastframe_titlebar::resize(ui);
     addon_visuals::overlays(app, ui);
     track_peek::show(app, ctx);
-    if let Some(base)=original {app.palette=base;}
+    if let Some(base) = original {
+        app.palette = base;
+    }
 }
 
 /// The main window's narrowest width with these panels open: their least
@@ -257,7 +259,10 @@ where
 fn page_tint(app: &mut App) -> Option<Color32> {
     let page = app.page().clone();
     let image = match &page {
-        Page::LocalCollection(source) => app.personal.recommendations.playlist(source)
+        Page::LocalCollection(source) => app
+            .personal
+            .recommendations
+            .playlist(source)
             .or_else(|| app.source_collection(source))
             .and_then(|saved| saved.cover())
             .map(str::to_owned),

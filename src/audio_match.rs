@@ -89,7 +89,9 @@ pub fn normalized(text: &str) -> String {
 // complete remaster suffix, never from "Song 2", live dates or remixes.
 pub fn studio_title(title: &str) -> &str {
     let title = title.trim();
-    if !title.to_ascii_lowercase().contains("remaster") { return title; }
+    if !title.to_ascii_lowercase().contains("remaster") {
+        return title;
+    }
     let pos = match title.chars().last() {
         Some(')') => title.rfind('('),
         Some(']') => title.rfind('['),
@@ -102,12 +104,21 @@ pub fn studio_title(title: &str) -> &str {
         match word {
             "remaster" | "remastered" => remaster = true,
             "digitally" | "digital" | "version" | "stereo" | "in" => (),
-            _ if word.parse::<u16>().is_ok_and(|year| (1900..=2100).contains(&year)) => (),
+            _ if word
+                .parse::<u16>()
+                .is_ok_and(|year| (1900..=2100).contains(&year)) =>
+            {
+                ()
+            }
             _ => return title,
         }
     }
     let base = title[..pos].trim();
-    if remaster && !base.is_empty() { base } else { title }
+    if remaster && !base.is_empty() {
+        base
+    } else {
+        title
+    }
 }
 
 pub fn clean_title(title: &str) -> String {

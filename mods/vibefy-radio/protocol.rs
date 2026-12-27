@@ -51,7 +51,11 @@ fn dir() -> Option<std::path::PathBuf> {
 #[allow(dead_code)]
 pub fn saved_volume() -> Option<u8> {
     let mut line = String::new();
-    fs::File::open(dir()?.join("hud-v1")).ok()?.take(129).read_to_string(&mut line).ok()?;
+    fs::File::open(dir()?.join("hud-v1"))
+        .ok()?
+        .take(129)
+        .read_to_string(&mut line)
+        .ok()?;
     let value = line.split_whitespace().nth(2)?.parse::<u8>().ok()?;
     (value <= 100).then_some(value)
 }
@@ -66,9 +70,14 @@ pub fn read(name: &str) -> Option<Frame> {
     if text.len() > 128 {
         return None;
     }
-    let time=now();
-    let frame=parse(&text,time)?;
-    if name=="hud-v1" && frame.mode>0 && time.saturating_sub(text.split_once(' ')?.0.parse().ok()?)>500{return None}
+    let time = now();
+    let frame = parse(&text, time)?;
+    if name == "hud-v1"
+        && frame.mode > 0
+        && time.saturating_sub(text.split_once(' ')?.0.parse().ok()?) > 500
+    {
+        return None;
+    }
     Some(frame)
 }
 

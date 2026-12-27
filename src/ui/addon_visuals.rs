@@ -65,14 +65,14 @@ pub(super) fn audio(app: &mut App, ctx: &egui::Context) {
         *target = *previous + (*target - *previous) * blend;
     }
     // Measure bass before visual smoothing. A two-pole low pass rejects bright transients.
-    let (mut a,mut b)=(0.0f32,0.0f32);
-    let mut power=0.0;
-    for &sample in &samples{
-        a+=0.025*(sample-a);
-        b+=0.025*(a-b);
-        power+=b*b;
+    let (mut a, mut b) = (0.0f32, 0.0f32);
+    let mut power = 0.0;
+    for &sample in &samples {
+        a += 0.025 * (sample - a);
+        b += 0.025 * (a - b);
+        power += b * b;
     }
-    let bass=(power/samples.len() as f32).sqrt();
+    let bass = (power / samples.len() as f32).sqrt();
     app.addons
         .beat
         .step(if sounding { bass } else { 0.0 }, time, elapsed);

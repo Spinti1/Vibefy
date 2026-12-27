@@ -198,18 +198,27 @@ async fn before_write(
     }
 }
 pub async fn remove(config: &Path, playlist: &str, expected: &str, uri: &str) -> Result<()> {
-    ensure!(valid_addition(playlist, &[uri.to_owned()]), "A verified Spotify recording is required.");
+    ensure!(
+        valid_addition(playlist, &[uri.to_owned()]),
+        "A verified Spotify recording is required."
+    );
     let (profile, account) = session(config, expected).await?;
     if playlist != "liked" {
         let header = before_write(&profile, &format!("playlists/{playlist}"), 0, 1).await?;
-        ensure!(header["id"].as_str() == Some(playlist)
-            && (header["owner"]["id"].as_str() == Some(&account) || header["collaborative"] == true),
-            "This Spotify playlist is read-only for your connected account.");
+        ensure!(
+            header["id"].as_str() == Some(playlist)
+                && (header["owner"]["id"].as_str() == Some(&account)
+                    || header["collaborative"] == true),
+            "This Spotify playlist is read-only for your connected account."
+        );
     }
-    let response = youtube_browser::spotify_remove(&profile,playlist,&[uri.to_owned()]).await?;
+    let response = youtube_browser::spotify_remove(&profile, playlist, &[uri.to_owned()]).await?;
     if !(200..300).contains(&response.status) {
         library::observe_rate_limit(response.retry_after.as_deref());
-        anyhow::bail!("Spotify refused the removal (HTTP {}). Your Vibefy copy was kept.", response.status);
+        anyhow::bail!(
+            "Spotify refused the removal (HTTP {}). Your Vibefy copy was kept.",
+            response.status
+        );
     }
     Ok(())
 }

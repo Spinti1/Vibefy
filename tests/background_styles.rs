@@ -55,9 +55,11 @@ fn removed_visualizers_do_not_reset_user_preferences() {
     assert!(prefs.installed.contains(&Id::CatJam));
     assert_eq!(prefs.available_visualizers().count(), 2);
     for removed in [2, 3, 4, 7, 10, 11] {
-        assert!(!spotifast::visualizers::EFFECTS.iter().any(|effect|
-            effect.id == Id::SoundVisualizer && effect.style == removed
-        ));
+        assert!(
+            !spotifast::visualizers::EFFECTS
+                .iter()
+                .any(|effect| effect.id == Id::SoundVisualizer && effect.style == removed)
+        );
     }
     assert!(
         spotifast::visualizers::EFFECTS
@@ -83,13 +85,20 @@ fn background_settings_round_trip_and_old_settings_load() {
 }
 #[test]
 fn removed_background_names_migrate_without_losing_other_preferences() {
-    for (old, expected) in [("Solid", Background::BlurredCover), ("Theme", Background::BlurredCover), ("CoverColors", Background::AnimatedColors)] {
+    for (old, expected) in [
+        ("Solid", Background::BlurredCover),
+        ("Theme", Background::BlurredCover),
+        ("CoverColors", Background::AnimatedColors),
+    ] {
         let value = serde_json::json!({"background": old, "font_size": 46.0, "darkness": 0.72, "custom_image": "file:///saved.png"});
         let appearance: Appearance = serde_json::from_value(value).unwrap();
         assert_eq!(appearance.background, expected);
         assert_eq!(appearance.font_size, 46.0);
         assert_eq!(appearance.darkness, 0.72);
-        assert_eq!(appearance.custom_image.as_deref(), Some("file:///saved.png"));
+        assert_eq!(
+            appearance.custom_image.as_deref(),
+            Some("file:///saved.png")
+        );
         let saved = serde_json::to_value(&appearance).unwrap();
         assert_ne!(saved["background"], old);
     }

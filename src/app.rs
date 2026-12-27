@@ -1625,7 +1625,10 @@ impl App {
     }
 
     pub fn is_saved(&self, uri: &str) -> Option<bool> {
-        if self.source_collection(&self.liked_playlist_source()).is_some_and(|c| c.tracks.iter().any(|t| t.uri == uri)) {
+        if self
+            .source_collection(&self.liked_playlist_source())
+            .is_some_and(|c| c.tracks.iter().any(|t| t.uri == uri))
+        {
             return Some(true);
         }
         let exact = self.saved.get(uri).copied();
@@ -2065,7 +2068,10 @@ impl App {
                     .and_then(|cached| cached.album.as_ref())
                     .map(|album| album.id.clone()),
                 show_id: None,
-                art_url: track.art_url.clone().or_else(|| track.cover_url.clone())
+                art_url: track
+                    .art_url
+                    .clone()
+                    .or_else(|| track.cover_url.clone())
                     .or_else(|| cached.and_then(|t| t.image(640)).map(str::to_owned))
                     .or_else(|| self.local_art(&track.uri)),
                 art_small: track
@@ -2201,7 +2207,9 @@ impl App {
     }
 
     pub fn find_track_metadata(&self, uri: &str) -> Option<crate::player::LocalTrack> {
-        if let Some(t)=crate::recommendations::lookup(&self.personal.recommendations,uri){return Some(t)}
+        if let Some(t) = crate::recommendations::lookup(&self.personal.recommendations, uri) {
+            return Some(t);
+        }
         if let Some(track) = self.addons.jam_tracks.get(uri) {
             return Some(track.clone());
         }
@@ -2689,7 +2697,9 @@ impl App {
             fallback = self.now_playing()?;
             &fallback
         };
-        now.art_small.as_ref().and_then(|url| self.accents.get(url))
+        now.art_small
+            .as_ref()
+            .and_then(|url| self.accents.get(url))
             .or_else(|| now.art_url.as_ref().and_then(|url| self.accents.get(url)))
             .copied()
     }
@@ -2929,8 +2939,12 @@ impl App {
                     match result {
                         Ok(Found::Artist(id)) => self.open_music_page(id),
                         Ok(Found::Search(name)) => self.actions.push(Action::Search(name)),
-                        Ok(Found::Songs(Some(source), tracks)) => self.apply_personal(Edit::Add {source, tracks}),
-                        Ok(Found::Songs(None, tracks)) => self.apply_personal(Edit::CreateFrom(tracks)),
+                        Ok(Found::Songs(Some(source), tracks)) => {
+                            self.apply_personal(Edit::Add { source, tracks })
+                        }
+                        Ok(Found::Songs(None, tracks)) => {
+                            self.apply_personal(Edit::CreateFrom(tracks))
+                        }
                         Err(message) => self.toast(message),
                     }
                 }
@@ -2996,18 +3010,26 @@ impl App {
                             }
                             let state = &mut self.music_accounts[index];
                             state.connected = !disconnected;
-                            state.google_identity_ready = !disconnected && update.google_identity_ready;
+                            state.google_identity_ready =
+                                !disconnected && update.google_identity_ready;
                             state.name = update.name;
                             state.playlists = update.playlists;
                             state.message = None;
-                            if auth_pending && provider == crate::music_accounts::Provider::YouTubeMusic && !disconnected {
-                                self.personal.dialog = Some(crate::personal_library::Dialog::YouTube);
+                            if auth_pending
+                                && provider == crate::music_accounts::Provider::YouTubeMusic
+                                && !disconnected
+                            {
+                                self.personal.dialog =
+                                    Some(crate::personal_library::Dialog::YouTube);
                             }
                             let imported = update.imported.len();
-                            for collection in update.imported { self.save_source_collection(collection); }
+                            for collection in update.imported {
+                                self.save_source_collection(collection);
+                            }
                             if imported > 0 || !update.failed.is_empty() {
                                 self.toast(format!("{imported} YouTube playlists imported"));
-                                self.music_accounts[index].message = (!update.failed.is_empty()).then(|| update.failed.join("\n"));
+                                self.music_accounts[index].message =
+                                    (!update.failed.is_empty()).then(|| update.failed.join("\n"));
                             }
                             if let Some(collection) = update.collection {
                                 let source = collection.source.clone();
@@ -3049,8 +3071,7 @@ impl App {
                             self.settings.addons.enabled.insert(id);
                             if matches!(
                                 id,
-                                crate::addons::Id::Vivy
-                                    | crate::addons::Id::SoundVisualizer
+                                crate::addons::Id::Vivy | crate::addons::Id::SoundVisualizer
                             ) {
                                 self.settings.addons.visualizer = Some(id);
                             }
@@ -4053,8 +4074,15 @@ impl App {
                 .iter()
                 .find(|list| list.source == source)
                 .map(|list| list.title.clone())
-                .or_else(|| self.personal.recommendations.playlist(source).map(|p| p.title.clone()))
-                .or_else(|| crate::juice_catalog::section(source).map(|(_, title)| title.to_owned()))
+                .or_else(|| {
+                    self.personal
+                        .recommendations
+                        .playlist(source)
+                        .map(|p| p.title.clone())
+                })
+                .or_else(|| {
+                    crate::juice_catalog::section(source).map(|(_, title)| title.to_owned())
+                })
                 .unwrap_or_else(|| gettext(self.locale, "Playlist").into_owned());
             return Some(PlayingFrom {
                 name,
@@ -4530,7 +4558,11 @@ impl App {
             generation: self.spicy.auto_generation,
             source_id: source.youtube_id.clone(),
             comparison: crate::auto_sync::TimingComparison {
-                reference_ms: self.local.track.as_ref().map_or(now.duration_ms, |t| t.duration_ms),
+                reference_ms: self
+                    .local
+                    .track
+                    .as_ref()
+                    .map_or(now.duration_ms, |t| t.duration_ms),
                 source_ms: source.duration_ms,
             },
             document: Box::new(doc.clone()),
@@ -4545,7 +4577,7 @@ impl App {
         let Some(now) = self.now_playing() else {
             return;
         };
-        let refresh=self.personal.reload_lyrics.remove(&now.uri) || refresh;
+        let refresh = self.personal.reload_lyrics.remove(&now.uri) || refresh;
         if !refresh
             && self.spicy.uri.as_deref() == Some(now.uri.as_str())
             && !matches!(self.spicy.result, Loadable::NotLoaded)
@@ -4631,13 +4663,19 @@ impl App {
         #[cfg(windows)]
         {
             let mut presence = std::mem::take(&mut self.discord_presence);
-            presence.tick(|| self.now_playing(), || {
-                let session = self.addons.jam.as_ref().filter(|s| s.host)?;
-                let state = session.shared.lock().ok()?;
-                if !state.connected || !state.discord_invite { return None; }
-                let code = crate::jam::parse_invite(&state.invite).ok()?;
-                Some(format!("https://vibefy-neon.vercel.app/web?jam={code}"))
-            }, ctx);
+            presence.tick(
+                || self.now_playing(),
+                || {
+                    let session = self.addons.jam.as_ref().filter(|s| s.host)?;
+                    let state = session.shared.lock().ok()?;
+                    if !state.connected || !state.discord_invite {
+                        return None;
+                    }
+                    let code = crate::jam::parse_invite(&state.invite).ok()?;
+                    Some(format!("https://vibefy-neon.vercel.app/web?jam={code}"))
+                },
+                ctx,
+            );
             self.discord_presence = presence;
         }
         self.tick_peek(ctx);
@@ -5410,7 +5448,10 @@ impl App {
                 self.rootlist_wanted = true;
                 if self.personal.stats_cloud.is_some()
                     && self.personal.stats_status.is_none()
-                    && self.personal.stats_refreshed.is_some_and(|at| at.elapsed() >= Duration::from_secs(15))
+                    && self
+                        .personal
+                        .stats_refreshed
+                        .is_some_and(|at| at.elapsed() >= Duration::from_secs(15))
                     && matches!(self.page(), Page::Home)
                     && !self.stats_request_pending()
                 {
@@ -6642,19 +6683,39 @@ impl App {
             let shared = session.shared.lock().unwrap();
             self.queue = Loadable::Loaded(crate::api::models::Queue {
                 currently_playing: self.now_playing_item(),
-                queue: shared.queue.iter().map(|track| track.to_playable_item()).collect(),
+                queue: shared
+                    .queue
+                    .iter()
+                    .map(|track| track.to_playable_item())
+                    .collect(),
             });
             return;
         }
-        if let Some(snapshot) = self.device_sync.as_ref().and_then(|session| session.snapshot()) {
+        if let Some(snapshot) = self
+            .device_sync
+            .as_ref()
+            .and_then(|session| session.snapshot())
+        {
             let state = snapshot.state;
-            let order = state.order.unwrap_or_else(|| (0..state.queue.len()).collect());
-            let upcoming = order.iter().position(|&i| i as i32 == state.index).map_or(0, |i| i + 1);
+            let order = state
+                .order
+                .unwrap_or_else(|| (0..state.queue.len()).collect());
+            let upcoming = order
+                .iter()
+                .position(|&i| i as i32 == state.index)
+                .map_or(0, |i| i + 1);
             self.queue = Loadable::Loaded(crate::api::models::Queue {
-                currently_playing: usize::try_from(state.index).ok().and_then(|i| state.queue.get(i))
-                    .and_then(|track| track.playback()).map(|track| track.to_playable_item()),
-                queue: order.into_iter().skip(upcoming).filter_map(|i| state.queue.get(i)?.playback())
-                    .map(|track| track.to_playable_item()).collect(),
+                currently_playing: usize::try_from(state.index)
+                    .ok()
+                    .and_then(|i| state.queue.get(i))
+                    .and_then(|track| track.playback())
+                    .map(|track| track.to_playable_item()),
+                queue: order
+                    .into_iter()
+                    .skip(upcoming)
+                    .filter_map(|i| state.queue.get(i)?.playback())
+                    .map(|track| track.to_playable_item())
+                    .collect(),
             });
             return;
         }
@@ -6791,7 +6852,12 @@ impl App {
     /// How many leading rows of Next up are songs the user queued here,
     /// so the view can give them their own section.
     pub fn queued_rows_len(&self) -> usize {
-        if self.device_sync.as_ref().and_then(|session| session.snapshot()).is_some() {
+        if self
+            .device_sync
+            .as_ref()
+            .and_then(|session| session.snapshot())
+            .is_some()
+        {
             return 0;
         }
         // Before resume, use the saved manual queue to split restored rows.
@@ -6812,20 +6878,30 @@ impl App {
     /// and re-add its songs in the new order, which only reaches the
     /// engine actually playing them.
     pub fn queue_locally_reorderable(&self) -> bool {
-        self.device_sync.as_ref().and_then(|session| session.snapshot()).is_some()
+        self.device_sync
+            .as_ref()
+            .and_then(|session| session.snapshot())
+            .is_some()
             || self.local.is_active() && matches!(self.target(), Target::Local)
     }
 
     pub(crate) fn can_move_context_queue_row(&self, from: usize, to: usize) -> bool {
-        if let Some(snapshot) = self.device_sync.as_ref().and_then(|session| session.snapshot()) {
+        if let Some(snapshot) = self
+            .device_sync
+            .as_ref()
+            .and_then(|session| session.snapshot())
+        {
             return snapshot.state.upcoming_index(from).is_some()
                 && snapshot.state.upcoming_index(to).is_some();
         }
         let first = self.queued_rows_len();
         let len = self.local.shuffle_upcoming.as_ref().map_or_else(
-            || self.local.queue_tracks.len().saturating_sub(
-                self.local.queue_index + 1 + self.local.manual_queue_count,
-            ),
+            || {
+                self.local
+                    .queue_tracks
+                    .len()
+                    .saturating_sub(self.local.queue_index + 1 + self.local.manual_queue_count)
+            },
             Vec::len,
         );
         self.queue_locally_reorderable()
@@ -9316,7 +9392,8 @@ impl App {
             if crate::juice_catalog::section(source).is_some() {
                 let state = &self.addons.juice_catalog;
                 if state.data.as_ref().is_none_or(|catalog| catalog.stale()) {
-                    self.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+                    self.actions
+                        .push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
                 }
             } else if !source.starts_with(crate::recommendations::PREFIX) {
                 self.start_source_artwork(source);
@@ -11091,11 +11168,23 @@ impl App {
     /// queued again within `QUEUE_ADD_DEBOUNCE`, with one combined toast.
     fn queue_many(&mut self, songs: Vec<(String, String)>) {
         if let Some(session) = self.addons.jam.as_ref().filter(|session| !session.host) {
-            let tracks: Vec<_> = songs.into_iter().map(|(uri, title)| self.find_track_metadata(&uri)
-                .unwrap_or(crate::player::LocalTrack { uri, title, ..Default::default() })).collect();
+            let tracks: Vec<_> = songs
+                .into_iter()
+                .map(|(uri, title)| {
+                    self.find_track_metadata(&uri)
+                        .unwrap_or(crate::player::LocalTrack {
+                            uri,
+                            title,
+                            ..Default::default()
+                        })
+                })
+                .collect();
             let count = session.add_many(tracks);
-            self.toast(if count == 0 { "No supported songs could be sent to Jam.".into() }
-                else { format!("{count} songs sent to the Jam host") });
+            self.toast(if count == 0 {
+                "No supported songs could be sent to Jam.".into()
+            } else {
+                format!("{count} songs sent to the Jam host")
+            });
             return;
         }
 
@@ -11172,7 +11261,9 @@ impl App {
         // Queue tracks, episodes and local files directly on the active
         // local engine. Other targets and item types use the Web API.
         if engine_queues(&uri) && self.queue_locally_reorderable() {
-            let command = self.find_track_metadata(&uri).map(PlayerCommand::AddResolvedToQueue)
+            let command = self
+                .find_track_metadata(&uri)
+                .map(PlayerCommand::AddResolvedToQueue)
                 .unwrap_or(PlayerCommand::AddToQueue(uri));
             self.backend.player(command);
             self.queue_recheck_at = Some(Instant::now() + QUEUE_RECHECK);
@@ -11917,12 +12008,25 @@ impl App {
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
         #[cfg(windows)]
-        if self.addons.radio.locked && matches!(action,
-            Action::TogglePlay | Action::Next | Action::Previous | Action::Seek(_) |
-            Action::SeekBy(_) | Action::ShufflePlay(_) | Action::PlayUris { .. } |
-            Action::PlayFromRow { .. } | Action::PlaySearch { .. } | Action::PlaySearchMatch { .. } |
-            Action::ToggleShuffle | Action::CycleRepeat | Action::SetShuffle(_) | Action::SetRepeat(_)
-        ) {
+        if self.addons.radio.locked
+            && matches!(
+                action,
+                Action::TogglePlay
+                    | Action::Next
+                    | Action::Previous
+                    | Action::Seek(_)
+                    | Action::SeekBy(_)
+                    | Action::ShufflePlay(_)
+                    | Action::PlayUris { .. }
+                    | Action::PlayFromRow { .. }
+                    | Action::PlaySearch { .. }
+                    | Action::PlaySearchMatch { .. }
+                    | Action::ToggleShuffle
+                    | Action::CycleRepeat
+                    | Action::SetShuffle(_)
+                    | Action::SetRepeat(_)
+            )
+        {
             return;
         }
         if self.handle_device_sync_action(&action) {
@@ -12018,7 +12122,9 @@ impl App {
             self.spicy.uri = None;
             self.spicy.result = Loadable::NotLoaded;
         }
-        if matches!(&action,Action::Next) { self.personal.recommendations.skip(); }
+        if matches!(&action, Action::Next) {
+            self.personal.recommendations.skip();
+        }
         if self.changes_song_by_hand(&action) {
             self.leave_repeat_one();
         }
@@ -12383,7 +12489,9 @@ impl App {
             Action::SetSavedMany { uris, saved } => {
                 let mut changed_tracks = false;
                 for uri in &uris {
-                    if self.set_personal_like(uri, saved) { continue; }
+                    if self.set_personal_like(uri, saved) {
+                        continue;
+                    }
                     self.set_saved_state(uri.clone(), saved);
                     self.saved_writes.insert(uri.clone(), saved);
                     changed_tracks |= self.change_liked_song(uri, saved);
@@ -12831,7 +12939,9 @@ impl App {
                     self.toast("Still loading. Try again in a moment.");
                 } else {
                     self.search.music.lookup_pending = true;
-                    if matches!(request, crate::music_lookup::Lookup::Album { .. }) { self.toast("Loading album…"); }
+                    if matches!(request, crate::music_lookup::Lookup::Album { .. }) {
+                        self.toast("Loading album…");
+                    }
                     self.backend.send(Command::MusicLookup(request));
                 }
             }
@@ -13495,15 +13605,15 @@ impl App {
                 self.backend.art().forget_textures();
                 self.media_art = None;
             }
-            Action::ResetAppData => {
-                match self.dirs.request_factory_reset() {
-                    Ok(()) => {
-                        self.addons.reload_requested.store(true,std::sync::atomic::Ordering::Release);
-                        self.apply(Action::Quit, ctx);
-                    }
-                    Err(error) => self.toast(format!("Could not schedule the reset: {error}")),
+            Action::ResetAppData => match self.dirs.request_factory_reset() {
+                Ok(()) => {
+                    self.addons
+                        .reload_requested
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    self.apply(Action::Quit, ctx);
                 }
-            }
+                Err(error) => self.toast(format!("Could not schedule the reset: {error}")),
+            },
             Action::MaintainCache(clear) => {
                 if !self.cache_busy {
                     self.cache_busy = true;
@@ -14002,7 +14112,7 @@ impl App {
         self.handle_notch_commands();
         self.tick(ctx);
         #[cfg(windows)]
-        crate::game_radio::tick(self,ctx);
+        crate::game_radio::tick(self, ctx);
         #[cfg(windows)]
         let radio_active = self.addons.radio.locked;
         #[cfg(not(windows))]
@@ -14175,10 +14285,15 @@ impl App {
         let polling = self
             .is_connected()
             .then(|| self.connected_repaint_interval());
-        let stats = self.personal.stats_sync_due
+        let stats = self
+            .personal
+            .stats_sync_due
             .filter(|_| self.stats_profile_ready() && !self.stats_request_pending())
             .map(|due| due.saturating_duration_since(Instant::now()));
-        [playing, pending, polling, stats].into_iter().flatten().min()
+        [playing, pending, polling, stats]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// How long the headless loop may sleep after this tick: until the next
@@ -14248,7 +14363,8 @@ impl App {
 
     fn note_account_listening(&mut self, now: &NowPlaying) {
         let account = &self.music_accounts[0];
-        if !now.local || !account.connected
+        if !now.local
+            || !account.connected
             || self.personal.observed != Some(self.music_accounts_serial[0])
             || self.personal.stats.as_ref().is_none_or(|(scope, stats)| {
                 self.personal.scope.as_ref() != Some(scope) || stats.is_err()
@@ -14258,21 +14374,47 @@ impl App {
             return;
         }
         let sample = crate::listening_stats::Sample::advance(
-            &mut self.personal.stats_sample, now, self.local.track_sequence, self.local.seek_sequence,
+            &mut self.personal.stats_sample,
+            now,
+            self.local.track_sequence,
+            self.local.seek_sequence,
         );
         if let Some((elapsed, new_play)) = sample {
-            let searched=matches!(self.page(),Page::Search);
-            self.personal.recommendations.note(now,self.local.track_sequence,elapsed,searched,
-                self.local.source.as_ref().map(|source| source.youtube_id.as_str()));
-            let playlist = self.playing_context_uri()
-                .filter(|uri| uri.starts_with("local-collection:") || uri.starts_with("spotify:playlist:"))
+            let searched = matches!(self.page(), Page::Search);
+            self.personal.recommendations.note(
+                now,
+                self.local.track_sequence,
+                elapsed,
+                searched,
+                self.local
+                    .source
+                    .as_ref()
+                    .map(|source| source.youtube_id.as_str()),
+            );
+            let playlist = self
+                .playing_context_uri()
+                .filter(|uri| {
+                    uri.starts_with("local-collection:") || uri.starts_with("spotify:playlist:")
+                })
                 .zip(self.playing_from().map(|source| source.name));
             if let Some((_, Ok(stats))) = self.personal.stats.as_mut() {
-                stats.note(now, playlist.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), elapsed, new_play);
+                stats.note(
+                    now,
+                    playlist
+                        .as_ref()
+                        .map(|(id, name)| (id.as_str(), name.as_str())),
+                    elapsed,
+                    new_play,
+                );
                 self.personal.stats_dirty = true;
             }
         }
-        if self.personal.stats_next_save.is_none_or(|due| due <= Instant::now()) || !now.playing {
+        if self
+            .personal
+            .stats_next_save
+            .is_none_or(|due| due <= Instant::now())
+            || !now.playing
+        {
             self.save_account_stats();
         }
     }
@@ -14383,7 +14525,10 @@ impl App {
         self.tick_addons(ui.ctx());
         self.tick_personal_library();
         if let Some(due) = self.personal.phone_due {
-            ui.ctx().request_repaint_after(due.saturating_duration_since(Instant::now()).max(Duration::from_millis(100)));
+            ui.ctx().request_repaint_after(
+                due.saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(100)),
+            );
         }
         // The native close can take another frame. Settings already describe
         // the replacement window, but drawing it here would resize this one
@@ -14842,7 +14987,8 @@ const LOCAL_URI_PREFIX: &str = "spotify:local:";
 fn engine_queues(uri: &str) -> bool {
     ["spotify:track:", "spotify:episode:", LOCAL_URI_PREFIX]
         .iter()
-        .any(|prefix| uri.starts_with(prefix)) || crate::addons::direct_url(uri).is_some()
+        .any(|prefix| uri.starts_with(prefix))
+        || crate::addons::direct_url(uri).is_some()
 }
 
 /// A `spotify:local:` URI as the player keys it, parsed and written back as
@@ -15192,20 +15338,43 @@ mod tests {
     #[test]
     fn personal_library_playlist_order_moves_without_swapping_or_losing_tracks() {
         use crate::personal_library::Action as Edit;
-        let mut app=test_app("playlist-order");
+        let mut app = test_app("playlist-order");
         app.backend.set_offline(true);
-        app.offline=true;
-        let tracks:Vec<_>=["abcdefghijk","lmnopqrstuv","01234567890","ABCDEFGHIJK"].into_iter()
-            .map(|id|crate::player::LocalTrack{uri:format!("vibefy:youtube:{id}"),title:id.into(),name:id.into(),..Default::default()}).collect();
+        app.offline = true;
+        let tracks: Vec<_> = ["abcdefghijk", "lmnopqrstuv", "01234567890", "ABCDEFGHIJK"]
+            .into_iter()
+            .map(|id| crate::player::LocalTrack {
+                uri: format!("vibefy:youtube:{id}"),
+                title: id.into(),
+                name: id.into(),
+                ..Default::default()
+            })
+            .collect();
         app.apply_personal(Edit::CreateFrom(tracks.clone()));
-        app.apply_personal(Edit::Create{name:"Order".into(),backup:false});
-        let source=app.addons.collections.last().unwrap().source.clone();
-        let change=|from,to|Edit::MoveSong{source:source.clone(),uri:tracks[0].uri.clone(),from,to};
-        app.apply_personal(change(0,3));
-        assert_eq!(app.source_collection(&source).unwrap().tracks,[tracks[1].clone(),tracks[2].clone(),tracks[3].clone(),tracks[0].clone()]);
-        app.apply_personal(change(0,1)); // stale row
-        app.apply_personal(change(3,0));
-        assert_eq!(app.source_collection(&source).unwrap().tracks,tracks);
+        app.apply_personal(Edit::Create {
+            name: "Order".into(),
+            backup: false,
+        });
+        let source = app.addons.collections.last().unwrap().source.clone();
+        let change = |from, to| Edit::MoveSong {
+            source: source.clone(),
+            uri: tracks[0].uri.clone(),
+            from,
+            to,
+        };
+        app.apply_personal(change(0, 3));
+        assert_eq!(
+            app.source_collection(&source).unwrap().tracks,
+            [
+                tracks[1].clone(),
+                tracks[2].clone(),
+                tracks[3].clone(),
+                tracks[0].clone()
+            ]
+        );
+        app.apply_personal(change(0, 1)); // stale row
+        app.apply_personal(change(3, 0));
+        assert_eq!(app.source_collection(&source).unwrap().tracks, tracks);
     }
 
     #[test]
@@ -15242,7 +15411,10 @@ mod tests {
         let restored = crate::personal_library::decode_backup(&bytes).unwrap();
         assert_eq!(restored[0].source, source);
         assert_eq!(restored[0].title, "Night drive");
-        assert_eq!(restored[0].image.as_deref(), Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"));
+        assert_eq!(
+            restored[0].image.as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
         let file = app.dirs.state.join("round-trip.json");
         std::fs::create_dir_all(&app.dirs.state).unwrap();
         std::fs::write(&file, bytes).unwrap();
@@ -15332,22 +15504,42 @@ mod tests {
         for width in [390.0, 700.0, 1280.0] {
             let ctx = egui::Context::default();
             crate::theme::install(&ctx);
-            let mut output = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0))),
-                ..Default::default()
-            }, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| crate::ui::personal_library::home(&mut app, ui));
-            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| crate::ui::personal_library::home(&mut app, ui));
+                },
+            );
             output.textures_delta.clear();
             let card = |heading: &str| {
-                let pos = output.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == heading => Some(t.pos),
-                    _ => None,
-                }).expect("missing heading");
-                output.shapes.iter().filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.fill == app.palette.panel && r.rect.contains(pos) => Some(r.rect),
-                    _ => None,
-                }).min_by(|a, b| a.area().total_cmp(&b.area())).expect("missing card")
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.job.text == heading => Some(t.pos),
+                        _ => None,
+                    })
+                    .expect("missing heading");
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r)
+                            if r.fill == app.palette.panel && r.rect.contains(pos) =>
+                        {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.area().total_cmp(&b.area()))
+                    .expect("missing card")
             };
             let stats = card("Listening stats");
             let accounts = card("Accounts");
@@ -15358,7 +15550,10 @@ mod tests {
                 assert!(stats.right() < accounts.left());
                 assert_eq!(stats.y_range(), accounts.y_range());
                 if width > 860.0 {
-                    assert_eq!(stats.y_range(), card("Your music, your playlists").y_range());
+                    assert_eq!(
+                        stats.y_range(),
+                        card("Your music, your playlists").y_range()
+                    );
                 }
             }
         }
@@ -15370,7 +15565,9 @@ mod tests {
         fn position(shapes: &[egui::epaint::ClippedShape], label: &str) -> Pos2 {
             fn find(s: &egui::Shape, label: &str) -> Option<Pos2> {
                 match s {
-                    egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos + vec2(6., 6.)),
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(t.pos + vec2(6., 6.))
+                    }
                     egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, label)),
                     _ => None,
                 }
@@ -19847,23 +20044,62 @@ mod tests {
         app.show_queue_panel = true;
         let ctx = egui::Context::default();
         app.refresh_queue(true);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:c", "spotify:track:d"]);
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:b", "spotify:track:c", "spotify:track:d"]
+        );
         app.set_shuffle(true);
         let mut state = app.local.clone();
         state.shuffle_upcoming = Some(vec![3, 1, 2]);
         app.handle_local(state);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:b", "spotify:track:c"]);
-        app.apply(Action::MoveContextQueueRow { from: 1, to: 0, uri: tracks[1].uri.clone() }, &ctx);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:d", "spotify:track:c"]);
-        app.apply(Action::MoveContextQueueRow { from: 0, to: 2, uri: tracks[1].uri.clone() }, &ctx);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:c", "spotify:track:b"]);
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:d", "spotify:track:b", "spotify:track:c"]
+        );
+        app.apply(
+            Action::MoveContextQueueRow {
+                from: 1,
+                to: 0,
+                uri: tracks[1].uri.clone(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:b", "spotify:track:d", "spotify:track:c"]
+        );
+        app.apply(
+            Action::MoveContextQueueRow {
+                from: 0,
+                to: 2,
+                uri: tracks[1].uri.clone(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:d", "spotify:track:c", "spotify:track:b"]
+        );
         app.set_shuffle(false);
         let mut state = app.local.clone();
         state.shuffle_upcoming = None;
         app.handle_local(state);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:b", "spotify:track:c", "spotify:track:d"]);
-        app.apply(Action::MoveContextQueueRow { from: 2, to: 0, uri: tracks[3].uri.clone() }, &ctx);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:b", "spotify:track:c"]);
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:b", "spotify:track:c", "spotify:track:d"]
+        );
+        app.apply(
+            Action::MoveContextQueueRow {
+                from: 2,
+                to: 0,
+                uri: tracks[3].uri.clone(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:d", "spotify:track:b", "spotify:track:c"]
+        );
         app.backend.shutdown();
     }
 
@@ -19879,13 +20115,28 @@ mod tests {
         app.personal.stats_sync_due = Some(Instant::now());
         app.tick_listening_sync(true);
         assert!(app.stats_request_pending());
-        let reply = |plays| Ok(crate::personal_library::Output::StatsCloud {
-            totals: Some(crate::listening_stats::CloudTotals { plays, ..Default::default() }),
-            uploaded_ms: Some(0),
-        });
+        let reply = |plays| {
+            Ok(crate::personal_library::Output::StatsCloud {
+                totals: Some(crate::listening_stats::CloudTotals {
+                    plays,
+                    ..Default::default()
+                }),
+                uploaded_ms: Some(0),
+            })
+        };
         app.receive_personal(app.personal.next, reply(5));
         assert_eq!(app.personal.stats_cloud.as_ref().unwrap().plays, 5);
-        assert_eq!(app.personal.stats.as_ref().unwrap().1.as_ref().unwrap().plays, 0);
+        assert_eq!(
+            app.personal
+                .stats
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .plays,
+            0
+        );
         app.personal.stats_sync_due = Some(Instant::now());
         app.tick_listening_sync(false);
         assert!(!app.stats_request_pending());
@@ -19932,7 +20183,10 @@ mod tests {
         app.note_account_listening(&now);
         let (_, stats) = app.personal.stats.as_ref().unwrap();
         let stats = stats.as_ref().unwrap();
-        assert_eq!((stats.milliseconds, stats.plays, stats.tracks.len()), (1000, 1, 1));
+        assert_eq!(
+            (stats.milliseconds, stats.plays, stats.tracks.len()),
+            (1000, 1, 1)
+        );
         assert!(app.personal.stats_sample.is_none());
         app.backend.shutdown();
     }
@@ -19973,9 +20227,7 @@ mod tests {
                 |ui| crate::ui::queue::page(&mut app, ui),
             );
             output.textures_delta.clear();
-            output.platform_output
-            .accesskit_update
-            .unwrap()
+            output.platform_output.accesskit_update.unwrap()
         };
         let tree = draw(vec![]);
         let row = |title: &str| {
@@ -20007,7 +20259,10 @@ mod tests {
             .find(|action| matches!(action, Action::MoveContextQueueRow { .. }))
             .expect("drag emits queue reorder");
         app.apply(action, &ctx);
-        assert_eq!(queue_uris(&app).1, ["spotify:track:d", "spotify:track:c", "spotify:track:b"]);
+        assert_eq!(
+            queue_uris(&app).1,
+            ["spotify:track:d", "spotify:track:c", "spotify:track:b"]
+        );
         app.backend.shutdown();
     }
 
@@ -22499,11 +22754,11 @@ mod tests {
 
     #[test]
     fn device_connect_requires_explicit_request_even_with_a_saved_id() {
-        let mut app=test_app("connect-manual");
-        app.device_sync_account_ready=true;
-        app.music_accounts[0].connected=true;
-        app.network_reachable=true;
-        app.settings.device_sync_id=Some(crate::device_sync::Session::new_id());
+        let mut app = test_app("connect-manual");
+        app.device_sync_account_ready = true;
+        app.music_accounts[0].connected = true;
+        app.network_reachable = true;
+        app.settings.device_sync_id = Some(crate::device_sync::Session::new_id());
         app.tick_device_sync(&egui::Context::default());
         assert!(app.device_sync.is_none());
     }
@@ -22518,7 +22773,8 @@ mod tests {
             "revision": 8, "index": 0, "position": 36.0, "updatedAt": 1000, "output":session.id,
             "playing": true, "shuffle": false, "repeat": false, "volume": 80,
             "queue":[{"id":"abcdefghijk","title":"Test","artist":"Test","duration":120.0}]
-        })).unwrap();
+        }))
+        .unwrap();
         session.applied = Some(snapshot.state.clone());
         session.needs_snapshot = false;
         session.simulate_connection(None);
@@ -22526,7 +22782,8 @@ mod tests {
         app.device_sync_account_ready = true;
         app.music_accounts[0].connected = true;
         app.local.track = Some(crate::player::LocalTrack {
-            uri: "vibefy:youtube:abcdefghijk".into(), ..Default::default()
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            ..Default::default()
         });
         app.local.playback = crate::player::Playback::Playing;
         app.tick_device_sync(&ctx);
@@ -22535,8 +22792,12 @@ mod tests {
         app.local.position_ms = 36_944;
         snapshot.state.playing = false;
         snapshot.state.revision += 1;
-        snapshot.state.handoff = Some(serde_json::json!({"device":null,"interrupted":true,"playing":true}));
-        app.device_sync.as_ref().unwrap().simulate_connection(Some(snapshot));
+        snapshot.state.handoff =
+            Some(serde_json::json!({"device":null,"interrupted":true,"playing":true}));
+        app.device_sync
+            .as_ref()
+            .unwrap()
+            .simulate_connection(Some(snapshot));
         app.tick_device_sync(&ctx);
         app.tick_device_sync(&ctx);
         let resume = commands.try_recv().unwrap();
@@ -22555,21 +22816,34 @@ mod tests {
         app.device_sync_account_ready = true;
         app.music_accounts[0].connected = true;
         app.local.track = Some(crate::player::LocalTrack {
-            uri: "vibefy:youtube:abcdefghijk".into(), title: "Example".into(),
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            title: "Example".into(),
             ..Default::default()
         });
         app.local.playback = crate::player::Playback::Paused;
         app.local.position_ms = 25_000;
-        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.background_frame(ui.ctx())
+        })
+        .textures_delta
+        .clear();
         assert!(commands.try_recv().is_err());
 
         app.local.playback = crate::player::Playback::Playing;
-        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.background_frame(ui.ctx())
+        })
+        .textures_delta
+        .clear();
         let start = commands.try_recv().unwrap();
         assert_eq!(start["action"], "start");
         assert_eq!(start["queue"][0]["id"], "abcdefghijk");
         assert_eq!(start["position"], 25.0);
-        ctx.run_ui(egui::RawInput::default(), |ui| app.background_frame(ui.ctx())).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.background_frame(ui.ctx())
+        })
+        .textures_delta
+        .clear();
         assert!(commands.try_recv().is_err());
         app.backend.shutdown();
     }
@@ -22647,11 +22921,18 @@ mod tests {
             let lyrics = button("Lyrics").expect("Lyrics");
             let jam = button("Listen Together").expect("Listen Together in the header");
             let settings = button("Settings").expect("Settings in the header");
-            assert!(jam.y0 >= 0. && jam.y1 < 100., "Jam outside the header at {width}: {jam:?}");
-            assert!(settings.x0 >= 0. && settings.x1 <= jam.x0 && jam.x1 <= f64::from(width),
-                "Jam and Settings must fit without overlapping at {width}: {jam:?}, {settings:?}");
-            assert!(repeat.y0 > jam.y1 && lyrics.y0 > jam.y1 && repeat.x1 <= lyrics.x0,
-                "transport buttons overlap at {width}: {repeat:?}, {lyrics:?}");
+            assert!(
+                jam.y0 >= 0. && jam.y1 < 100.,
+                "Jam outside the header at {width}: {jam:?}"
+            );
+            assert!(
+                settings.x0 >= 0. && settings.x1 <= jam.x0 && jam.x1 <= f64::from(width),
+                "Jam and Settings must fit without overlapping at {width}: {jam:?}, {settings:?}"
+            );
+            assert!(
+                repeat.y0 > jam.y1 && lyrics.y0 > jam.y1 && repeat.x1 <= lyrics.x0,
+                "transport buttons overlap at {width}: {repeat:?}, {lyrics:?}"
+            );
         }
         app.backend.shutdown();
     }
@@ -22671,15 +22952,21 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.));
             for _ in 0..4 {
                 let mut output = ctx.run_ui(
-                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
                     |ui| app.frame_ui(ui),
                 );
                 output.textures_delta.clear();
             }
-            let bounds = ctx.memory(|memory| memory.area_rect(egui::Id::new("listen-together-dialog")))
+            let bounds = ctx
+                .memory(|memory| memory.area_rect(egui::Id::new("listen-together-dialog")))
                 .expect("Jam dialog is visible");
-            assert!(screen.contains_rect(bounds) && bounds.width() <= 492.,
-                "Jam dialog out of bounds at {width}: {bounds:?}");
+            assert!(
+                screen.contains_rect(bounds) && bounds.width() <= 492.,
+                "Jam dialog out of bounds at {width}: {bounds:?}"
+            );
         }
         app.backend.shutdown();
     }

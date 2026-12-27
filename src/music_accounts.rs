@@ -124,7 +124,11 @@ async fn credential(
 ) -> Result<Option<Vec<u8>>> {
     protected_named(config, provider.key().to_owned(), write).await
 }
-pub(crate) async fn protected_named(config: &Path, key: String, write: Option<Option<Vec<u8>>>) -> Result<Option<Vec<u8>>> {
+pub(crate) async fn protected_named(
+    config: &Path,
+    key: String,
+    write: Option<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
     // Keep the guard inside the blocking job: cancelling the async caller must
     // not allow a stale save to finish after Disconnect has deleted the entry.
     static LOCK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
@@ -371,7 +375,8 @@ pub async fn execute(
             name: String::new(),
             playlists: Vec::new(),
             collection: None,
-            imported: Vec::new(), failed: Vec::new(),
+            imported: Vec::new(),
+            failed: Vec::new(),
         });
     }
     if provider == Provider::YouTubeMusic {
@@ -429,7 +434,9 @@ pub async fn execute(
                 removed_source,
                 name,
                 playlists,
-                collection, imported, failed,
+                collection,
+                imported,
+                failed,
             })
         }
         .await;
@@ -459,7 +466,8 @@ pub async fn execute(
             name,
             playlists,
             collection: None,
-            imported: Vec::new(), failed: Vec::new(),
+            imported: Vec::new(),
+            failed: Vec::new(),
         });
     }
     let mut tokens = match &action {
@@ -510,7 +518,8 @@ pub async fn execute(
         name,
         playlists,
         collection,
-        imported: Vec::new(), failed: Vec::new(),
+        imported: Vec::new(),
+        failed: Vec::new(),
     })
 }
 

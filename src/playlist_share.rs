@@ -70,19 +70,28 @@ fn payload(c: &Collection, matches: &BTreeMap<String, String>) -> Result<serde_j
         };
         let title: String = t.title.chars().take(150).collect();
         let artist: String = t.artist_names().chars().take(150).collect();
-        let image = t.cover_url.as_deref().or(t.art_url.as_deref()).filter(|url|url.len() <= 600);
+        let image = t
+            .cover_url
+            .as_deref()
+            .or(t.art_url.as_deref())
+            .filter(|url| url.len() <= 600);
         tracks.push(serde_json::json!({"id":id,"title":title,"artist":artist,"duration":t.duration_ms as f64/1000.0,"image":image}));
-
     }
     let title: String = c.title.chars().take(100).collect();
     let mut value = serde_json::json!({"title":title,"tracks":tracks});
-    if let Some(url) = c.image.as_deref().filter(|url| crate::library_covers::valid(url)) {
+    if let Some(url) = c
+        .image
+        .as_deref()
+        .filter(|url| crate::library_covers::valid(url))
+    {
         value["cover"] = url.into();
     }
     if serde_json::to_vec(&value)?.len() > 2 * 1024 * 1024 {
         if let Some(rows) = value["tracks"].as_array_mut() {
             for row in rows {
-                if let Some(fields) = row.as_object_mut() { fields.remove("image"); }
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("image");
+                }
             }
         }
     }
@@ -321,7 +330,9 @@ pub async fn publish(
         update_snapshot(&c, &context, &mut b, &bytes).await?;
     }
     if !create {
-        return Ok(crate::personal_library::Output::PhoneSynced(BTreeMap::from([(c.source, format!("shared:{}", b.id))])));
+        return Ok(crate::personal_library::Output::PhoneSynced(
+            BTreeMap::from([(c.source, format!("shared:{}", b.id))]),
+        ));
     }
     let url = format!("https://vibefy-neon.vercel.app/share/{}", b.id);
     let qr = Arc::new(qr::render(&url)?);
@@ -367,11 +378,15 @@ pub async fn sync(
         };
         match publish(c, false, false, child).await {
             Ok(crate::personal_library::Output::PhoneSynced(entries)) => keys.extend(entries),
-            Err(error) => {failure.get_or_insert(error);},
-            _ => {},
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+            _ => {}
         }
     }
-    if let Some(error) = failure { return Err(error); }
+    if let Some(error) = failure {
+        return Err(error);
+    }
     Ok(crate::personal_library::Output::PhoneSynced(keys))
 }
 #[cfg(test)]

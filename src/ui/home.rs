@@ -278,7 +278,12 @@ fn music_group(app: &mut App, ui: &mut egui::Ui, all: &[Tile], group: u8) {
             "Import a public Spotify playlist by link."
         });
     }
-    quick_access(app, ui, &mut tiles, if group == 4 { "vibefy" } else { "spotify" });
+    quick_access(
+        app,
+        ui,
+        &mut tiles,
+        if group == 4 { "vibefy" } else { "spotify" },
+    );
     ui.add_space(20.0);
 }
 
@@ -314,7 +319,9 @@ fn youtube_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
         .cloned()
         .collect();
     quick_access(app, ui, &mut saved, "youtube");
-    if saved.is_empty() { ui.small("Choose playlists from the YouTube menu to add them here."); }
+    if saved.is_empty() {
+        ui.small("Choose playlists from the YouTube menu to add them here.");
+    }
 }
 
 fn tile_group(tile: &Tile) -> u8 {
@@ -345,39 +352,83 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for &(key, title) in row {
-                let (rect, click) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click_and_drag());
-                click.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+                let (rect, click) =
+                    ui.allocate_exact_size(vec2(width, 58.0), Sense::click_and_drag());
+                click.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title)
+                });
                 let palette = &app.palette;
                 let accent = palette.accent;
-                ui.painter().rect_filled(rect, 10.0, if click.hovered() {
-                    palette.surface_hover
-                } else if key == "all" { accent.gamma_multiply(0.14) } else { palette.surface });
+                ui.painter().rect_filled(
+                    rect,
+                    10.0,
+                    if click.hovered() {
+                        palette.surface_hover
+                    } else if key == "all" {
+                        accent.gamma_multiply(0.14)
+                    } else {
+                        palette.surface
+                    },
+                );
                 let cover = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
                 let icon = match key {
-                    "all" => Icon::ListMusic, "sessions" => Icon::Headphones,
-                    "stem" => Icon::AudioLines, "cut" => Icon::ListEnd,
-                    "freestyle" => Icon::Mic, "released" => Icon::Disc,
-                    "remaster" => Icon::Sparkles, "acapella" => Icon::Radio, _ => Icon::Music,
+                    "all" => Icon::ListMusic,
+                    "sessions" => Icon::Headphones,
+                    "stem" => Icon::AudioLines,
+                    "cut" => Icon::ListEnd,
+                    "freestyle" => Icon::Mic,
+                    "released" => Icon::Disc,
+                    "remaster" => Icon::Sparkles,
+                    "acapella" => Icon::Radio,
+                    _ => Icon::Music,
                 };
                 let loaded = app.addons.juice_catalog.data.as_ref();
                 let art = loaded.and_then(|catalog| catalog.rows(key).next()?.art_url.as_deref());
                 if art.is_some() {
-                    widgets::paint_cover(ui, palette, art, cover, 7.0, icon, Some(app.backend.art()));
+                    widgets::paint_cover(
+                        ui,
+                        palette,
+                        art,
+                        cover,
+                        7.0,
+                        icon,
+                        Some(app.backend.art()),
+                    );
                 } else {
-                    ui.painter().rect_filled(cover, 7.0, accent.gamma_multiply(0.09));
+                    ui.painter()
+                        .rect_filled(cover, 7.0, accent.gamma_multiply(0.09));
                     theme::paint_icon(ui, icon, cover, 21.0, accent);
                 }
                 let text = ui.painter().with_clip_rect(rect.shrink(5.0));
-                let origin = pos2(cover.right()+10.0, rect.center().y);
-                text.text(origin - vec2(0., if loaded.is_some() {9.} else {0.}),
-                    egui::Align2::LEFT_CENTER, title, theme::semibold(14.0), palette.text);
+                let origin = pos2(cover.right() + 10.0, rect.center().y);
+                text.text(
+                    origin - vec2(0., if loaded.is_some() { 9. } else { 0. }),
+                    egui::Align2::LEFT_CENTER,
+                    title,
+                    theme::semibold(14.0),
+                    palette.text,
+                );
                 if let Some(catalog) = loaded {
-                    text.text(origin + vec2(0.,10.), egui::Align2::LEFT_CENTER,
-                        format!("{} songs", catalog.rows(key).len()), theme::regular(12.), palette.secondary);
+                    text.text(
+                        origin + vec2(0., 10.),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{} songs", catalog.rows(key).len()),
+                        theme::regular(12.),
+                        palette.secondary,
+                    );
                 }
-                tile_drag(app, ui, &click, "juice-catalog", key, categories.iter().map(|item| item.0));
+                tile_drag(
+                    app,
+                    ui,
+                    &click,
+                    "juice-catalog",
+                    key,
+                    categories.iter().map(|item| item.0),
+                );
                 if click.clicked() {
-                    app.actions.push(Action::Open(Page::LocalCollection(format!("juice-catalog:{key}"))));
+                    app.actions.push(Action::Open(Page::LocalCollection(format!(
+                        "juice-catalog:{key}"
+                    ))));
                 }
             }
         });
@@ -418,7 +469,8 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
     widgets::virtual_rows(ui, native.len().div_ceil(columns), 74.0, |ui, row| {
         ui.horizontal(|ui| {
             for p in native.iter().skip(row * columns).take(columns) {
-                let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click_and_drag());
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width, 64.0), Sense::click_and_drag());
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &p.title)
                 });
@@ -456,7 +508,14 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
                         app.palette.text,
                     );
                 }
-                tile_drag(app, ui, &response, "juice-user", &p.id, native.iter().map(|item| item.id.as_str()));
+                tile_drag(
+                    app,
+                    ui,
+                    &response,
+                    "juice-user",
+                    &p.id,
+                    native.iter().map(|item| item.id.as_str()),
+                );
                 let source = format!("https://api.juicevault.xyz/user/playlists/{}", p.id);
                 egui::Popup::context_menu(&response)
                     .frame(widgets::menu_frame(&app.palette))
@@ -620,7 +679,11 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
 }
 
 fn tile_id(tile: &Tile) -> &str {
-    if tile.liked { "liked" } else { tile.uri.as_deref().unwrap_or_default() }
+    if tile.liked {
+        "liked"
+    } else {
+        tile.uri.as_deref().unwrap_or_default()
+    }
 }
 
 fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &mut [Tile], group: &'static str) {
@@ -668,8 +731,12 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &mut [Tile], group: &'s
                     };
                     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
                     let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
-                    if image.is_none() && uri.as_deref().is_some_and(|s|s.starts_with(crate::recommendations::PREFIX)) {
-                        crate::recommendations::paint_mix(ui,cover,name);
+                    if image.is_none()
+                        && uri
+                            .as_deref()
+                            .is_some_and(|s| s.starts_with(crate::recommendations::PREFIX))
+                    {
+                        crate::recommendations::paint_mix(ui, cover, name);
                     } else if *liked {
                         super::sidebar::liked_cover(ui, cover, 6.0);
                     } else {
@@ -727,7 +794,13 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &mut [Tile], group: &'s
                             if context_here {
                                 app.actions.push(Action::TogglePlay);
                             } else if let Page::LocalCollection(source) = page {
-                                if let Some(saved) = app.personal.recommendations.playlist(source).or_else(||app.source_collection(source)).cloned() {
+                                if let Some(saved) = app
+                                    .personal
+                                    .recommendations
+                                    .playlist(source)
+                                    .or_else(|| app.source_collection(source))
+                                    .cloned()
+                                {
                                     app.actions
                                         .push(Action::Addon(crate::addons::Command::Play {
                                             tracks: saved.tracks.clone(),
@@ -1602,7 +1675,14 @@ pub(crate) fn source_menu(app: &mut App, ui: &mut egui::Ui, source: &str, name: 
         return;
     }
 
-    if super::widgets::menu_item(ui,&app.palette,Some(Icon::Copy),"Share to phone · QR") {app.actions.push(Action::Personal(crate::personal_library::Action::PhoneShare{source:source.into(),revoke:false}));}
+    if super::widgets::menu_item(ui, &app.palette, Some(Icon::Copy), "Share to phone · QR") {
+        app.actions.push(Action::Personal(
+            crate::personal_library::Action::PhoneShare {
+                source: source.into(),
+                revoke: false,
+            },
+        ));
+    }
     ui.set_min_width(200.0);
     widgets::playlist_visibility_menu(ui, app, source);
     if widgets::menu_item(ui, &app.palette, Some(Icon::Play), "Open playlist") {

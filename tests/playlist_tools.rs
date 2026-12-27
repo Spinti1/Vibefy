@@ -179,7 +179,9 @@ fn matching_prefers_a_recording_that_credits_the_featured_artist() {
     credited.uri = "vibefy:youtube:zyxwvutsrqp".into();
     credited.artists.push(source.artists[1].clone());
     assert_eq!(
-        playlist_tools::choose_recording(&source, &[candidate, credited.clone()]).unwrap().uri,
+        playlist_tools::choose_recording(&source, &[candidate, credited.clone()])
+            .unwrap()
+            .uri,
         credited.uri
     );
 }
@@ -231,15 +233,48 @@ fn studio_reissues_allow_small_timing_and_remaster_label_differences() {
 
 #[test]
 fn studio_masters_work_in_both_directions_without_accepting_other_editions() {
-    for (name, length) in [("Holy Diver",351000), ("The Last In Line",341000), ("Song 2",195000)] {
-        let source = song("spotify:track:0123456789012345678901",name,"Dio",length,"Album");
-        for suffix in [" (2019 - Remaster)", " - 2022 Remaster", " (Remastered 2011)", " [2008 Remastered Version]"] {
-            let other = song("vibefy:youtube:abcdefghijk",&format!("{name}{suffix}"),"Dio",length+4000,"Album");
-            assert!(playlist_tools::choose_recording(&source,&[other]).is_some(), "{suffix}");
+    for (name, length) in [
+        ("Holy Diver", 351000),
+        ("The Last In Line", 341000),
+        ("Song 2", 195000),
+    ] {
+        let source = song(
+            "spotify:track:0123456789012345678901",
+            name,
+            "Dio",
+            length,
+            "Album",
+        );
+        for suffix in [
+            " (2019 - Remaster)",
+            " - 2022 Remaster",
+            " (Remastered 2011)",
+            " [2008 Remastered Version]",
+        ] {
+            let other = song(
+                "vibefy:youtube:abcdefghijk",
+                &format!("{name}{suffix}"),
+                "Dio",
+                length + 4000,
+                "Album",
+            );
+            assert!(
+                playlist_tools::choose_recording(&source, &[other]).is_some(),
+                "{suffix}"
+            );
         }
         for suffix in [" (Live 2019 Remaster)", " - 2022 Remix", " (Demo)", " 3"] {
-            let other = song("vibefy:youtube:abcdefghijk",&format!("{name}{suffix}"),"Dio",length,"Album");
-            assert!(playlist_tools::choose_recording(&source,&[other]).is_none(), "{suffix}");
+            let other = song(
+                "vibefy:youtube:abcdefghijk",
+                &format!("{name}{suffix}"),
+                "Dio",
+                length,
+                "Album",
+            );
+            assert!(
+                playlist_tools::choose_recording(&source, &[other]).is_none(),
+                "{suffix}"
+            );
         }
     }
 }
@@ -288,18 +323,36 @@ fn substituted_music_rows_keep_the_explicit_original_video_identity() {
         "playlistItemData":{"videoId":"zyxwvutsrqp"},
         "menu":{"menuRenderer":{"topLevelButtons":[{"likeButtonRenderer":{"target":{"videoId":"abcdefghijk"}}}]}}
     });
-    assert_eq!(music_session::playlist_row_video(&row, &desired), Some("abcdefghijk"));
+    assert_eq!(
+        music_session::playlist_row_video(&row, &desired),
+        Some("abcdefghijk")
+    );
     let other = std::collections::HashSet::from(["123456789ab"]);
-    assert_eq!(music_session::playlist_row_video(&row, &other), Some("zyxwvutsrqp"));
+    assert_eq!(
+        music_session::playlist_row_video(&row, &other),
+        Some("zyxwvutsrqp")
+    );
     let unrelated_menu = json!({"playlistItemData":{"videoId":"zyxwvutsrqp"},"menu":{"unrelated":{"videoId":"abcdefghijk"}}});
-    assert_eq!(music_session::playlist_row_video(&unrelated_menu, &desired), Some("zyxwvutsrqp"));
+    assert_eq!(
+        music_session::playlist_row_video(&unrelated_menu, &desired),
+        Some("zyxwvutsrqp")
+    );
 }
 
 #[test]
 fn deleted_playlist_context_is_distinct_from_existing_or_unsupported_pages() {
-    assert!(music_session::missing_playlist_response(&json!({"responseContext":{}})));
-    assert!(music_session::missing_playlist_response(&json!({"responseContext":{},"trackingParams":"redacted","microformat":{}})));
-    for value in [json!({}), json!({"responseContext":{},"contents":{}}), json!({"responseContext":{},"error":{"code":403}}), json!({"responseContext":{},"alerts":[]})] {
+    assert!(music_session::missing_playlist_response(
+        &json!({"responseContext":{}})
+    ));
+    assert!(music_session::missing_playlist_response(
+        &json!({"responseContext":{},"trackingParams":"redacted","microformat":{}})
+    ));
+    for value in [
+        json!({}),
+        json!({"responseContext":{},"contents":{}}),
+        json!({"responseContext":{},"error":{"code":403}}),
+        json!({"responseContext":{},"alerts":[]}),
+    ] {
         assert!(!music_session::missing_playlist_response(&value));
     }
 }

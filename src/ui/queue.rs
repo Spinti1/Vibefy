@@ -504,7 +504,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         let move_slot = reorderable
             .then(|| {
                 let track = egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
-                if track.from.as_ref().is_some_and(|(origin, _)| origin == "queue-context") {
+                if track
+                    .from
+                    .as_ref()
+                    .is_some_and(|(origin, _)| origin == "queue-context")
+                {
                     return None;
                 }
                 if !ui.rect_contains_pointer(section_rect) {
@@ -604,7 +608,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             let slot = queued_len + slot;
             let to = if slot > from { slot - 1 } else { slot };
             (from != to && app.can_move_context_queue_row(from, to)).then_some((
-                from, to, slot, track.items.first()?.uri().to_string(),
+                from,
+                to,
+                slot,
+                track.items.first()?.uri().to_string(),
             ))
         });
         widgets::virtual_rows(ui, count, row_height, |ui, index| {
@@ -617,7 +624,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                 egui::Stroke::new(2.0, palette.accent),
             );
             if queue_drop(ui, rect).is_some() {
-                app.actions.push(Action::MoveContextQueueRow { from, to, uri });
+                app.actions
+                    .push(Action::MoveContextQueueRow { from, to, uri });
             }
         }
     }

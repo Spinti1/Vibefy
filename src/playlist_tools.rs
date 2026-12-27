@@ -58,7 +58,11 @@ pub fn choose_recording(source: &LocalTrack, candidates: &[LocalTrack]) -> Optio
     }
     let reference = Reference {
         title: source.title.clone(),
-        artists: source.artists.iter().map(|artist| artist.name.clone()).collect(),
+        artists: source
+            .artists
+            .iter()
+            .map(|artist| artist.name.clone())
+            .collect(),
         album: source.album.clone(),
         duration_secs: source.duration_ms.div_ceil(1000),
     };
@@ -69,10 +73,14 @@ pub fn choose_recording(source: &LocalTrack, candidates: &[LocalTrack]) -> Optio
             if !crate::addons::valid_video_id(id) || candidate.duration_ms == 0 {
                 return None;
             }
-            let artists = candidate.artists.iter().map(|artist| {
-                let name = norm(&artist.name);
-                name.strip_suffix(" topic").unwrap_or(&name).to_owned()
-            }).collect();
+            let artists = candidate
+                .artists
+                .iter()
+                .map(|artist| {
+                    let name = norm(&artist.name);
+                    name.strip_suffix(" topic").unwrap_or(&name).to_owned()
+                })
+                .collect();
             let recording = Recording {
                 title: Some(candidate.title.clone()),
                 artists: Some(artists),
@@ -86,7 +94,11 @@ pub fn choose_recording(source: &LocalTrack, candidates: &[LocalTrack]) -> Optio
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let (score, best) = scored.first()?;
-    if let Some((second, other)) = scored.iter().skip(1).find(|(_, other)| other.uri != best.uri) {
+    if let Some((second, other)) = scored
+        .iter()
+        .skip(1)
+        .find(|(_, other)| other.uri != best.uri)
+    {
         // The same studio recording is commonly released on an album, single
         // and compilation. Different album names alone do not make it ambiguous.
         let equivalent = best.duration_ms.abs_diff(other.duration_ms) <= 3500;

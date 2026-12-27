@@ -25,7 +25,9 @@ pub struct AppDirs {
 }
 
 fn dirs_home_for_reset() -> std::io::Result<PathBuf> {
-    std::env::home_dir().ok_or_else(|| std::io::Error::other("User profile directory is unavailable"))?.canonicalize()
+    std::env::home_dir()
+        .ok_or_else(|| std::io::Error::other("User profile directory is unavailable"))?
+        .canonicalize()
 }
 
 fn legacy_dirs() -> Option<AppDirs> {
@@ -231,44 +233,77 @@ impl AppDirs {
         match fs::symlink_metadata(&marker) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
-            Ok(meta) if !meta.is_file() || linked(&meta) || meta.len() != Self::RESET_CONTENT.len() as u64 => {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid reset request"));
+            Ok(meta)
+                if !meta.is_file()
+                    || linked(&meta)
+                    || meta.len() != Self::RESET_CONTENT.len() as u64 =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid reset request",
+                ));
             }
             Ok(_) => {}
         }
         if fs::read(&marker)? != Self::RESET_CONTENT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid reset request"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid reset request",
+            ));
         }
         let mut roots = std::collections::BTreeSet::new();
         for path in [&self.config, &self.state, &self.cache] {
             let metadata = fs::symlink_metadata(path)?;
             if linked(&metadata) || !metadata.is_dir() {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Cannot reset a redirected profile directory"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Cannot reset a redirected profile directory",
+                ));
             }
             roots.insert(path.canonicalize()?);
         }
         let state = self.state.canonicalize()?;
         let exe = std::env::current_exe()?.canonicalize()?;
         let home = dirs_home_for_reset()?;
-        if roots.iter().any(|root| root.parent().is_none() || exe.starts_with(root) || home.starts_with(root)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Cannot reset outside the app profile"));
+        if roots
+            .iter()
+            .any(|root| root.parent().is_none() || exe.starts_with(root) || home.starts_with(root))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Cannot reset outside the app profile",
+            ));
         }
-        if roots.iter().any(|root| roots.iter().any(|other| other != root && root.starts_with(other))) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Cannot reset overlapping profile directories"));
+        if roots.iter().any(|root| {
+            roots
+                .iter()
+                .any(|other| other != root && root.starts_with(other))
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Cannot reset overlapping profile directories",
+            ));
         }
         crate::credentials::delete_profile_grants(&self.state).map_err(io::Error::other)?;
         for root in roots {
             for entry in fs::read_dir(&root)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                if root == state && (name == Self::RESET_PENDING || name == "instance" || name == "vibefy-migration-v1") {
+                if root == state
+                    && (name == Self::RESET_PENDING
+                        || name == "instance"
+                        || name == "vibefy-migration-v1")
+                {
                     continue;
                 }
                 let path = entry.path();
                 let metadata = fs::symlink_metadata(&path)?;
                 if metadata.is_dir() && !linked(&metadata) {
                     if !path.canonicalize()?.starts_with(&root) {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "Profile entry escapes app data"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Profile entry escapes app data",
+                        ));
                     }
                     fs::remove_dir_all(&path)?;
                 } else if metadata.is_dir() {
@@ -278,7 +313,10 @@ impl AppDirs {
                 }
             }
         }
-        fastframe_file::write(&self.state.join("vibefy-migration-v1"), b"Fresh Vibefy profile\n")?;
+        fastframe_file::write(
+            &self.state.join("vibefy-migration-v1"),
+            b"Fresh Vibefy profile\n",
+        )?;
         fs::remove_file(marker)
     }
 

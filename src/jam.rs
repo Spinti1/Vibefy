@@ -125,8 +125,17 @@ fn relay_track(mut t: LocalTrack) -> Option<LocalTrack> {
         .into_iter()
         .filter_map(|v| v.as_deref())
         .find_map(public_cover_url)
-        .or_else(|| juice.then(|| format!("https://api.juicevault.xyz/cdn/music/covers/{}", &t.uri[18..])))
-        .or_else(|| youtube.then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", &t.uri[15..])));
+        .or_else(|| {
+            juice.then(|| {
+                format!(
+                    "https://api.juicevault.xyz/cdn/music/covers/{}",
+                    &t.uri[18..]
+                )
+            })
+        })
+        .or_else(|| {
+            youtube.then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", &t.uri[15..]))
+        });
     t.cover_url = cover;
     t.art_url = None;
     t.art_small_url = None;
@@ -210,7 +219,8 @@ impl Shared {
         })
     }
     fn live_queue(state: &crate::player::LocalState) -> Vec<(usize, LocalTrack)> {
-        state.upcoming_indices()
+        state
+            .upcoming_indices()
             .filter_map(|index| relay_track(state.queue_tracks[index].clone()).map(|t| (index, t)))
             .take(40)
             .collect()
@@ -407,9 +417,16 @@ impl Session {
 
     pub fn add_many(&self, tracks: impl IntoIterator<Item = LocalTrack>) -> usize {
         let mut s = self.shared.lock().unwrap();
-        if !s.connected { return 0; }
+        if !s.connected {
+            return 0;
+        }
         let before = s.outgoing.len();
-        s.outgoing.extend(tracks.into_iter().filter_map(relay_track).take(100usize.saturating_sub(before)));
+        s.outgoing.extend(
+            tracks
+                .into_iter()
+                .filter_map(relay_track)
+                .take(100usize.saturating_sub(before)),
+        );
         s.outgoing.len() - before
     }
 }
@@ -503,8 +520,12 @@ fn connected(
                 let mut s = shared.lock().unwrap();
                 (
                     token.is_some().then(|| s.host_packet()),
-                    if s.outgoing.is_empty() || last_add.elapsed() < Duration::from_secs(2) { Vec::new() }
-                    else { let count = s.outgoing.len().min(12); s.outgoing.drain(..count).collect() },
+                    if s.outgoing.is_empty() || last_add.elapsed() < Duration::from_secs(2) {
+                        Vec::new()
+                    } else {
+                        let count = s.outgoing.len().min(12);
+                        s.outgoing.drain(..count).collect()
+                    },
                     if s.controls.is_empty() {
                         None
                     } else {
@@ -534,7 +555,9 @@ fn connected(
                     } else {
                         json!({"type":"add_many","tracks":tracks}).to_string()
                     };
-                    if data.len() <= 23_000 { break data; }
+                    if data.len() <= 23_000 {
+                        break data;
+                    }
                     let track = tracks.pop().context("Jam addition too large")?;
                     shared.lock().unwrap().outgoing.insert(0, track);
                 };
@@ -823,7 +846,10 @@ mod release_update_tests {
             cover_url: Some("https://attacker.invalid/pixel".into()),
             ..Default::default()
         };
-        assert_eq!(relay_track(track.clone()).unwrap().cover_url.as_deref(),Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"));
+        assert_eq!(
+            relay_track(track.clone()).unwrap().cover_url.as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
         let cover = "https://api.juicevault.xyz/cdn/covers/example.webp";
         assert_eq!(
             relay_track(LocalTrack {

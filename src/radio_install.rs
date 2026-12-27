@@ -17,9 +17,15 @@ pub fn default_root() -> Option<std::path::PathBuf> {
 // The Bogdy launcher's shared mods directory is not the engine's ASI directory.
 // Follow the selected version in the custom library first, then the default.
 fn engine(dir: &Path) -> bool {
-    ["victory-amd.exe", "victory.exe", "vodka.exe", "vodka-znver5.exe", "larpcity.exe"]
-        .iter()
-        .any(|name| dir.join(name).is_file())
+    [
+        "victory-amd.exe",
+        "victory.exe",
+        "vodka.exe",
+        "vodka-znver5.exe",
+        "larpcity.exe",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
 }
 fn named(dir: &Path, name: &str) -> bool {
     dir.file_name()

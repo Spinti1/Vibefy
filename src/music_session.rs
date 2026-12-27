@@ -41,9 +41,15 @@ pub fn playlist_row_video<'a>(row: &'a Value, desired: &HashSet<&str>) -> Option
     if desired.contains(video) {
         return Some(video);
     }
-    if let Some(buttons) = row.pointer("/menu/menuRenderer/topLevelButtons").and_then(Value::as_array) {
+    if let Some(buttons) = row
+        .pointer("/menu/menuRenderer/topLevelButtons")
+        .and_then(Value::as_array)
+    {
         for button in buttons {
-            if let Some(original) = button.pointer("/likeButtonRenderer/target/videoId").and_then(Value::as_str) {
+            if let Some(original) = button
+                .pointer("/likeButtonRenderer/target/videoId")
+                .and_then(Value::as_str)
+            {
                 if crate::addons::valid_video_id(original) && desired.contains(original) {
                     return Some(original);
                 }
@@ -72,7 +78,12 @@ fn find_section<'a>(value: &'a Value, key: &str, depth: usize) -> Option<&'a Val
 pub fn missing_playlist_response(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.get("responseContext").is_some_and(Value::is_object)
-            && object.keys().all(|key| matches!(key.as_str(), "responseContext" | "trackingParams" | "microformat"))
+            && object.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "responseContext" | "trackingParams" | "microformat"
+                )
+            })
     })
 }
 
@@ -255,7 +266,9 @@ impl Session {
     }
 
     pub(crate) fn stats_google_ready(&self) -> bool {
-        self.google.as_ref().is_some_and(crate::google_youtube::Session::stats_google_ready)
+        self.google
+            .as_ref()
+            .is_some_and(crate::google_youtube::Session::stats_google_ready)
     }
 
     pub(crate) async fn stats_token(&self, proxy: &ProxyConfig) -> Result<Option<(&str, String)>> {
@@ -543,7 +556,14 @@ impl Session {
     pub async fn identity(&self, proxy: &ProxyConfig) -> Result<(String, String)> {
         if let Some(google) = &self.google {
             let (channel, name) = google.identity(proxy).await?;
-            return Ok((if self.account.is_empty() { channel } else { self.account.clone() }, name));
+            return Ok((
+                if self.account.is_empty() {
+                    channel
+                } else {
+                    self.account.clone()
+                },
+                name,
+            ));
         }
         let value = self
             .post(
@@ -666,22 +686,53 @@ impl Session {
         );
         Ok(())
     }
-    pub async fn move_video(&self, proxy: &ProxyConfig, playlist: &str, song: &str, anchor: &str, down: bool) -> Result<()> {
-        self.google.as_ref().context("Connect with Google to change the order on YouTube.")?
-            .move_video(proxy, playlist, song, anchor, down).await
+    pub async fn move_video(
+        &self,
+        proxy: &ProxyConfig,
+        playlist: &str,
+        song: &str,
+        anchor: &str,
+        down: bool,
+    ) -> Result<()> {
+        self.google
+            .as_ref()
+            .context("Connect with Google to change the order on YouTube.")?
+            .move_video(proxy, playlist, song, anchor, down)
+            .await
     }
 
-    pub async fn remove_video(&self, proxy: &ProxyConfig, playlist: &str, video: &str) -> Result<()> {
-        ensure!(valid_playlist_id(playlist) && crate::addons::valid_video_id(video), "Invalid YouTube playlist item");
-        if let Some(google) = &self.google { return google.remove_video(proxy, playlist, video).await; }
-        let rows = self.managed_rows(proxy, playlist, &[video.to_owned()]).await?;
+    pub async fn remove_video(
+        &self,
+        proxy: &ProxyConfig,
+        playlist: &str,
+        video: &str,
+    ) -> Result<()> {
+        ensure!(
+            valid_playlist_id(playlist) && crate::addons::valid_video_id(video),
+            "Invalid YouTube playlist item"
+        );
+        if let Some(google) = &self.google {
+            return google.remove_video(proxy, playlist, video).await;
+        }
+        let rows = self
+            .managed_rows(proxy, playlist, &[video.to_owned()])
+            .await?;
         let actions: Vec<_> = rows.into_iter().filter(|(id, _)| id == video)
             .map(|(id,set)| json!({"action":"ACTION_REMOVE_VIDEO","removedVideoId":id,"setVideoId":set})).collect();
         let client = Self::client(proxy)?;
         for chunk in actions.chunks(50) {
-            let response = self.post(&client,"browse/edit_playlist",
-                json!({"playlistId":playlist,"actions":chunk}),None).await?;
-            ensure!(response["status"].as_str()==Some("STATUS_SUCCEEDED"),Failure::Unconfirmed);
+            let response = self
+                .post(
+                    &client,
+                    "browse/edit_playlist",
+                    json!({"playlistId":playlist,"actions":chunk}),
+                    None,
+                )
+                .await?;
+            ensure!(
+                response["status"].as_str() == Some("STATUS_SUCCEEDED"),
+                Failure::Unconfirmed
+            );
         }
         Ok(())
     }
@@ -820,14 +871,27 @@ impl Session {
         // Copy updates are additions-only. Songs added on YouTube, their order
         // and existing occurrences remain untouched.
         let present: HashSet<_> = result.iter().map(|(video, _)| video.as_str()).collect();
-        ensure!(desired.iter().all(|video| present.contains(video.as_str())), Failure::Unconfirmed);
+        ensure!(
+            desired.iter().all(|video| present.contains(video.as_str())),
+            Failure::Unconfirmed
+        );
         Ok(())
     }
-    async fn managed_rows(&self, proxy: &ProxyConfig, id: &str, desired: &[String]) -> Result<Vec<(String, String)>> {
+    async fn managed_rows(
+        &self,
+        proxy: &ProxyConfig,
+        id: &str,
+        desired: &[String],
+    ) -> Result<Vec<(String, String)>> {
         if let Some(google) = &self.google {
             return google.playlist_rows(proxy, id).await;
         }
-        fn rows(value: &Value, result: &mut Vec<(String, String)>, desired: &HashSet<&str>, depth: usize) -> Result<()> {
+        fn rows(
+            value: &Value,
+            result: &mut Vec<(String, String)>,
+            desired: &HashSet<&str>,
+            depth: usize,
+        ) -> Result<()> {
             ensure!(depth <= 60, "Unsupported playlist response");
             if let Some(row) = value.get("musicResponsiveListItemRenderer") {
                 let data = &row["playlistItemData"];

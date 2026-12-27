@@ -67,8 +67,15 @@ fn explicit_library_import_keeps_user_recordings_duplicates_and_large_pages() {
     }});
     let response = serde_json::json!({"contents":[row.clone(),row.clone()]});
     let catalog = spotifast::music::parse_browse(&response).unwrap();
-    assert_eq!(catalog.entries.len(), 2, "album browse preserves row positions");
-    assert_eq!(catalog.entries[0].track.as_ref().unwrap().uri, "vibefy:youtube:abcdefghijk");
+    assert_eq!(
+        catalog.entries.len(),
+        2,
+        "album browse preserves row positions"
+    );
+    assert_eq!(
+        catalog.entries[0].track.as_ref().unwrap().uri,
+        "vibefy:youtube:abcdefghijk"
+    );
     let rows = vec![row; 150];
     let response = serde_json::json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":rows,"continuations":[{"nextContinuationData":{"continuation":"next-page"}}]}}});
     let imported = spotifast::music::parse_library_browse(&response).unwrap();

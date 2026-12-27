@@ -100,15 +100,25 @@ impl State {
             self.push(e);
         }
     }
-    pub fn note(&mut self, now: &NowPlaying, seq: u64, elapsed: u64, searched: bool, recording: Option<&str>) {
+    pub fn note(
+        &mut self,
+        now: &NowPlaying,
+        seq: u64,
+        elapsed: u64,
+        searched: bool,
+        recording: Option<&str>,
+    ) {
         if !self.active() {
             return;
         }
         if self.current.as_ref().is_none_or(|(s, _, e)| {
-            *s != seq || !e["song"].as_str().is_some_and(|id| {
-                now.uri.strip_prefix("vibefy:youtube:") == Some(id)
-                    || id.strip_prefix("spotify:").is_some_and(|key| now.uri.strip_prefix("spotify:track:") == Some(key))
-            })
+            *s != seq
+                || !e["song"].as_str().is_some_and(|id| {
+                    now.uri.strip_prefix("vibefy:youtube:") == Some(id)
+                        || id
+                            .strip_prefix("spotify:")
+                            .is_some_and(|key| now.uri.strip_prefix("spotify:track:") == Some(key))
+                })
         }) {
             if let Some((_, _, e)) = self.current.take() {
                 self.push(e)
@@ -133,7 +143,10 @@ impl State {
         *ms += elapsed;
         e["seconds"] = json!(*ms / 1000);
         e["position"] = json!(now.position_ms / 1000);
-        if before / 60000 != *ms / 60000 || (before < 30000 && *ms >= 30000) || (before < 5000 && *ms >= 5000) {
+        if before / 60000 != *ms / 60000
+            || (before < 30000 && *ms >= 30000)
+            || (before < 5000 && *ms >= 5000)
+        {
             let item = e.clone();
             self.push(item);
         }
@@ -233,7 +246,8 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                 state.data = data;
                 state.rebuild_playlists();
                 let empty = state.data["mixes"].as_array().is_none_or(Vec::is_empty);
-                state.refresh = Some(now + Duration::from_secs(if empty {300} else {21600})).max(state.allowed_at);
+                state.refresh = Some(now + Duration::from_secs(if empty { 300 } else { 21600 }))
+                    .max(state.allowed_at);
             }
             state.warning = false;
         } else {
@@ -269,7 +283,11 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
             if force || hinted || state.dirty || state.check_at.is_none_or(|at| at <= now) {
                 state.dirty = false;
                 let mut read = json!({"cmd":"read"});
-                if !force && state.data["mixes"].as_array().is_some_and(|m| !m.is_empty()) {
+                if !force
+                    && state.data["mixes"]
+                        .as_array()
+                        .is_some_and(|m| !m.is_empty())
+                {
                     read["known"] = json!(state.data["revision"].as_u64().unwrap_or_default());
                 }
                 state.schedule(read);
@@ -294,14 +312,14 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
 }
 
 pub(crate) fn available(app: &App) -> bool {
-    app.stats_profile_ready() && app.personal.stats_google_ready
+    app.stats_profile_ready()
+        && app.personal.stats_google_ready
         && app.personal.scope == app.personal.recommendations.scope
 }
 
 pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
     let s = &mut app.personal.recommendations;
     ui.horizontal_wrapped(|ui| {
-
         if s.data.is_object() && ui.small_button("Mix privacy").clicked() {
             s.options = !s.options;
         }
@@ -313,49 +331,52 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     if s.options {
-        let mut open=true;
-        egui::Window::new("Recommendation privacy").open(&mut open).vscroll(true).show(ui.ctx(),|ui| {
-        let mut private = s.data["prefs"]["private"] == true;
-        let mut disabled = s.data["prefs"]["disabled"] == true;
-        let changed = ui.checkbox(&mut private, "Private listening").changed()
-            | ui.checkbox(&mut disabled, "Disable recommendations")
-                .changed();
-        if ui.button("Save preferences").clicked() || changed {
-            let prefs = json!({"private":private,"disabled":disabled});
-            s.current = None;
-            s.data["prefs"] = prefs.clone();
-            s.schedule(json!({"cmd":"prefs","prefs":prefs}));
-        }
-        if ui
-            .button(if s.confirm {
-                "Confirm reset of recommendation history"
-            } else {
-                "Reset profile"
-            })
-            .clicked()
-        {
-            if s.confirm {
-                s.current = None;
-                s.schedule(json!({"cmd":"reset"}));
-            }
-            s.confirm = !s.confirm;
-        }
-        for item in s.data["recent"].as_array().cloned().unwrap_or_default() {
-            ui.horizontal(|ui| {
-                if ui.small_button("Exclude").clicked() {
-                    if s.current.as_ref().is_some_and(|(_, _, e)| {
-                        e["id"].as_str().map(|x| x.replace("-", ""))
-                            == item["id"].as_str().map(|x| x.replace("-", ""))
-                    }) {
-                        s.current = None;
-                    }
-                    s.schedule(json!({"cmd":"exclude","id":item["id"]}));
+        let mut open = true;
+        egui::Window::new("Recommendation privacy")
+            .open(&mut open)
+            .vscroll(true)
+            .show(ui.ctx(), |ui| {
+                let mut private = s.data["prefs"]["private"] == true;
+                let mut disabled = s.data["prefs"]["disabled"] == true;
+                let changed = ui.checkbox(&mut private, "Private listening").changed()
+                    | ui.checkbox(&mut disabled, "Disable recommendations")
+                        .changed();
+                if ui.button("Save preferences").clicked() || changed {
+                    let prefs = json!({"private":private,"disabled":disabled});
+                    s.current = None;
+                    s.data["prefs"] = prefs.clone();
+                    s.schedule(json!({"cmd":"prefs","prefs":prefs}));
                 }
-                ui.label(item["title"].as_str().unwrap_or_default());
+                if ui
+                    .button(if s.confirm {
+                        "Confirm reset of recommendation history"
+                    } else {
+                        "Reset profile"
+                    })
+                    .clicked()
+                {
+                    if s.confirm {
+                        s.current = None;
+                        s.schedule(json!({"cmd":"reset"}));
+                    }
+                    s.confirm = !s.confirm;
+                }
+                for item in s.data["recent"].as_array().cloned().unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Exclude").clicked() {
+                            if s.current.as_ref().is_some_and(|(_, _, e)| {
+                                e["id"].as_str().map(|x| x.replace("-", ""))
+                                    == item["id"].as_str().map(|x| x.replace("-", ""))
+                            }) {
+                                s.current = None;
+                            }
+                            s.schedule(json!({"cmd":"exclude","id":item["id"]}));
+                        }
+                        ui.label(item["title"].as_str().unwrap_or_default());
+                    });
+                }
             });
-        }
-        });
-        s.options=open;
+        s.options = open;
     }
     if s.data["prefs"]["disabled"] == true {
         ui.small("Recommendations paused");
@@ -363,18 +384,41 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-pub(crate) fn paint_mix(ui:&egui::Ui, rect:egui::Rect, name:&str) {
-    let seed=name.bytes().fold(0usize,|h,c|(h*31+c as usize)%360);
-    let color=|h:usize,v:f32| egui::Color32::from(egui::ecolor::Hsva::new((h%360) as f32/360.,0.78,v,1.));
-    let p=ui.painter_at(rect);
-    let w=rect.width();
-    p.rect_filled(rect,6.,color(seed+75,0.42));
-    let center=rect.min+egui::vec2(w*0.76,w*0.22);
+pub(crate) fn paint_mix(ui: &egui::Ui, rect: egui::Rect, name: &str) {
+    let seed = name
+        .bytes()
+        .fold(0usize, |h, c| (h * 31 + c as usize) % 360);
+    let color = |h: usize, v: f32| {
+        egui::Color32::from(egui::ecolor::Hsva::new(
+            (h % 360) as f32 / 360.,
+            0.78,
+            v,
+            1.,
+        ))
+    };
+    let p = ui.painter_at(rect);
+    let w = rect.width();
+    p.rect_filled(rect, 6., color(seed + 75, 0.42));
+    let center = rect.min + egui::vec2(w * 0.76, w * 0.22);
     for i in 0..14 {
-        p.circle_stroke(center,w*(0.1+i as f32*0.043),egui::Stroke::new(w*0.022,color(seed+i*3,0.96)));
+        p.circle_stroke(
+            center,
+            w * (0.1 + i as f32 * 0.043),
+            egui::Stroke::new(w * 0.022, color(seed + i * 3, 0.96)),
+        );
     }
-    let initials:String=name.split_whitespace().filter_map(|s|s.chars().next()).take(3).collect();
-    p.text(rect.left_bottom()+egui::vec2(w*0.06,-w*0.04),egui::Align2::LEFT_BOTTOM,initials,egui::FontId::proportional(w*0.32),egui::Color32::WHITE);
+    let initials: String = name
+        .split_whitespace()
+        .filter_map(|s| s.chars().next())
+        .take(3)
+        .collect();
+    p.text(
+        rect.left_bottom() + egui::vec2(w * 0.06, -w * 0.04),
+        egui::Align2::LEFT_BOTTOM,
+        initials,
+        egui::FontId::proportional(w * 0.32),
+        egui::Color32::WHITE,
+    );
 }
 
 pub(crate) const PREFIX: &str = "made-for-you:";
@@ -382,27 +426,51 @@ pub(crate) const PREFIX: &str = "made-for-you:";
 impl State {
     fn rebuild_playlists(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.playlists = self.data["mixes"].as_array().into_iter().flatten().map(|mix| {
-            let title = mix["name"].as_str().unwrap_or_default().to_owned();
-            let key = egui::Id::new((&self.scope, &title)).value();
-            let tracks = mix["tracks"].as_array().into_iter().flatten().filter_map(|v| {
-                serde_json::from_value::<crate::device_sync::Track>(v.clone()).ok()?.playback()
-            }).collect();
-            crate::addons::Collection {
-                title, tracks, source: format!("{PREFIX}{key:x}"),
-                owner: Some("Made For You".into()), image: mix["tracks"].as_array().into_iter().flatten()
-                    .filter_map(|track| track["image"].as_str()).find(|url| crate::addons::safe_art_url(url)).map(str::to_owned),
-            }
-        }).collect();
+        self.playlists = self.data["mixes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|mix| {
+                let title = mix["name"].as_str().unwrap_or_default().to_owned();
+                let key = egui::Id::new((&self.scope, &title)).value();
+                let tracks = mix["tracks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| {
+                        serde_json::from_value::<crate::device_sync::Track>(v.clone())
+                            .ok()?
+                            .playback()
+                    })
+                    .collect();
+                crate::addons::Collection {
+                    title,
+                    tracks,
+                    source: format!("{PREFIX}{key:x}"),
+                    owner: Some("Made For You".into()),
+                    image: mix["tracks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|track| track["image"].as_str())
+                        .find(|url| crate::addons::safe_art_url(url))
+                        .map(str::to_owned),
+                }
+            })
+            .collect();
     }
 
     #[cfg(windows)]
-    pub(crate) fn radio_lists(&self)->impl Iterator<Item=&crate::addons::Collection>{
-        self.playlists.iter().filter(|_| self.data["prefs"]["disabled"]!=true)
+    pub(crate) fn radio_lists(&self) -> impl Iterator<Item = &crate::addons::Collection> {
+        self.playlists
+            .iter()
+            .filter(|_| self.data["prefs"]["disabled"] != true)
     }
 
     pub(crate) fn playlist(&self, source: &str) -> Option<&crate::addons::Collection> {
-        if !source.starts_with(PREFIX) || self.data["prefs"]["disabled"] == true { return None; }
+        if !source.starts_with(PREFIX) || self.data["prefs"]["disabled"] == true {
+            return None;
+        }
         self.playlists.iter().find(|list| list.source == source)
     }
 
@@ -429,7 +497,10 @@ mod tests {
     use super::*;
     #[test]
     fn mix_pages_follow_names_and_stay_scoped_to_the_account() {
-        let mut state = State { scope: Some("first".into()), ..Default::default() };
+        let mut state = State {
+            scope: Some("first".into()),
+            ..Default::default()
+        };
         state.data = json!({"mixes":[{"name":"On Repeat","tracks":[
             {"id":"abcdefghijk","title":"Title","artist":"Artist","duration":130}
         ]},{"name":"Daily Mix","tracks":[]}]});
@@ -437,7 +508,10 @@ mod tests {
         let source = state.playlists[0].source.clone();
         state.data["mixes"].as_array_mut().unwrap().reverse();
         state.rebuild_playlists();
-        assert_eq!(state.playlist(&source).unwrap().tracks[0].uri,"vibefy:youtube:abcdefghijk");
+        assert_eq!(
+            state.playlist(&source).unwrap().tracks[0].uri,
+            "vibefy:youtube:abcdefghijk"
+        );
         state.scope = Some("second".into());
         state.rebuild_playlists();
         assert!(state.playlist(&source).is_none());

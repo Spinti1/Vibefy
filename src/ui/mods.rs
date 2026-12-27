@@ -55,14 +55,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 || id.name().to_lowercase().contains(&filter)
                 || id.description().to_lowercase().contains(&filter)
         })
-        .map(Entry::Module).collect();
+        .map(Entry::Module)
+        .collect();
     if filter.is_empty() || "unreleased world artist catalogue recent tracks".contains(&filter) {
         visible.insert(visible.len().min(1), Entry::World);
     }
     #[cfg(windows)]
-    for cuts in [false,true] {
+    for cuts in [false, true] {
         let (name, description) = crate::game_radio::details(cuts);
-        if format!("{name} {description} game controller").to_lowercase().contains(&filter) {
+        if format!("{name} {description} game controller")
+            .to_lowercase()
+            .contains(&filter)
+        {
             visible.push(Entry::Radio(cuts));
         }
     }
@@ -103,7 +107,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     super::unreleased_world::catalogue(app, ui.ctx());
     #[cfg(windows)]
-    crate::game_radio::installer(app,ui.ctx());
+    crate::game_radio::installer(app, ui.ctx());
     if let Some(id) = app.addons.settings_open {
         if app.settings.addons.installed.contains(&id) {
             let mut open = true;
@@ -240,7 +244,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn card_frame(ui: &mut egui::Ui, palette: theme::Palette, width: f32, icon: Icon, name: &str, description: &str, status: &str, active: bool, buttons: impl FnOnce(&mut egui::Ui)) {
+fn card_frame(
+    ui: &mut egui::Ui,
+    palette: theme::Palette,
+    width: f32,
+    icon: Icon,
+    name: &str,
+    description: &str,
+    status: &str,
+    active: bool,
+    buttons: impl FnOnce(&mut egui::Ui),
+) {
     Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -263,15 +277,11 @@ fn card_frame(ui: &mut egui::Ui, palette: theme::Palette, width: f32, icon: Icon
                                 .font(theme::bold(17.0))
                                 .color(palette.text),
                         );
-                        ui.label(
-                            egui::RichText::new(status)
-                            .size(11.0)
-                            .color(if active {
-                                palette.accent
-                            } else {
-                                palette.secondary
-                            }),
-                        );
+                        ui.label(egui::RichText::new(status).size(11.0).color(if active {
+                            palette.accent
+                        } else {
+                            palette.secondary
+                        }));
                     });
                 });
             });
@@ -298,9 +308,19 @@ fn radio_card(app: &mut App, ui: &mut egui::Ui, cuts: bool, width: f32) {
     let active = crate::game_radio::enabled(app, cuts);
     let icon = if cuts { Icon::Disc } else { Icon::Radio };
     let status = crate::game_radio::status(app, cuts);
-    card_frame(ui, app.palette, width, icon, name, description, status, active, |ui| {
-        crate::game_radio::buttons(app, ui, cuts);
-    });
+    card_frame(
+        ui,
+        app.palette,
+        width,
+        icon,
+        name,
+        description,
+        status,
+        active,
+        |ui| {
+            crate::game_radio::buttons(app, ui, cuts);
+        },
+    );
 }
 
 fn card(app: &mut App, ui: &mut egui::Ui, id: Id, width: f32) {
@@ -315,10 +335,29 @@ fn card(app: &mut App, ui: &mut egui::Ui, id: Id, width: f32) {
         Id::WaveLink | Id::Vivy => Icon::AudioLines,
         _ => Icon::Sparkles,
     };
-    let status = if busy { "Downloading…" } else if pending { "Installed · reload to activate" }
-        else if missing { "Download required" } else if active { "Enabled" }
-        else if installed { "Installed · disabled" } else { "Available to install" };
-    card_frame(ui, palette, width, icon, id.name(), id.description(), status, active, |ui| {
+    let status = if busy {
+        "Downloading…"
+    } else if pending {
+        "Installed · reload to activate"
+    } else if missing {
+        "Download required"
+    } else if active {
+        "Enabled"
+    } else if installed {
+        "Installed · disabled"
+    } else {
+        "Available to install"
+    };
+    card_frame(
+        ui,
+        palette,
+        width,
+        icon,
+        id.name(),
+        id.description(),
+        status,
+        active,
+        |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if missing {
@@ -380,7 +419,8 @@ fn card(app: &mut App, ui: &mut egui::Ui, id: Id, width: f32) {
                         .wrap(),
                 );
             }
-        });
+        },
+    );
 }
 
 fn controls(app: &mut App, ui: &mut egui::Ui, id: Id) {

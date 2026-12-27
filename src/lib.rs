@@ -4,17 +4,6 @@ pub mod account_cache;
 pub mod addons;
 pub mod api;
 pub mod app;
-mod offline_audio;
-#[cfg(windows)]
-mod discord_presence;
-mod crossfade;
-pub mod juice_catalog;
-#[cfg(windows)]
-mod game_radio;
-#[cfg(windows)]
-pub mod radio_tablet;
-#[cfg(windows)]
-mod radio_install;
 #[cfg(target_os = "linux")]
 pub mod appearance;
 pub mod audio_match;
@@ -26,23 +15,28 @@ pub mod backend;
 pub mod bidi;
 pub mod cast;
 pub mod credentials;
+mod crossfade;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod device_history;
+#[cfg(windows)]
+mod discord_presence;
 pub mod emoji;
 pub mod eq;
+#[cfg(windows)]
+mod game_radio;
 pub mod google_youtube;
 pub mod history;
-mod listening_stats;
-mod recommendations;
-pub mod nearby;
 pub mod http;
 pub mod i18n;
 pub mod images;
 pub mod jam;
+pub mod juice_catalog;
+pub mod library_covers;
 pub mod liked;
 pub mod limiter;
 pub mod link;
+mod listening_stats;
 pub mod local_tags;
 pub mod lyrics;
 #[cfg(target_os = "macos")]
@@ -59,34 +53,40 @@ pub mod mod_packages;
 pub mod mod_tempo;
 pub mod model;
 pub mod motion;
-pub mod library_covers;
 pub mod music;
+pub mod music_accounts;
 #[path = "music/lookup.rs"]
 pub mod music_lookup;
-pub mod music_accounts;
 pub mod music_session;
+pub mod nearby;
 pub mod new_releases;
 pub mod notch;
 mod oauth_transport;
+mod offline_audio;
 pub mod opener;
 pub mod paths;
 pub mod personal_library;
 pub mod playlist_backup;
+#[cfg(windows)]
+mod radio_install;
+#[cfg(windows)]
+pub mod radio_tablet;
+mod recommendations;
 
 pub mod peek;
 pub mod player;
-mod progressive_audio;
-mod recording_signal;
 pub mod playlist_cover;
-pub mod playlist_share;
 pub mod playlist_outbox;
 mod playlist_recovery;
+pub mod playlist_share;
 pub mod playlist_tools;
 mod playlist_visibility;
 pub mod power;
 pub mod prerelease;
+mod progressive_audio;
 pub mod public_spotify;
 pub mod recording_match;
+mod recording_signal;
 pub mod resample;
 pub mod search;
 pub mod session_reads;

@@ -194,17 +194,30 @@ impl App {
         if !crate::music::valid_browse_id(&id) {
             return;
         }
-        let entry = self.search.music.results.entries.iter()
+        let entry = self
+            .search
+            .music
+            .results
+            .entries
+            .iter()
             .find(|e| e.browse_id.as_deref() == Some(id.as_str()));
         let title = entry.map_or_else(|| id.clone(), |entry| entry.title.clone());
         self.search.music.album_preview = entry
             .filter(|entry| entry.kind == crate::music::Kind::Album)
-            .map(|entry| (id.clone(), crate::music::Profile {
-                title: title.clone(),
-                subtitle: crate::music::album_credit(&entry.subtitle).to_owned(),
-                image: entry.image.clone().filter(|image| crate::music::is_album_art(image)),
-                ..Default::default()
-            }));
+            .map(|entry| {
+                (
+                    id.clone(),
+                    crate::music::Profile {
+                        title: title.clone(),
+                        subtitle: crate::music::album_credit(&entry.subtitle).to_owned(),
+                        image: entry
+                            .image
+                            .clone()
+                            .filter(|image| crate::music::is_album_art(image)),
+                        ..Default::default()
+                    },
+                )
+            });
         self.search
             .music
             .pages
@@ -256,7 +269,11 @@ impl App {
         match result {
             Ok(mut results) => {
                 if id.starts_with("MPRE") {
-                    let preview = self.search.music.album_preview.as_ref()
+                    let preview = self
+                        .search
+                        .music
+                        .album_preview
+                        .as_ref()
                         .filter(|(album, _)| album == &id)
                         .map(|(_, profile)| profile);
                     let fallback = if more {
@@ -278,7 +295,10 @@ impl App {
                         if !credit.is_empty() {
                             for entry in &mut results.entries {
                                 if let Some(track) = &mut entry.track
-                                    && track.artists.iter().all(|artist| artist.name.trim().is_empty())
+                                    && track
+                                        .artists
+                                        .iter()
+                                        .all(|artist| artist.name.trim().is_empty())
                                 {
                                     track.artists = vec![crate::api::models::ArtistRef {
                                         name: credit.clone(),

@@ -126,8 +126,8 @@ pub enum Dialog {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
-    ReportMatch(String,String),
-    ReloadSong(String,String),
+    ReportMatch(String, String),
+    ReloadSong(String, String),
     Cover(String, bool),
     ShowStats,
     CloseStats,
@@ -184,7 +184,12 @@ pub enum Action {
         source: String,
         tracks: Vec<LocalTrack>,
     },
-    MoveSong { source: String, uri: String, from: usize, to: usize },
+    MoveSong {
+        source: String,
+        uri: String,
+        from: usize,
+        to: usize,
+    },
     Remove {
         source: String,
         uri: String,
@@ -222,7 +227,7 @@ pub struct State {
     pub phone_dialog: bool,
     pub phone_panel: Option<crate::playlist_share::Panel>,
     pub phone_status: String,
-    pub share_keys: std::collections::BTreeMap<String,String>,
+    pub share_keys: std::collections::BTreeMap<String, String>,
     pub phone_revision: Option<u64>,
     pub phone_due: Option<std::time::Instant>,
     pub spotify: Option<crate::spotify_library::Catalog>,
@@ -270,16 +275,21 @@ pub struct Report {
     pub message: Option<String>,
 }
 pub enum Output {
-    MatchFeedback(Option<(Box<LocalTrack>,Option<String>)>,bool),
+    MatchFeedback(Option<(Box<LocalTrack>, Option<String>)>, bool),
     Reloaded(Box<LocalTrack>, Option<String>),
     Covers(Option<crate::library_covers::Index>),
     SongRemoved(String),
-    SongMoved { from: usize, to: usize, song: String, anchor: String },
+    SongMoved {
+        from: usize,
+        to: usize,
+        song: String,
+        anchor: String,
+    },
     OfflineEstimate(crate::offline_audio::Plan),
     OfflineSaved(usize),
     OfflineRemoved,
     PhoneShared(Option<crate::playlist_share::Panel>),
-    PhoneSynced(std::collections::BTreeMap<String,String>),
+    PhoneSynced(std::collections::BTreeMap<String, String>),
     SpotifyImported {
         collection: Collection,
         editable: bool,
@@ -324,15 +334,25 @@ pub enum Output {
 }
 #[derive(Clone)]
 pub enum Task {
-    ReportMatch(Box<LocalTrack>,String),
+    ReportMatch(Box<LocalTrack>, String),
     ReloadSong(Box<LocalTrack>),
     Covers(String, Option<(String, bool)>),
     BindCover(String, String, String),
     MoveSong {
-        source: String, playlist: String, scope: String, managed: bool,
-        from: usize, to: usize, song: String, anchor: String,
+        source: String,
+        playlist: String,
+        scope: String,
+        managed: bool,
+        from: usize,
+        to: usize,
+        song: String,
+        anchor: String,
     },
-    RemoveSong { source: String, uri: String, youtube: Option<(String,String,bool)> },
+    RemoveSong {
+        source: String,
+        uri: String,
+        youtube: Option<(String, String, bool)>,
+    },
 
     OfflineEstimate(Collection),
     OfflineSave {
@@ -378,7 +398,12 @@ pub enum Task {
         recreate_missing: bool,
     },
     Account,
-    StatsCloud { scope: String, snapshot: Option<crate::listening_stats::Stats>, linked: bool, google_ready: bool },
+    StatsCloud {
+        scope: String,
+        snapshot: Option<crate::listening_stats::Stats>,
+        linked: bool,
+        google_ready: bool,
+    },
 }
 pub struct ContextData {
     pub progress: Box<dyn Fn(String) + Send + Sync>,
@@ -391,147 +416,308 @@ pub struct ContextData {
 
 // Keep the playlist identity for remote edits, likes and QR sync.
 fn refreshed_song(track: LocalTrack, found: LocalTrack) -> Output {
-    let (song,id)=refreshed_pair(track,found);
-    Output::Reloaded(song,id)
+    let (song, id) = refreshed_pair(track, found);
+    Output::Reloaded(song, id)
 }
-fn refreshed_pair(mut track: LocalTrack, found: LocalTrack) -> (Box<LocalTrack>,Option<String>) {
-    let video=found.uri.strip_prefix("vibefy:youtube:").map(str::to_owned);
-    if let Some(url)=found.cover_url.or(found.art_url).or(found.art_small_url)
-        .filter(|url|crate::addons::safe_art_url(url)) {
-        track.cover_url=Some(url.clone());
-        track.art_url=Some(url.clone());
-        track.art_small_url=Some(url);
+fn refreshed_pair(mut track: LocalTrack, found: LocalTrack) -> (Box<LocalTrack>, Option<String>) {
+    let video = found.uri.strip_prefix("vibefy:youtube:").map(str::to_owned);
+    if let Some(url) = found
+        .cover_url
+        .or(found.art_url)
+        .or(found.art_small_url)
+        .filter(|url| crate::addons::safe_art_url(url))
+    {
+        track.cover_url = Some(url.clone());
+        track.art_url = Some(url.clone());
+        track.art_small_url = Some(url);
     }
-    if !found.artists.is_empty() && track.artists.iter().all(|a|matches!(a.name.trim(), ""|"YouTube"|"Artist unavailable")) { track.artists=found.artists; }
-    if !found.album.is_empty() { track.album_name=found.album.clone(); track.album=found.album; }
-    (Box::new(track),video)
+    if !found.artists.is_empty()
+        && track
+            .artists
+            .iter()
+            .all(|a| matches!(a.name.trim(), "" | "YouTube" | "Artist unavailable"))
+    {
+        track.artists = found.artists;
+    }
+    if !found.album.is_empty() {
+        track.album_name = found.album.clone();
+        track.album = found.album;
+    }
+    (Box::new(track), video)
 }
 
 pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
     match task {
-        Task::ReportMatch(track,scope) => {
-            let video=context.recording_cache.as_ref()
-                .and_then(|cache|cache.get_video_id(track.uri.strip_prefix("spotify:track:").unwrap_or(&track.uri)))
+        Task::ReportMatch(track, scope) => {
+            let video = context
+                .recording_cache
+                .as_ref()
+                .and_then(|cache| {
+                    cache.get_video_id(
+                        track
+                            .uri
+                            .strip_prefix("spotify:track:")
+                            .unwrap_or(&track.uri),
+                    )
+                })
                 .or_else(|| track.uri.strip_prefix("vibefy:youtube:").map(str::to_owned))
                 .filter(|v| crate::addons::valid_video_id(v))
                 .context("Play the song once before reporting its match.")?;
             // Keep rejections per account and recording, outside playlist backups.
-            let folder=context.root.join("match-feedback").join(crate::listening_stats::fingerprint(&scope));
-            let path=folder.join(crate::listening_stats::fingerprint(&track.uri));
-            let mut avoided:Vec<String>=tokio::fs::read(&path).await.ok()
-                .and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
-            avoided.retain(|v|crate::addons::valid_video_id(v)&&v!=&video);
-            avoided.insert(0,video.clone());
+            let folder = context
+                .root
+                .join("match-feedback")
+                .join(crate::listening_stats::fingerprint(&scope));
+            let path = folder.join(crate::listening_stats::fingerprint(&track.uri));
+            let mut avoided: Vec<String> = tokio::fs::read(&path)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            avoided.retain(|v| crate::addons::valid_video_id(v) && v != &video);
+            avoided.insert(0, video.clone());
             avoided.truncate(12);
             if tokio::fs::create_dir_all(&folder).await.is_ok() {
-                let _=tokio::fs::write(path,serde_json::to_vec(&avoided)?).await;
+                let _ = tokio::fs::write(path, serde_json::to_vec(&avoided)?).await;
             }
-            let report=async {
-                let session=crate::music_accounts::youtube_session(&context.config,&context.proxy).await?;
-                let (_,token)=session.stats_token(&context.proxy).await?.context("Sign in again")?;
-                let (owner,_)=session.identity(&context.proxy).await?;
-                anyhow::ensure!(crate::listening_stats::fingerprint(&owner)==scope,"Account changed");
+            let report = async {
+                let session =
+                    crate::music_accounts::youtube_session(&context.config, &context.proxy).await?;
+                let (_, token) = session
+                    .stats_token(&context.proxy)
+                    .await?
+                    .context("Sign in again")?;
+                let (owner, _) = session.identity(&context.proxy).await?;
+                anyhow::ensure!(
+                    crate::listening_stats::fingerprint(&owner) == scope,
+                    "Account changed"
+                );
                 let response=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?
                     .post("https://vibefy-neon.vercel.app/api/match-feedback").bearer_auth(token)
                     .timeout(std::time::Duration::from_secs(8))
                     .json(&serde_json::json!({"title":track.title.chars().take(300).collect::<String>(),
                         "artist":track.artist_names().chars().take(300).collect::<String>(),
                         "video":video,"platform":"windows"})).send().await?.error_for_status()?;
-                anyhow::ensure!(response.json::<serde_json::Value>().await?["saved"]==true,"Unconfirmed report");
-                Ok::<(),anyhow::Error>(())
+                anyhow::ensure!(
+                    response.json::<serde_json::Value>().await?["saved"] == true,
+                    "Unconfirmed report"
+                );
+                Ok::<(), anyhow::Error>(())
             };
-            let retry=async {
-                let search=crate::music::Client::new(context.http.clone());
-                let query=format!("{} {}",track.title,track.artist_names());
-                for filter in [crate::music::Filter::Songs,crate::music::Filter::All] {
-                    if let Ok(page)=search.search(&query,filter,None).await {
-                        let alternatives=page.entries.into_iter().filter_map(|e|e.track)
-                            .filter(|t|t.uri.strip_prefix("vibefy:youtube:").is_some_and(|id|!avoided.iter().any(|bad|bad==id))).collect::<Vec<_>>();
-                        if let Some(found)=crate::playlist_tools::choose_recording(&track,&alternatives){return Some(found);}
+            let retry = async {
+                let search = crate::music::Client::new(context.http.clone());
+                let query = format!("{} {}", track.title, track.artist_names());
+                for filter in [crate::music::Filter::Songs, crate::music::Filter::All] {
+                    if let Ok(page) = search.search(&query, filter, None).await {
+                        let alternatives = page
+                            .entries
+                            .into_iter()
+                            .filter_map(|e| e.track)
+                            .filter(|t| {
+                                t.uri
+                                    .strip_prefix("vibefy:youtube:")
+                                    .is_some_and(|id| !avoided.iter().any(|bad| bad == id))
+                            })
+                            .collect::<Vec<_>>();
+                        if let Some(found) =
+                            crate::playlist_tools::choose_recording(&track, &alternatives)
+                        {
+                            return Some(found);
+                        }
                     }
                 }
                 None
             };
-            let (sent,found)=tokio::join!(report,retry);
-            let replacement=found.map(|song|refreshed_pair(*track,song));
-            Ok(Output::MatchFeedback(replacement,sent.is_ok()))
+            let (sent, found) = tokio::join!(report, retry);
+            let replacement = found.map(|song| refreshed_pair(*track, song));
+            Ok(Output::MatchFeedback(replacement, sent.is_ok()))
         }
         Task::ReloadSong(track) => {
             if track.uri.starts_with("vibefy:") && !track.uri.starts_with("vibefy:youtube:") {
-                return Ok(Output::Reloaded(track,None));
+                return Ok(Output::Reloaded(track, None));
             }
             let search = crate::music::Client::new(context.http);
             let query = format!("{} {}", track.title, track.artist_names());
-            let old = context.recording_cache.as_ref()
-                .and_then(|c| c.get_video_id(track.uri.strip_prefix("spotify:track:").unwrap_or(&track.uri)))
-                .or_else(||track.uri.strip_prefix("vibefy:youtube:").map(str::to_owned));
+            let old = context
+                .recording_cache
+                .as_ref()
+                .and_then(|c| {
+                    c.get_video_id(
+                        track
+                            .uri
+                            .strip_prefix("spotify:track:")
+                            .unwrap_or(&track.uri),
+                    )
+                })
+                .or_else(|| track.uri.strip_prefix("vibefy:youtube:").map(str::to_owned));
             let mut candidates = Vec::new();
-            for filter in [crate::music::Filter::Songs,crate::music::Filter::All] {
-                if let Ok(page) = search.search(&query,filter,None).await {
-                    candidates.extend(page.entries.into_iter().filter_map(|e|e.track));
-                    let alternatives = candidates.iter().filter(|t|t.uri.strip_prefix("vibefy:youtube:")!=old.as_deref())
-                        .cloned().collect::<Vec<_>>();
-                    if let Some(found)=crate::playlist_tools::choose_recording(&track,&alternatives) {
-                        return Ok(refreshed_song(*track,found));
+            for filter in [crate::music::Filter::Songs, crate::music::Filter::All] {
+                if let Ok(page) = search.search(&query, filter, None).await {
+                    candidates.extend(page.entries.into_iter().filter_map(|e| e.track));
+                    let alternatives = candidates
+                        .iter()
+                        .filter(|t| t.uri.strip_prefix("vibefy:youtube:") != old.as_deref())
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if let Some(found) =
+                        crate::playlist_tools::choose_recording(&track, &alternatives)
+                    {
+                        return Ok(refreshed_song(*track, found));
                     }
                 }
             }
-            let found=candidates.iter().find(|t|t.uri==track.uri && t.uri.starts_with("vibefy:youtube:")).cloned()
-                .or_else(||crate::playlist_tools::choose_recording(&track,&candidates))
+            let found = candidates
+                .iter()
+                .find(|t| t.uri == track.uri && t.uri.starts_with("vibefy:youtube:"))
+                .cloned()
+                .or_else(|| crate::playlist_tools::choose_recording(&track, &candidates))
                 .context("No verified recording found. Original song kept.")?;
-            Ok(refreshed_song(*track,found))
+            Ok(refreshed_song(*track, found))
         }
-        Task::Covers(scope, edit) => crate::library_covers::exchange(&context, scope, edit, None).await,
-        Task::BindCover(scope, key, remote) => crate::library_covers::exchange(&context, scope, None, Some((key,remote))).await,
-        Task::MoveSong { source, playlist, scope, managed, from, to, song, anchor } => {
-            let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
-            let session = music_accounts::youtube_session(&context.config,&context.proxy).await?;
+        Task::Covers(scope, edit) => {
+            crate::library_covers::exchange(&context, scope, edit, None).await
+        }
+        Task::BindCover(scope, key, remote) => {
+            crate::library_covers::exchange(&context, scope, None, Some((key, remote))).await
+        }
+        Task::MoveSong {
+            source,
+            playlist,
+            scope,
+            managed,
+            from,
+            to,
+            song,
+            anchor,
+        } => {
+            let _guard = YOUTUBE_BACKUP_LOCK
+                .get_or_init(Default::default)
+                .lock()
+                .await;
+            let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
             let (account, _) = session.identity(&context.proxy).await?;
-            ensure!(hash(account.as_bytes()) == scope, "The connected YouTube account changed.");
+            ensure!(
+                hash(account.as_bytes()) == scope,
+                "The connected YouTube account changed."
+            );
             let recording_map = if managed {
-                let path = context.root.join(scope).join(format!("{}.json",hash(source.as_bytes())));
-                let bytes = read(path).await?.context("Save this YouTube copy before moving songs.")?;
+                let path = context
+                    .root
+                    .join(scope)
+                    .join(format!("{}.json", hash(source.as_bytes())));
+                let bytes = read(path)
+                    .await?
+                    .context("Save this YouTube copy before moving songs.")?;
                 let journal: Journal = serde_json::from_slice(&bytes)?;
-                ensure!(journal.source==source && journal.remote==playlist,"The YouTube copy changed.");
+                ensure!(
+                    journal.source == source && journal.remote == playlist,
+                    "The YouTube copy changed."
+                );
                 Some(journal.matches)
-            } else { None };
+            } else {
+                None
+            };
             let video = |uri: &str| {
-                let matched=recording_map.as_ref().and_then(|map|map.get(uri)).map_or(uri, |track|track.uri.as_str());
+                let matched = recording_map
+                    .as_ref()
+                    .and_then(|map| map.get(uri))
+                    .map_or(uri, |track| track.uri.as_str());
                 matched.strip_prefix("vibefy:youtube:").or_else(||matched.strip_prefix("youtube:"))
                     .filter(|id|crate::addons::valid_video_id(id)).map(str::to_owned)
                     .context("Both songs must be available in the YouTube playlist to move them together.")
             };
-            session.move_video(&context.proxy,&playlist,&video(&song)?,&video(&anchor)?,to>from).await?;
-            Ok(Output::SongMoved { from, to, song, anchor })
+            session
+                .move_video(
+                    &context.proxy,
+                    &playlist,
+                    &video(&song)?,
+                    &video(&anchor)?,
+                    to > from,
+                )
+                .await?;
+            Ok(Output::SongMoved {
+                from,
+                to,
+                song,
+                anchor,
+            })
         }
-        Task::RemoveSong { source, uri, youtube } => {
-            let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
-            let prepared = if let Some((playlist, scope, managed)) = youtube {
-                let session = music_accounts::youtube_session(&context.config,&context.proxy).await?;
-                let (account, _) = session.identity(&context.proxy).await?;
-                ensure!(hash(account.as_bytes()) == scope, "The connected YouTube account changed.");
-                let video = if managed && !uri.starts_with("vibefy:youtube:") {
-                    let path = context.root.join(scope).join(format!("{}.json",hash(source.as_bytes())));
-                    let bytes = read(path).await?.context("This YouTube copy has no verified recording map.")?;
-                    let journal: Journal = serde_json::from_slice(&bytes)?;
-                    ensure!(journal.source==source && journal.remote==playlist,"The YouTube copy changed.");
-                    journal.matches.get(&uri).map(|track|track.uri.clone())
+        Task::RemoveSong {
+            source,
+            uri,
+            youtube,
+        } => {
+            let _guard = YOUTUBE_BACKUP_LOCK
+                .get_or_init(Default::default)
+                .lock()
+                .await;
+            let prepared =
+                if let Some((playlist, scope, managed)) = youtube {
+                    let session =
+                        music_accounts::youtube_session(&context.config, &context.proxy).await?;
+                    let (account, _) = session.identity(&context.proxy).await?;
+                    ensure!(
+                        hash(account.as_bytes()) == scope,
+                        "The connected YouTube account changed."
+                    );
+                    let video =
+                        if managed && !uri.starts_with("vibefy:youtube:") {
+                            let path = context
+                                .root
+                                .join(scope)
+                                .join(format!("{}.json", hash(source.as_bytes())));
+                            let bytes = read(path)
+                                .await?
+                                .context("This YouTube copy has no verified recording map.")?;
+                            let journal: Journal = serde_json::from_slice(&bytes)?;
+                            ensure!(
+                                journal.source == source && journal.remote == playlist,
+                                "The YouTube copy changed."
+                            );
+                            journal.matches.get(&uri).map(|track|track.uri.clone())
                         .context("The exact recording in the YouTube copy could not be verified.")?
-                } else { uri.clone() };
-                let video = video.strip_prefix("vibefy:youtube:").or_else(||video.strip_prefix("youtube:"))
-                    .unwrap_or(&video).to_owned();
-                ensure!(crate::addons::valid_video_id(&video), "The exact YouTube recording could not be verified.");
-                Some((session,playlist,video))
-            } else {None};
-            if let Some((session,playlist,video))=prepared {
-                session.remove_video(&context.proxy,&playlist,&video).await?;
+                        } else {
+                            uri.clone()
+                        };
+                    let video = video
+                        .strip_prefix("vibefy:youtube:")
+                        .or_else(|| video.strip_prefix("youtube:"))
+                        .unwrap_or(&video)
+                        .to_owned();
+                    ensure!(
+                        crate::addons::valid_video_id(&video),
+                        "The exact YouTube recording could not be verified."
+                    );
+                    Some((session, playlist, video))
+                } else {
+                    None
+                };
+            if let Some((session, playlist, video)) = prepared {
+                session
+                    .remove_video(&context.proxy, &playlist, &video)
+                    .await?;
             }
             Ok(Output::SongRemoved(uri))
         }
-        Task::StatsCloud { scope, snapshot, linked, google_ready } => {
+        Task::StatsCloud {
+            scope,
+            snapshot,
+            linked,
+            google_ready,
+        } => {
             let uploaded_ms = snapshot.as_ref().map(|stats| stats.milliseconds);
-            let totals = crate::listening_stats::sync(&context.config, &scope, snapshot, linked, google_ready).await?;
-            Ok(Output::StatsCloud { totals, uploaded_ms })
+            let totals = crate::listening_stats::sync(
+                &context.config,
+                &scope,
+                snapshot,
+                linked,
+                google_ready,
+            )
+            .await?;
+            Ok(Output::StatsCloud {
+                totals,
+                uploaded_ms,
+            })
         }
         Task::OfflineEstimate(collection) => Ok(Output::OfflineEstimate(
             crate::offline_audio::estimate(collection).await?,
@@ -672,16 +858,19 @@ pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
         } => {
             let id =
                 spotify_id(&url).ok_or_else(|| anyhow::anyhow!("Paste a Spotify playlist link"))?;
-            let (collection, skipped) = crate::public_spotify::import(&id, &*context.progress).await?;
+            let (collection, skipped) =
+                crate::public_spotify::import(&id, &*context.progress).await?;
             Ok(Output::PublicSpotifyImported(collection, skipped))
         }
         Task::Account => {
             let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
             let (account, _) = session.identity(&context.proxy).await?;
             let scope = hash(account.as_bytes());
-            let reports = load_reports(context.root.join(&scope), context.recording_cache.clone()).await?;
+            let reports =
+                load_reports(context.root.join(&scope), context.recording_cache.clone()).await?;
             let path = crate::listening_stats::Stats::path(
-                context.root.parent().unwrap_or(&context.root), &scope,
+                context.root.parent().unwrap_or(&context.root),
+                &scope,
             );
             let stats = crate::listening_stats::Stats::load(&path).await;
             let google_ready = session.stats_google_ready();
@@ -693,8 +882,17 @@ pub async fn execute(task: Task, context: ContextData) -> Result<Output> {
                     return Ok::<_, anyhow::Error>(Some(collection));
                 }
                 Ok(None)
-            }.await.ok().flatten();
-            Ok(Output::Account { scope, reports, stats, google_ready, liked })
+            }
+            .await
+            .ok()
+            .flatten();
+            Ok(Output::Account {
+                scope,
+                reports,
+                stats,
+                google_ready,
+                liked,
+            })
         }
         Task::Backup {
             collection,
@@ -744,7 +942,10 @@ async fn write(path: &Path, journal: &Journal) -> Result<()> {
     })
     .await?
 }
-async fn load_reports(root: PathBuf, cache: Option<crate::player::MatchCache>) -> Result<BTreeMap<String, Report>> {
+async fn load_reports(
+    root: PathBuf,
+    cache: Option<crate::player::MatchCache>,
+) -> Result<BTreeMap<String, Report>> {
     tokio::task::spawn_blocking(move || -> Result<_> {
         let mut result = BTreeMap::new();
         let mut originals = std::collections::HashMap::new();
@@ -753,9 +954,15 @@ async fn load_reports(root: PathBuf, cache: Option<crate::player::MatchCache>) -
             return Ok(result);
         };
         // Load saved playlist metadata only on the background worker, never on the UI thread.
-        if cache.is_some() && let Some(base) = root.parent().and_then(Path::parent) {
+        if cache.is_some()
+            && let Some(base) = root.parent().and_then(Path::parent)
+        {
             for list in crate::addons::load_collections(&base.join("library-playlists.json")) {
-                for track in list.tracks.into_iter().filter(|t| t.uri.starts_with("spotify:track:")) {
+                for track in list
+                    .tracks
+                    .into_iter()
+                    .filter(|t| t.uri.starts_with("spotify:track:"))
+                {
                     originals.entry(track.uri.clone()).or_insert(track);
                 }
             }
@@ -778,13 +985,14 @@ async fn load_reports(root: PathBuf, cache: Option<crate::player::MatchCache>) -
             }
         }
         if let Some(cache) = cache {
-            cache.import_matches(restored.iter().map(|(a,b)| (a,b)));
+            cache.import_matches(restored.iter().map(|(a, b)| (a, b)));
         }
         Ok(result)
     })
     .await?
 }
-static YOUTUBE_BACKUP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+static YOUTUBE_BACKUP_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
 async fn backup(
     collection: Collection,
     scope: &str,
@@ -793,7 +1001,10 @@ async fn backup(
 ) -> Result<Output> {
     ensure!(validate(&collection), "Invalid playlist metadata");
     // Serialize remote reconciliation, even when several lists were edited together.
-    let _guard = YOUTUBE_BACKUP_LOCK.get_or_init(Default::default).lock().await;
+    let _guard = YOUTUBE_BACKUP_LOCK
+        .get_or_init(Default::default)
+        .lock()
+        .await;
     let session = music_accounts::youtube_session(&context.config, &context.proxy).await?;
     let (account, _) = session.identity(&context.proxy).await?;
     ensure!(
@@ -873,11 +1084,20 @@ async fn sync(
     let marker = format!("Vibefy playlist: {}", hash(collection.source.as_bytes()));
     let mut existing_details = None;
     let mut recovery_lists = None;
-    if journal.remote.is_empty() && collection.title == "Vibefy liked songs" && collection.source == liked_source(&hash(session.identity(&context.proxy).await?.0.as_bytes())) {
+    if journal.remote.is_empty()
+        && collection.title == "Vibefy liked songs"
+        && collection.source
+            == liked_source(&hash(session.identity(&context.proxy).await?.0.as_bytes()))
+    {
         let lists = session.playlists(&context.proxy).await?;
-        let mut matches = lists.iter().filter(|list| list.title == "Vibefy liked songs");
+        let mut matches = lists
+            .iter()
+            .filter(|list| list.title == "Vibefy liked songs");
         if let Some(list) = matches.next() {
-            ensure!(matches.next().is_none(), "Several Vibefy liked songs playlists exist. Choose the copy to keep on YouTube before retrying.");
+            ensure!(
+                matches.next().is_none(),
+                "Several Vibefy liked songs playlists exist. Choose the copy to keep on YouTube before retrying."
+            );
             journal.remote = list.id.strip_prefix("VL").unwrap_or(&list.id).to_owned();
             journal.title = list.title.clone();
             write(path, journal).await?;
@@ -1047,7 +1267,9 @@ async fn sync(
                 // The normal Search page also fetches clips and artwork.
                 // Only pay that cost if the songs shelf cannot identify the track.
                 for words in &orders {
-                    let Ok(songs) = search.playback_songs(words).await else { break };
+                    let Ok(songs) = search.playback_songs(words).await else {
+                        break;
+                    };
                     if let Some(found) = crate::playlist_tools::choose_recording(&track, &songs) {
                         return Ok((track.uri, Some(found)));
                     }
@@ -1114,8 +1336,9 @@ async fn sync(
         {
             let batch = std::mem::take(&mut imported);
             let _ = tokio::task::spawn_blocking(move || {
-                cache.import_matches(batch.iter().map(|(a,b)| (a,b)));
-            }).await;
+                cache.import_matches(batch.iter().map(|(a, b)| (a, b)));
+            })
+            .await;
         }
     }
     let mut unique = HashSet::new();
@@ -1153,19 +1376,43 @@ mod tests {
         let root = base.join("personal-backups").join("scope");
         std::fs::create_dir_all(&root).unwrap();
         let original = LocalTrack {
-            uri: "spotify:track:abcdefghijklmnopqrstuv".into(), title: "Inside the Fire".into(),
+            uri: "spotify:track:abcdefghijklmnopqrstuv".into(),
+            title: "Inside the Fire".into(),
             duration_ms: 232000,
-            artists: vec![crate::api::models::ArtistRef { name: "Disturbed".into(), ..Default::default() }],
+            artists: vec![crate::api::models::ArtistRef {
+                name: "Disturbed".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
-        let list = Collection { title: "Import".into(), image: None, owner: None,
-            source: new_source(), tracks: vec![original.clone()] };
-        let mut journal = Journal { source: list.source.clone(), ..Default::default() };
-        journal.matches.insert(original.uri.clone(), LocalTrack {
-            uri: "vibefy:youtube:abcdefghijk".into(), ..original.clone()
-        });
-        std::fs::write(base.join("library-playlists.json"), serde_json::to_vec(&[list]).unwrap()).unwrap();
-        std::fs::write(root.join("previous.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+        let list = Collection {
+            title: "Import".into(),
+            image: None,
+            owner: None,
+            source: new_source(),
+            tracks: vec![original.clone()],
+        };
+        let mut journal = Journal {
+            source: list.source.clone(),
+            ..Default::default()
+        };
+        journal.matches.insert(
+            original.uri.clone(),
+            LocalTrack {
+                uri: "vibefy:youtube:abcdefghijk".into(),
+                ..original.clone()
+            },
+        );
+        std::fs::write(
+            base.join("library-playlists.json"),
+            serde_json::to_vec(&[list]).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("previous.json"),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
         let cache = crate::player::MatchCache::new(&base);
         let reports = load_reports(root, Some(cache.clone())).await.unwrap();
         assert_eq!(reports.len(), 1);
@@ -1177,18 +1424,34 @@ mod tests {
 
     #[test]
     fn reload_song_keeps_playlist_identity_and_valid_art() {
-        let old=LocalTrack {uri:"spotify:track:abcdefghijklmnopqrstuv".into(),
-            cover_url:Some("https://i.scdn.co/old".into()),..Default::default()};
-        let found=LocalTrack {uri:"vibefy:youtube:abcdefghijk".into(),
-            cover_url:Some("https://i.ytimg.com/new".into()),album:"Studio".into(),..Default::default()};
-        let Output::Reloaded(song,id)=refreshed_song(old.clone(),found.clone()) else {panic!()};
-        assert_eq!(song.uri,old.uri);
-        assert_eq!(song.cover_url,found.cover_url);
-        assert_eq!(song.album_name,"Studio");
-        assert_eq!(id.as_deref(),Some("abcdefghijk"));
-        let Output::Reloaded(song,_)=refreshed_song(old.clone(),LocalTrack{
-            cover_url:Some("file:///bad".into()),..found}) else {panic!()};
-        assert_eq!(song.cover_url,old.cover_url);
+        let old = LocalTrack {
+            uri: "spotify:track:abcdefghijklmnopqrstuv".into(),
+            cover_url: Some("https://i.scdn.co/old".into()),
+            ..Default::default()
+        };
+        let found = LocalTrack {
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            cover_url: Some("https://i.ytimg.com/new".into()),
+            album: "Studio".into(),
+            ..Default::default()
+        };
+        let Output::Reloaded(song, id) = refreshed_song(old.clone(), found.clone()) else {
+            panic!()
+        };
+        assert_eq!(song.uri, old.uri);
+        assert_eq!(song.cover_url, found.cover_url);
+        assert_eq!(song.album_name, "Studio");
+        assert_eq!(id.as_deref(), Some("abcdefghijk"));
+        let Output::Reloaded(song, _) = refreshed_song(
+            old.clone(),
+            LocalTrack {
+                cover_url: Some("file:///bad".into()),
+                ..found
+            },
+        ) else {
+            panic!()
+        };
+        assert_eq!(song.cover_url, old.cover_url);
     }
 
     #[test]

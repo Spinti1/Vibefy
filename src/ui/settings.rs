@@ -581,14 +581,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             locale,
-                            egui::TextEdit::singleline(&mut app.settings.device_name).char_limit(32)
+                            egui::TextEdit::singleline(&mut app.settings.device_name)
+                                .char_limit(32)
                                 .font(theme::regular(14.0))
                                 .frame(egui::Frame::NONE)
                                 .desired_width(200.0),
                         )
                     })
                     .inner;
-                if response.lost_focus() && let Some(s) = &mut app.device_sync {
+                if response.lost_focus()
+                    && let Some(s) = &mut app.device_sync
+                {
                     s.rename(&app.settings.device_name);
                 }
                 if response.changed() {
@@ -634,9 +637,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[20], |ui| {
-                let slider=egui::Slider::new(&mut app.settings.crossfade_seconds,0..=12)
-                    .custom_formatter(|n,_| if n == 0. { "Off".into() } else { format!("{n:.0} s") });
-                if ui.add(slider).changed() { changed=true; playback_dirty=true; }
+                let slider = egui::Slider::new(&mut app.settings.crossfade_seconds, 0..=12)
+                    .custom_formatter(|n, _| {
+                        if n == 0. {
+                            "Off".into()
+                        } else {
+                            format!("{n:.0} s")
+                        }
+                    });
+                if ui.add(slider).changed() {
+                    changed = true;
+                    playback_dirty = true;
+                }
             });
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[5], |ui| {
                 if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed() {
@@ -660,7 +672,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[19], |ui| {
                 let mut enabled = app.discord_presence.enabled;
                 if widgets::switch(ui, &palette, "Discord Rich Presence", &mut enabled).changed()
-                    && app.discord_presence.set_enabled(&app.dirs.config, enabled).is_err()
+                    && app
+                        .discord_presence
+                        .set_enabled(&app.dirs.config, enabled)
+                        .is_err()
                 {
                     app.toast_error("Could not save your Discord preference.");
                 }

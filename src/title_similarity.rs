@@ -39,14 +39,25 @@ pub fn score(expected: &str, candidate: &str) -> Option<i32> {
         return Some(20);
     }
     // Missing articles and transposed letters are common in distributor metadata.
-    let core = |words: &[&str]| words.iter().filter(|w| !matches!(**w, "a" | "an" | "the")).copied().collect::<Vec<_>>().join(" ");
+    let core = |words: &[&str]| {
+        words
+            .iter()
+            .filter(|w| !matches!(**w, "a" | "an" | "the"))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let meaningful = core(&left_words);
     if meaningful.split_whitespace().count() >= 2 && meaningful == core(&right_words) {
         return Some(18);
     }
-    if left.len() == right.len() && let Some(i) = left.iter().zip(&right).position(|(a,b)| a != b)
-        && i + 1 < longest && left[i] == right[i + 1] && left[i + 1] == right[i]
-        && left[i + 2..] == right[i + 2..] {
+    if left.len() == right.len()
+        && let Some(i) = left.iter().zip(&right).position(|(a, b)| a != b)
+        && i + 1 < longest
+        && left[i] == right[i + 1]
+        && left[i + 1] == right[i]
+        && left[i + 2..] == right[i + 2..]
+    {
         return Some(15);
     }
     let limit = (longest * 15 / 100).clamp(1, 3);

@@ -394,12 +394,21 @@ impl Session {
         body: Option<Value>,
         query: &[(&str, String)],
     ) -> Result<Value> {
-        let method = if body.is_some() { reqwest::Method::POST } else { reqwest::Method::GET };
-        self.request_with_method(proxy, method, endpoint, body, query).await
+        let method = if body.is_some() {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        };
+        self.request_with_method(proxy, method, endpoint, body, query)
+            .await
     }
     async fn request_with_method(
-        &self, proxy: &ProxyConfig, method: reqwest::Method, endpoint: &str,
-        body: Option<Value>, query: &[(&str, String)],
+        &self,
+        proxy: &ProxyConfig,
+        method: reqwest::Method,
+        endpoint: &str,
+        body: Option<Value>,
+        query: &[(&str, String)],
     ) -> Result<Value> {
         ensure!(
             matches!(
@@ -471,7 +480,11 @@ impl Session {
         }
         if status.as_u16() == 400 && method == reqwest::Method::PUT && endpoint == "playlistItems" {
             let value = bounded_json(response).await?;
-            if value["error"]["errors"].as_array().is_some_and(|errors|errors.iter().any(|entry|entry["reason"]=="manualSortRequired")) {
+            if value["error"]["errors"].as_array().is_some_and(|errors| {
+                errors
+                    .iter()
+                    .any(|entry| entry["reason"] == "manualSortRequired")
+            }) {
                 bail!("Set this playlist's ordering to Manual in YouTube, then try again.");
             }
             return Err(Failure::Rejected(400).into());
@@ -480,7 +493,9 @@ impl Session {
             return Err(Failure::Rejected(status.as_u16()).into());
         }
         ensure!(status.is_success(), Failure::Unconfirmed);
-        if status == reqwest::StatusCode::NO_CONTENT { return Ok(Value::Null); }
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(Value::Null);
+        }
         bounded_json(response).await
     }
     pub async fn identity(&self, _proxy: &ProxyConfig) -> Result<(String, String)> {
@@ -603,58 +618,132 @@ impl Session {
         )
         .await
     }
-    pub async fn playlist_rows(&self, proxy: &ProxyConfig, id: &str) -> Result<Vec<(String, String)>> {
-        Ok(self.items(proxy, id).await?.iter().filter_map(|row| {
-            let video = video_id(row).filter(|video| crate::addons::valid_video_id(video))?;
-            let item = row["id"].as_str()?;
-            Some((video.to_owned(), item.to_owned()))
-        }).collect())
+    pub async fn playlist_rows(
+        &self,
+        proxy: &ProxyConfig,
+        id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .items(proxy, id)
+            .await?
+            .iter()
+            .filter_map(|row| {
+                let video = video_id(row).filter(|video| crate::addons::valid_video_id(video))?;
+                let item = row["id"].as_str()?;
+                Some((video.to_owned(), item.to_owned()))
+            })
+            .collect())
     }
 
     pub async fn delete(&self, proxy: &ProxyConfig, id: &str) -> Result<()> {
-        let response = self.request(proxy, "playlists", None,
-            &[("part", "snippet".into()), ("id", id.into())]).await?;
+        let response = self
+            .request(
+                proxy,
+                "playlists",
+                None,
+                &[("part", "snippet".into()), ("id", id.into())],
+            )
+            .await?;
         let rows = response["items"].as_array().ok_or(Failure::Unconfirmed)?;
         let Some(row) = rows.iter().find(|row| row["id"].as_str() == Some(id)) else {
             return Err(Failure::PlaylistMissing.into());
         };
-        ensure!(row["snippet"]["channelId"].as_str() == Some(&self.channel),
-            "Only the owner can delete this YouTube playlist");
-        self.request_with_method(proxy, reqwest::Method::DELETE, "playlists", None,
-            &[("id", id.into())]).await?;
+        ensure!(
+            row["snippet"]["channelId"].as_str() == Some(&self.channel),
+            "Only the owner can delete this YouTube playlist"
+        );
+        self.request_with_method(
+            proxy,
+            reqwest::Method::DELETE,
+            "playlists",
+            None,
+            &[("id", id.into())],
+        )
+        .await?;
         Ok(())
     }
 
-    pub async fn move_video(&self, proxy: &ProxyConfig, playlist: &str, song: &str, anchor: &str, down: bool) -> Result<()> {
+    pub async fn move_video(
+        &self,
+        proxy: &ProxyConfig,
+        playlist: &str,
+        song: &str,
+        anchor: &str,
+        down: bool,
+    ) -> Result<()> {
         let items = self.items(proxy, playlist).await?;
         let locate = |video: &str| -> Result<(&str, u64)> {
             let mut rows = items.iter().filter(|row| video_id(row) == Some(video));
-            let row = rows.next().context("This song is missing from the YouTube playlist.")?;
-            ensure!(rows.next().is_none(), "This song appears more than once on YouTube. Move it there to choose the exact copy.");
-            let id = row["id"].as_str().filter(|id| !id.is_empty()).ok_or(Failure::Unconfirmed)?;
-            let pos = row["snippet"]["position"].as_u64().ok_or(Failure::Unconfirmed)?;
-            Ok((id,pos))
+            let row = rows
+                .next()
+                .context("This song is missing from the YouTube playlist.")?;
+            ensure!(
+                rows.next().is_none(),
+                "This song appears more than once on YouTube. Move it there to choose the exact copy."
+            );
+            let id = row["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(Failure::Unconfirmed)?;
+            let pos = row["snippet"]["position"]
+                .as_u64()
+                .ok_or(Failure::Unconfirmed)?;
+            Ok((id, pos))
         };
         let (id, from) = locate(song)?;
         let (_, target) = locate(anchor)?;
-        if id.is_empty() || song == anchor { return Ok(()); }
-        let position = if down { target + u64::from(from > target) } else { target - u64::from(from < target) };
-        if position == from { return Ok(()); }
+        if id.is_empty() || song == anchor {
+            return Ok(());
+        }
+        let position = if down {
+            target + u64::from(from > target)
+        } else {
+            target - u64::from(from < target)
+        };
+        if position == from {
+            return Ok(());
+        }
         let result = self.request_with_method(proxy, reqwest::Method::PUT, "playlistItems",
             Some(json!({"id":id,"snippet":{"playlistId":playlist,"resourceId":{"kind":"youtube#video","videoId":song},"position":position}})),
             &[("part","snippet".into())]).await?;
-        ensure!(result["id"].as_str() == Some(id) && result["snippet"]["position"].as_u64() == Some(position), Failure::Unconfirmed);
+        ensure!(
+            result["id"].as_str() == Some(id)
+                && result["snippet"]["position"].as_u64() == Some(position),
+            Failure::Unconfirmed
+        );
         Ok(())
     }
 
-    pub async fn remove_video(&self, proxy: &ProxyConfig, playlist: &str, video: &str) -> Result<()> {
+    pub async fn remove_video(
+        &self,
+        proxy: &ProxyConfig,
+        playlist: &str,
+        video: &str,
+    ) -> Result<()> {
         for item in self.items(proxy, playlist).await? {
-            if item["contentDetails"]["videoId"].as_str() != Some(video) { continue; }
-            let id = item["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 1024)
+            if item["contentDetails"]["videoId"].as_str() != Some(video) {
+                continue;
+            }
+            let id = item["id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 1024)
                 .ok_or(Failure::Unconfirmed)?;
-            let result = self.request_with_method(proxy, reqwest::Method::DELETE,
-                "playlistItems", None, &[("id", id.to_owned())]).await;
-            if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<Failure>()), Some(Failure::Rejected(404))) {
+            let result = self
+                .request_with_method(
+                    proxy,
+                    reqwest::Method::DELETE,
+                    "playlistItems",
+                    None,
+                    &[("id", id.to_owned())],
+                )
+                .await;
+            if !matches!(
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<Failure>()),
+                Some(Failure::Rejected(404))
+            ) {
                 result?;
             }
         }
@@ -779,28 +868,49 @@ fn video_id(value: &Value) -> Option<&str> {
 }
 // An upload channel is not necessarily the performing artist. Preserve Topic
 // and VEVO credits, and only split titles with a separate artist prefix.
-pub(crate) fn upload_credit<'a>(title: &'a str, channel: &'a str) -> (&'a str,&'a str) {
+pub(crate) fn upload_credit<'a>(title: &'a str, channel: &'a str) -> (&'a str, &'a str) {
     let owner = channel.trim();
-    if let Some(artist)=owner.strip_suffix(" - Topic").or_else(||owner.strip_suffix("VEVO")) {
-        return (title,artist.trim());
+    if let Some(artist) = owner
+        .strip_suffix(" - Topic")
+        .or_else(|| owner.strip_suffix("VEVO"))
+    {
+        return (title, artist.trim());
     }
-    for sep in [" - "," – "," — "] {
-        if let Some((credit,song))=title.split_once(sep) {
-            let artist=credit.trim();
-            let lower=artist.to_lowercase();
-            let right=song.trim().to_lowercase();
-            if right==owner.to_lowercase() {return (artist,owner); }
-            if !song.trim().is_empty() && artist.chars().count()<=96
+    for sep in [" - ", " – ", " — "] {
+        if let Some((credit, song)) = title.split_once(sep) {
+            let artist = credit.trim();
+            let lower = artist.to_lowercase();
+            let right = song.trim().to_lowercase();
+            if right == owner.to_lowercase() {
+                return (artist, owner);
+            }
+            if !song.trim().is_empty()
+                && artist.chars().count() <= 96
                 && artist.chars().any(char::is_alphabetic)
                 && !right.contains("remaster")
-                && !artist.contains(['[',']','(',')','|',':'])
-                && !["official","lyrics","audio","video","remaster","live","remix","acoustic","visualizer","instrumental","feat.","ft."].iter()
-                    .any(|tag|right==*tag || right.starts_with(&format!("{tag} ")) || lower==*tag) {
-                return (song.trim(),artist);
+                && !artist.contains(['[', ']', '(', ')', '|', ':'])
+                && ![
+                    "official",
+                    "lyrics",
+                    "audio",
+                    "video",
+                    "remaster",
+                    "live",
+                    "remix",
+                    "acoustic",
+                    "visualizer",
+                    "instrumental",
+                    "feat.",
+                    "ft.",
+                ]
+                .iter()
+                .any(|tag| right == *tag || right.starts_with(&format!("{tag} ")) || lower == *tag)
+            {
+                return (song.trim(), artist);
             }
         }
     }
-    (title,owner)
+    (title, owner)
 }
 
 pub fn parse_track(value: &Value) -> Option<LocalTrack> {
@@ -810,7 +920,12 @@ pub fn parse_track(value: &Value) -> Option<LocalTrack> {
     if matches!(title, "Deleted video" | "Private video") {
         return None;
     }
-    let (title,artist) = upload_credit(title,snippet["videoOwnerChannelTitle"].as_str().unwrap_or("YouTube"));
+    let (title, artist) = upload_credit(
+        title,
+        snippet["videoOwnerChannelTitle"]
+            .as_str()
+            .unwrap_or("YouTube"),
+    );
     Some(LocalTrack {
         uri: format!("vibefy:youtube:{id}"),
         name: title.into(),

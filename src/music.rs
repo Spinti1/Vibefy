@@ -260,22 +260,40 @@ impl Client {
     }
 
     // Only public catalogue metadata goes to the common matcher. No auth, library or device IDs.
-    pub(crate) async fn matching_pool(&self,track:&crate::player::LocalTrack)->Option<serde_json::Value>{
-        let client=self.http.client().ok()?;
-        let response=client.post("https://vibefy-neon.vercel.app/api/match/v2")
+    pub(crate) async fn matching_pool(
+        &self,
+        track: &crate::player::LocalTrack,
+    ) -> Option<serde_json::Value> {
+        let client = self.http.client().ok()?;
+        let response = client
+            .post("https://vibefy-neon.vercel.app/api/match/v2")
             .json(&json!({"title":track.title,"artist":track.artist_names(),
                 "duration":track.duration_ms/1000}))
-            .send().await.ok()?.error_for_status().ok()?;
-        let body:serde_json::Value=response.json().await.ok()?;
-        body.get("track").filter(|item|item.is_object()).cloned()
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let body: serde_json::Value = response.json().await.ok()?;
+        body.get("track").filter(|item| item.is_object()).cloned()
     }
 
     // Playback needs just the songs shelf, not video, channel or artwork enrichment.
-    pub(crate) async fn playback_songs(&self, query: &str) -> Result<Vec<crate::player::LocalTrack>> {
-        ensure!(!query.trim().is_empty() && query.len() <= 500, "Invalid song query");
+    pub(crate) async fn playback_songs(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::player::LocalTrack>> {
+        ensure!(
+            !query.trim().is_empty() && query.len() <= 500,
+            "Invalid song query"
+        );
         let body = json!({"query":query,"params":Filter::Songs.params()});
-        let page = parse(&self.request("search",body).await?, Filter::Songs)?;
-        Ok(page.entries.into_iter().filter_map(|entry| entry.track).collect())
+        let page = parse(&self.request("search", body).await?, Filter::Songs)?;
+        Ok(page
+            .entries
+            .into_iter()
+            .filter_map(|entry| entry.track)
+            .collect())
     }
 
     pub async fn search(
@@ -336,13 +354,18 @@ impl Client {
                         .filter(|e| e.kind == Kind::Song && seen.insert(e.id.clone())),
                 );
             }
-            let missing_cover = results.entries.iter().filter_map(|entry| entry.track.as_ref())
-                .take(8).any(|track| track.cover_url.is_none() && !track.artists.is_empty());
+            let missing_cover = results
+                .entries
+                .iter()
+                .filter_map(|entry| entry.track.as_ref())
+                .take(8)
+                .any(|track| track.cover_url.is_none() && !track.artists.is_empty());
             if filter == Filter::All
-                && (missing_cover || results
-                    .entries
-                    .iter()
-                    .any(|entry| needs_search_album(entry, query)))
+                && (missing_cover
+                    || results
+                        .entries
+                        .iter()
+                        .any(|entry| needs_search_album(entry, query)))
             {
                 let albums = async {
                     let page = self
@@ -1254,12 +1277,17 @@ fn parse_album_browse(value: &Value) -> Result<Results> {
     ]
     .into_iter()
     .find_map(|key| find(value, key));
-    let cover = header
-        .and_then(|header| {
-            ["thumbnail", "thumbnailRenderer", "foregroundThumbnail", "musicThumbnailRenderer", "image"]
-                .into_iter()
-                .find_map(|field| pick_thumbnail(&header[field], true))
-        });
+    let cover = header.and_then(|header| {
+        [
+            "thumbnail",
+            "thumbnailRenderer",
+            "foregroundThumbnail",
+            "musicThumbnailRenderer",
+            "image",
+        ]
+        .into_iter()
+        .find_map(|field| pick_thumbnail(&header[field], true))
+    });
     let mut album_artists = Vec::new();
     let mut title = String::new();
     if let Some(header) = header {
@@ -1322,7 +1350,12 @@ fn parse_album_browse(value: &Value) -> Result<Results> {
         let Some(track) = &mut entry.track else {
             continue;
         };
-        if !album_artists.is_empty() && track.artists.iter().all(|artist| artist.name.trim().is_empty()) {
+        if !album_artists.is_empty()
+            && track
+                .artists
+                .iter()
+                .all(|artist| artist.name.trim().is_empty())
+        {
             track.artists.clone_from(&album_artists);
             entry.subtitle = track.artist_names();
         }
@@ -1334,10 +1367,18 @@ fn parse_album_browse(value: &Value) -> Result<Results> {
     Ok(result)
 }
 pub(crate) fn album_credit(subtitle: &str) -> &str {
-    let candidate = subtitle.split(['•', '·']).map(str::trim).find(|part| {
-        !matches!(part.to_ascii_lowercase().as_str(), "album" | "single" | "ep")
-    }).unwrap_or_default();
-    if candidate.is_empty() || candidate.chars().all(|ch| ch.is_ascii_digit())
+    let candidate = subtitle
+        .split(['•', '·'])
+        .map(str::trim)
+        .find(|part| {
+            !matches!(
+                part.to_ascii_lowercase().as_str(),
+                "album" | "single" | "ep"
+            )
+        })
+        .unwrap_or_default();
+    if candidate.is_empty()
+        || candidate.chars().all(|ch| ch.is_ascii_digit())
         || duration_ms(candidate) != 0
     {
         ""
@@ -1415,7 +1456,13 @@ pub fn parse_artist(value: &Value) -> Result<Results> {
 pub fn parse_library_browse(value: &Value) -> Result<Results> {
     parse_rows(value, Filter::All, false, true, 20_000)
 }
-fn parse_rows(value: &Value, filter: Filter, deduplicate: bool, library: bool, limit: usize) -> Result<Results> {
+fn parse_rows(
+    value: &Value,
+    filter: Filter,
+    deduplicate: bool,
+    library: bool,
+    limit: usize,
+) -> Result<Results> {
     ensure!(
         value.get("contents").is_some()
             || value.get("continuationContents").is_some()
@@ -1640,15 +1687,22 @@ mod album_metadata_tests {
 
     #[test]
     fn album_import_preserves_tracks_beyond_search_limit() {
-        let songs: Vec<_> = (0..125).map(|i| json!({"musicResponsiveListItemRenderer":{
-            "playlistItemData":{"videoId":format!("{i:011}")},
-            "title":{"simpleText":"Song"},
-            "subtitle":{"simpleText":"4:09"}
-        }})).collect();
+        let songs: Vec<_> = (0..125)
+            .map(|i| {
+                json!({"musicResponsiveListItemRenderer":{
+                    "playlistItemData":{"videoId":format!("{i:011}")},
+                    "title":{"simpleText":"Song"},
+                    "subtitle":{"simpleText":"4:09"}
+                }})
+            })
+            .collect();
         let page = json!({"contents":songs});
         let album = parse_album_browse(&page).unwrap();
         assert_eq!(album.entries.len(), 125);
-        assert_eq!(album.entries[124].track.as_ref().unwrap().uri, "vibefy:youtube:00000000124");
+        assert_eq!(
+            album.entries[124].track.as_ref().unwrap().uri,
+            "vibefy:youtube:00000000124"
+        );
     }
 
     #[test]
@@ -1676,7 +1730,10 @@ mod album_metadata_tests {
         let profile = result.profile.unwrap();
         assert_eq!(profile.title, "Older Album");
         assert_eq!(profile.subtitle, "Album Artist");
-        assert_eq!(profile.image.as_deref(), Some("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj"));
+        assert_eq!(
+            profile.image.as_deref(),
+            Some("https://lh3.googleusercontent.com/cover=w600-h600-l90-rj")
+        );
         let first = result.entries[0].track.as_ref().unwrap();
         assert_eq!(first.artist_names(), "Album Artist");
         assert_eq!(first.artists[0].id.as_deref(), Some("UCAlbumArtist"));

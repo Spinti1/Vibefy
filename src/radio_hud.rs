@@ -352,7 +352,7 @@ pub(super) fn show(app: &App, ctx: &egui::Context) {
             let rect = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
             p.rect_filled(rect(0., 0., 354., height), 18, ink);
             p.rect_filled(rect(14., 16., 6., 14.), 3, accent);
-            let text = |x, y, w:f32, size, color, s: &str| {
+            let text = |x, y, w: f32, size, color, s: &str| {
                 let f = FontId::proportional(size);
                 let mut line = s.chars().take(90).collect::<String>();
                 while line.len() > 1
@@ -501,21 +501,26 @@ pub(super) fn show(app: &App, ctx: &egui::Context) {
     );
 }
 #[cfg(test)]
-pub(super) fn exercise_menu(r:&mut Radio,app:&mut App){
-    r.hud.mode=2;
-    r.menu_key(app,b'l');
-    assert_eq!(r.hud.index,9);
-    r.menu_key(app,b'r');
-    r.menu_key(app,b'e');
-    assert!(r.hud.page==Page::Lists);
-    r.menu_key(app,b'e');
-    assert!(r.hud.page==Page::Main);
+pub(super) fn exercise_menu(r: &mut Radio, app: &mut App) {
+    r.hud.mode = 2;
+    r.menu_key(app, b'l');
+    assert_eq!(r.hud.index, 9);
+    r.menu_key(app, b'r');
+    r.menu_key(app, b'e');
+    assert!(r.hud.page == Page::Lists);
+    r.menu_key(app, b'e');
+    assert!(r.hud.page == Page::Main);
     assert!(app.backend.take_player_commands().is_empty());
-    for _ in 0..4 {r.menu_key(app,b'r');}
-    r.menu_key(app,b'e');
-    assert_eq!(app.backend.take_player_commands(),[Player::Shuffle(!app.local.shuffle)]);
-    r.hud.mode=0;
-    r.menu_key(app,b'e');
+    for _ in 0..4 {
+        r.menu_key(app, b'r');
+    }
+    r.menu_key(app, b'e');
+    assert_eq!(
+        app.backend.take_player_commands(),
+        [Player::Shuffle(!app.local.shuffle)]
+    );
+    r.hud.mode = 0;
+    r.menu_key(app, b'e');
     assert!(app.backend.take_player_commands().is_empty());
 }
 

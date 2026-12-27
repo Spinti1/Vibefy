@@ -137,8 +137,13 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         widgets::paint_shadow(ui, &palette, rect, radius);
         if hero.liked {
             super::sidebar::liked_cover(ui, rect, radius);
-        } else if hero.images.image.is_none() && hero.byline.first().is_some_and(|(owner,_)|owner=="Made For You") {
-            crate::recommendations::paint_mix(ui,rect,hero.title);
+        } else if hero.images.image.is_none()
+            && hero
+                .byline
+                .first()
+                .is_some_and(|(owner, _)| owner == "Made For You")
+        {
+            crate::recommendations::paint_mix(ui, rect, hero.title);
         } else {
             widgets::paint_cover_with_thumbnail(
                 ui,
@@ -421,11 +426,22 @@ pub fn actions_row(
                         ui.set_max_width(300.0);
                         if let Some(mix) = app.personal.recommendations.playlist(source) {
                             if widgets::menu_item(ui, &palette, Some(Icon::Plus), "Save copy") {
-                                app.actions.push(Action::Personal(crate::personal_library::Action::CreateFrom(mix.tracks.clone())));
+                                app.actions.push(Action::Personal(
+                                    crate::personal_library::Action::CreateFrom(mix.tracks.clone()),
+                                ));
                             }
-                            if widgets::menu_item(ui, &palette, Some(Icon::ListMusic), "Add playlist to queue") {
+                            if widgets::menu_item(
+                                ui,
+                                &palette,
+                                Some(Icon::ListMusic),
+                                "Add playlist to queue",
+                            ) {
                                 app.actions.push(Action::QueueMany {
-                                    songs: mix.tracks.iter().map(|t| (t.uri.clone(), t.title.clone())).collect(),
+                                    songs: mix
+                                        .tracks
+                                        .iter()
+                                        .map(|t| (t.uri.clone(), t.title.clone()))
+                                        .collect(),
                                 });
                             }
                         } else if let Some(index) = app
@@ -850,7 +866,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let list_top = ui.cursor().top();
     let move_slot = move_playlist.as_ref().and_then(|playlist_id| {
         let held = egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
-        if local_playlist && held.from.as_ref().is_none_or(|(id,_)|id!=playlist_id) {
+        if local_playlist && held.from.as_ref().is_none_or(|(id, _)| id != playlist_id) {
             return None;
         }
         // Several rows from this playlist have no single source index to
@@ -1062,13 +1078,21 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
                 if to != *from && to != from.saturating_add(1) {
                     if let Page::LocalCollection(source) = &table.page {
                         if let Some(item) = track.items.first() {
-                            app.actions.push(Action::Personal(crate::personal_library::Action::MoveSong {
-                                source:source.clone(), uri:item.uri().to_owned(), from:*from as usize,
-                                to: (if to>*from {to-1} else {to}) as usize,
-                            }));
+                            app.actions.push(Action::Personal(
+                                crate::personal_library::Action::MoveSong {
+                                    source: source.clone(),
+                                    uri: item.uri().to_owned(),
+                                    from: *from as usize,
+                                    to: (if to > *from { to - 1 } else { to }) as usize,
+                                },
+                            ));
                         }
                     } else {
-                        app.actions.push(Action::MoveInPlaylist { playlist_id, from:*from, to });
+                        app.actions.push(Action::MoveInPlaylist {
+                            playlist_id,
+                            from: *from,
+                            to,
+                        });
                     }
                 }
             } else {
@@ -4878,49 +4902,87 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
     let page = Page::LocalCollection(source.into());
     let archive = crate::juice_catalog::section(source);
     let generated = source.starts_with(crate::recommendations::PREFIX);
-    let (title, image, owner, duration, count, revision, items) = if let Some((key, title)) = archive {
+    let (title, image, owner, duration, count, revision, items) = if let Some((key, title)) =
+        archive
+    {
         if !app.settings.addons.active(crate::addons::Id::JuiceVault) {
             ui.label("JuiceVault is disabled.");
             return;
         }
         let state = &app.addons.juice_catalog;
         if state.pending || (state.data.is_none() && state.error.is_none()) {
-            ui.horizontal(|ui| { ui.spinner(); ui.label(format!("Loading {title}…")); });
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Loading {title}…"));
+            });
             if !state.pending {
-                app.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+                app.actions
+                    .push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
             }
         } else if let Some(message) = &state.error {
             ui.colored_label(app.palette.warning, message);
             if theme::soft_button(ui, &app.palette, Some(Icon::Refresh), "Retry", false).clicked() {
-                app.actions.push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
+                app.actions
+                    .push(Action::Addon(crate::addons::Command::LoadJuiceCatalog));
             }
         }
         let Some(catalog) = &state.data else { return };
         let revision = state.revision;
         let cache_id = egui::Id::new(("juice-playlist-rows", &page));
         let cached = ui.data(|d| d.get_temp::<(u64, Arc<Vec<TableItem>>, u64)>(cache_id));
-        let (_, items, duration) = cached.filter(|(v,_,_)| *v == revision).unwrap_or_else(|| {
-            let duration = catalog.rows(key).map(|t| u64::from(t.duration_ms)).sum();
-            let rows = Arc::new(catalog.rows(key).map(|t| (t.to_playable_item(), None, None)).collect());
-            let data = (revision, rows, duration);
-            ui.data_mut(|d| d.insert_temp(cache_id, data.clone()));
-            data
-        });
+        let (_, items, duration) = cached
+            .filter(|(v, _, _)| *v == revision)
+            .unwrap_or_else(|| {
+                let duration = catalog.rows(key).map(|t| u64::from(t.duration_ms)).sum();
+                let rows = Arc::new(
+                    catalog
+                        .rows(key)
+                        .map(|t| (t.to_playable_item(), None, None))
+                        .collect(),
+                );
+                let data = (revision, rows, duration);
+                ui.data_mut(|d| d.insert_temp(cache_id, data.clone()));
+                data
+            });
         let image = catalog.rows(key).next().and_then(|t| t.cover_url.clone());
-        (title.to_owned(), image, "JuiceVault".to_owned(), duration, items.len() as u32, revision, items)
+        (
+            title.to_owned(),
+            image,
+            "JuiceVault".to_owned(),
+            duration,
+            items.len() as u32,
+            revision,
+            items,
+        )
     } else {
         if !generated && !app.offline && !app.addons.artwork_checked.contains(source) {
             app.actions.push(Action::SourceArtwork(source.into()));
         }
-        let Some(saved) = app.personal.recommendations.playlist(source).or_else(|| app.source_collection(source)) else {
-            ui.heading(if generated { "Mix unavailable" } else { "Playlist removed" });
-            if !generated { ui.label("This local playlist is no longer saved."); }
-            if theme::soft_button(ui, &app.palette, Some(Icon::House), "Open Home", false).clicked() {
+        let Some(saved) = app
+            .personal
+            .recommendations
+            .playlist(source)
+            .or_else(|| app.source_collection(source))
+        else {
+            ui.heading(if generated {
+                "Mix unavailable"
+            } else {
+                "Playlist removed"
+            });
+            if !generated {
+                ui.label("This local playlist is no longer saved.");
+            }
+            if theme::soft_button(ui, &app.palette, Some(Icon::House), "Open Home", false).clicked()
+            {
                 app.actions.push(Action::Open(Page::Home));
             }
             return;
         };
-        let revision = if generated { app.personal.recommendations.revision } else { app.addons.collections_revision };
+        let revision = if generated {
+            app.personal.recommendations.revision
+        } else {
+            app.addons.collections_revision
+        };
         let cache_id = egui::Id::new(("source-playlist-rows", &page));
         let cached = ui.data(|data| data.get_temp::<(u64, Arc<Vec<TableItem>>)>(cache_id));
         let items = if let Some((_, items)) = cached.filter(|(stored, _)| *stored == revision) {
@@ -4975,7 +5037,9 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
             round: false,
         },
     );
-    if !generated && archive.is_none() { super::personal_library::controls(app, ui, source); }
+    if !generated && archive.is_none() {
+        super::personal_library::controls(app, ui, source);
+    }
     let filter_id = egui::Id::new(("source-playlist-filter", &page));
     let mut filter = ui
         .data(|data| data.get_temp::<String>(filter_id))

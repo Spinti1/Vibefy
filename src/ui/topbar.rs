@@ -720,7 +720,8 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
     let cleared = app.search.query.is_empty() && !before.is_empty();
     if cleared {
         app.actions.push(Action::PreviewSearch(String::new()));
-    } else if before != app.search.query && !app.search.query.trim().is_empty()
+    } else if before != app.search.query
+        && !app.search.query.trim().is_empty()
         && !matches!(app.page(), Page::Search)
     {
         app.actions.push(Action::Open(Page::Search));
@@ -757,9 +758,11 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
     } else if let Some(due) = due {
         if due <= now {
             ui.data_mut(|data| data.remove::<f64>(timer));
-            app.actions.push(Action::PreviewSearch(app.search.query.clone()));
+            app.actions
+                .push(Action::PreviewSearch(app.search.query.clone()));
         } else {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(due - now));
         }
     }
     if search_focused && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
