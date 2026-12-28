@@ -25,8 +25,8 @@ test('YouTube volume follows the visible official player, including volume chose
 });
 test('SoundCloud widget receives volume on readiness and later changes',async()=>{
  const window={},callbacks={},volumes=[];const widget={setVolume:n=>volumes.push(n),getDuration:fn=>fn(1000),play(){},bind:(event,fn)=>callbacks[event]=fn};
- const document={hidden:false,getElementById:id=>id==='soundcloud-frame'?{hidden:true}:null,createElement:()=>({}),head:{append(script){queueMicrotask(()=>script.onload());}},addEventListener(){}};
+ const document={hidden:false,getElementById:id=>id==='youtube-frame'?{after(){}}:null,createElement:()=>({}),head:{append(script){queueMicrotask(()=>script.onload());}},addEventListener(){}};
  const SC={Widget:()=>widget};SC.Widget.Events={READY:'ready',PLAY:'play',PAUSE:'pause',PLAY_PROGRESS:'progress',FINISH:'finish'};
- vm.runInNewContext(read('source-player.js'),{window,document,SC,Number,Math,Error,Promise,queueMicrotask});
+ vm.runInNewContext(read('source-player.js'),{window,document,SC,Number,Math,Error,Promise,queueMicrotask,clearTimeout,setTimeout});
  window.vibefySoundCloud.setVolume(44);await window.vibefySoundCloud.load('sc:123');callbacks.ready();window.vibefySoundCloud.setVolume(150);window.vibefySoundCloud.setVolume(Infinity);assert.deepEqual(volumes,[44,100]);
 });

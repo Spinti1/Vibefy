@@ -21,9 +21,13 @@ pub fn drawn(now: u64) {
 fn known_target(class: &str, pid: u32, thread: u32) -> bool {
     thread != 0
         && pid == std::process::id()
-        && ["BogdyRawMouseInput", "victoryRawMouseInput"]
-            .iter()
-            .any(|name| class.eq_ignore_ascii_case(name))
+        && [
+            "BogdyRawMouseInput",
+            "victoryRawMouseInput",
+            "VodkaRawMouseInput",
+        ]
+        .iter()
+        .any(|name| class.eq_ignore_ascii_case(name))
 }
 
 unsafe fn target() -> Option<(HWND, u32)> {
@@ -97,7 +101,7 @@ impl CameraGuard {
         self.attempted = true;
         unsafe {
             let Some((hwnd, tid)) = target() else {
-                crate::log("radio: no dedicated VIctory mouse target; using SDK controls");
+                crate::log("radio: no dedicated game mouse target; using SDK controls");
                 return;
             };
             // Nonzero thread ID, same process only. No desktop-wide filter.
@@ -160,6 +164,9 @@ mod tests {
         assert!(known_target("victoryRawMouseInput", pid, 17));
         assert!(!known_target("BogdyRawMouseInput", pid, 0));
         assert!(!known_target("BogdyRawMouseInput", pid + 1, 17));
+        assert!(known_target("VodkaRawMouseInput", pid, 17));
+        assert!(!known_target("VodkaRawMouseInput", pid + 1, 17));
+        assert!(!known_target("VodkaRawMouseInput", pid, 0));
         assert!(!known_target("SDL_app", pid, 17));
     }
     #[test]

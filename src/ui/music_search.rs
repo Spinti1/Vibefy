@@ -315,6 +315,7 @@ fn top_result(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>
         Icon::User,
         Some(app.backend.art()),
     );
+    source_logo(ui, e, egui::pos2(rect.right() - 27., rect.top() + 27.));
     let paint = ui.painter().with_clip_rect(rect.shrink(18.0));
     crate::bidi::paint_line(
         &paint,
@@ -383,10 +384,11 @@ fn entity_card(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action
             },
             Some(app.backend.art()),
         );
+        source_logo(ui, e, egui::pos2(rect.left() + 19.0, rect.top() + 176.0));
         let paint = ui.painter().with_clip_rect(rect.shrink(10.0));
         crate::bidi::paint_line(
             &paint,
-            rect.left() + 10.0,
+            rect.left() + 33.0,
             rect.right() - 10.0,
             rect.top() + 176.0,
             &e.title,
@@ -431,6 +433,20 @@ fn song_list(app: &App, ui: &mut egui::Ui, songs: &[&Entry], actions: &mut Vec<A
         song_row(app, ui, e, actions);
     }
 }
+fn source_logo(ui: &egui::Ui, e: &Entry, center: egui::Pos2) {
+    let (icon, color) = if e.id.starts_with("vibefy:soundcloud:") {
+        (Icon::SoundCloudBrand, egui::Color32::from_rgb(255, 104, 35))
+    } else {
+        (Icon::YouTubeBrand, egui::Color32::from_rgb(247, 62, 70))
+    };
+    theme::paint_icon(
+        ui,
+        icon,
+        egui::Rect::from_center_size(center, egui::Vec2::splat(18.)),
+        18.,
+        color,
+    );
+}
 fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     let p = app.palette;
     let (rect, response) =
@@ -450,14 +466,15 @@ fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) 
             Icon::Disc,
             Some(app.backend.art()),
         );
+        source_logo(ui, e, egui::pos2(rect.right() - 59., rect.center().y));
         let paint = ui.painter().with_clip_rect(egui::Rect::from_min_max(
             rect.min,
-            egui::pos2(rect.right() - 48.0, rect.bottom()),
+            egui::pos2(rect.right() - 72.0, rect.bottom()),
         ));
         crate::bidi::paint_line(
             &paint,
             rect.left() + 58.0,
-            rect.right() - 48.0,
+            rect.right() - 72.0,
             rect.top() + 16.0,
             &e.title,
             theme::medium(14.0),
@@ -484,7 +501,7 @@ fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) 
         crate::bidi::paint_line(
             &paint,
             rect.left() + 58.0,
-            rect.right() - 48.0,
+            rect.right() - 72.0,
             rect.top() + 37.0,
             &artist,
             theme::regular(12.0),
@@ -511,7 +528,7 @@ fn song_row(app: &App, ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) 
     if let Some(artist) = e.track.as_ref().and_then(|t| t.artists.first()) {
         let area = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 58.0, rect.top() + 26.0),
-            egui::pos2(rect.right() - 48.0, rect.bottom()),
+            egui::pos2(rect.right() - 72.0, rect.bottom()),
         );
         let link = ui.interact(area, response.id.with("artist"), egui::Sense::click());
         source_menu(app, &link, e, actions);

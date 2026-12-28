@@ -118,7 +118,8 @@ test('Made For You lives in Vibefy playlists with automatic mixes and privacy ch
  assert.equal(html.split('id="for-you"').length,2);
  const x=setup();await next();
  const bar=x.dom['for-you'].children[0];
- bar.children[1].onclick();
+ assert.equal(bar.children.length,1);
+ x.dom['recommendation-privacy'].onclick();
  const fields=x.dom['taste-dialog'].children.filter(n=>n.children?.[0]?.type);
  assert.deepEqual(fields.map(n=>n.children[0].type),['checkbox','checkbox']);
  assert.doesNotMatch(source,/Favourite artists|Choose favourite/);

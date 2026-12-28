@@ -386,6 +386,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or(false);
     let mut changed = false;
     let mut any_visible = false;
+    if crate::recommendations::available(app)
+        && (needle.is_empty() || "recommendation privacy private listening".contains(&needle))
+    {
+        crate::recommendations::privacy(app, ui);
+        any_visible = true;
+    }
     let open_folder = gettext(locale, "Open folder");
 
     let (status, detail, action) = match &app.local_playback {

@@ -231,7 +231,6 @@ pub struct Settings {
     pub device_sync_id: Option<String>,
     pub legacy_recovery_hidden_v1: bool,
     pub playlist_backups: std::collections::BTreeMap<String, String>,
-    pub spotify_playlists: std::collections::BTreeMap<String, crate::spotify_sync::Binding>,
     /// Hidden Home playlists, scoped to the signed-in Spotify account.
     pub hidden_playlists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     pub addons: crate::addons::Preferences,
@@ -464,7 +463,6 @@ impl Default for Settings {
             device_sync_id: None,
             legacy_recovery_hidden_v1: false,
             playlist_backups: Default::default(),
-            spotify_playlists: Default::default(),
             device_name: "Vibefy".to_string(),
             addons: crate::addons::Preferences::default(),
             bitrate: 320,

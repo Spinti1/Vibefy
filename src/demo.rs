@@ -1631,27 +1631,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     }
                 }
             }
-            "soundcloud" => {
-                app.settings.addons.set(crate::addons::Id::WaveLink, true);
-                app.addons.query = "Bonobo Rosewood".into();
-                app.addons.soundcloud_result = Some(crate::addons::Collection {
-                    title: "Bonobo Rosewood".into(),
-                    source: "scsearch20:Bonobo Rosewood".into(),
-                    tracks: vec![crate::player::LocalTrack {
-                        uri: "vibefy:soundcloud:https://soundcloud.com/bonobo/rosewood".into(),
-                        title: "Rosewood".into(),
-                        name: "Rosewood".into(),
-                        artists: vec![ArtistRef {
-                            name: "bonobo".into(),
-                            ..Default::default()
-                        }],
-                        duration_ms: 242_796,
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                });
-                app.open(Page::SoundCloud);
-            }
             "track-peek" => {
                 app.settings.addons.set(crate::addons::Id::TrackPeek, true);
                 app.local.connected = true;

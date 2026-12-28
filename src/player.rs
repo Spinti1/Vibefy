@@ -3919,6 +3919,10 @@ impl Engine {
             }
             let mut uncached = 0;
             for (slot, track) in tracks.into_iter().enumerate() {
+                // SoundCloud playback is on demand. Do not warm other search hits.
+                if track.uri.starts_with("vibefy:soundcloud:") {
+                    continue;
+                }
                 if state.lock().unwrap().track_sequence != expected {
                     return;
                 }

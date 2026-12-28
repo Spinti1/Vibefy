@@ -8,6 +8,19 @@
  const emit=type=>listeners.dispatchEvent(new Event(type));
  const supported=t=>t&&(window.vibefyNativeInfo.offlineAudio&&/^[a-f0-9]{64}$/.test(t.audioId||'')&&/^(?:audio:|spotify:)/.test(t.id||'')||/^(?:[A-Za-z0-9_-]{11}|jv:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$/.test(t.id||''));
  const orderKey=(tracks,order)=>JSON.stringify(order.map(i=>[i,tracks[i].id,tracks[i].audioId||'']));
+ // Media3 cannot play the web widget. End the native segment at that
+ // boundary so the page receives 'ended' instead of skipping over a song.
+ let segmented=false;
+ function segment(tracks,order,index){
+  const widget=i=>/^sc(?:url)?:/.test(tracks[i]?.id);
+  const at=order.indexOf(index);
+  let lo=at,hi=at;
+  while(lo>0&&!widget(order[lo-1]))lo--;
+  while(hi+1<order.length&&!widget(order[hi+1]))hi++;
+  const split=at>=0&&(lo>0||hi+1<order.length);
+  const indices=(split?order.slice(lo,hi+1):order).filter(i=>supported(tracks[i]));
+  return {indices,split};
+ }
  const api={
   addEventListener:(...args)=>listeners.addEventListener(...args),
   get paused(){return state.paused;},get currentTime(){return state.position||0;},
@@ -33,20 +46,21 @@
   loadQueue(tracks,index,paused,position,shuffle,repeat,order=tracks.map((_,i)=>i)){
    if(tracks.length>10000||!supported(tracks[index]))throw Error('This recording is unavailable to native audio.');
    pendingSync=null;deferredSync=null;
-   const playable=[];
-   queueIndices=[];
-   order.forEach(i=>{if(supported(tracks[i])){playable.push(tracks[i]);queueIndices.push(i);}});
+   const part=segment(tracks,order,index);
+   queueIndices=part.indices;segmented=part.split;
+   const playable=queueIndices.map(i=>tracks[i]);
    source=tracks[index].id;expectedTrack='';signature=orderKey(tracks,order);state={id:source,index,position,duration:tracks[index].duration||0,paused,ready:false,nativeIndex:queueIndices.indexOf(index)};generation++;
-   send('queue',{tracks:playable,index:queueIndices.indexOf(index),paused,position:Math.round(position*1000),shuffle,repeat,generation,autoNext:!window.vibefyJam?.following&&window.vibefyPreferences?.autoNext!==false});emit(paused?'pause':'waiting');
+   send('queue',{tracks:playable,index:queueIndices.indexOf(index),paused,position:Math.round(position*1000),shuffle,repeat:repeat&&!segmented,generation,autoNext:!window.vibefyJam?.following&&window.vibefyPreferences?.autoNext!==false});emit(paused?'pause':'waiting');
   },
   restoreOrder(tracks,order){
    // Media3 indexes refer to the playable shuffle order, not the playlist rows.
    // Rebuild this map after WebView recreation, including duplicate recordings.
    if(signature||!state.id)return state.index;
-   const indices=order.filter(i=>supported(tracks[i]));
+   const candidate=order.find(i=>tracks[i]?.id===state.id);
+   const {indices,split}=segment(tracks,order,candidate);
    const mapped=indices[state.nativeIndex];
    if(indices.length!==state.count||tracks[mapped]?.id!==state.id)return state.index;
-   queueIndices=indices;
+   queueIndices=indices;segmented=split;
    state.index=mapped;
    return mapped;
   },
@@ -65,17 +79,17 @@
    }
    if(signature===next)return;
    if(!window.vibefyNativeInfo.preservePlaybackOnQueueSync){api.loadQueue(tracks,index,state.paused,state.position,shuffle,repeat,order);return;}
-   const indices=order.filter(i=>supported(tracks[i]));
-   pendingSync={indices,signature:next,generation:generation+1};
+   const {indices,split}=segment(tracks,order,index);
+   pendingSync={indices,split,signature:next,generation:generation+1};
    const request=pendingSync;
    setTimeout(()=>{
     if(pendingSync===request){pendingSync=null;deferredSync=null;}
    },3000);
    send('queue',{tracks:indices.map(i=>tracks[i]),index:indices.indexOf(index),paused:state.paused,
-    position:Math.round(state.position*1000),shuffle,repeat,generation:pendingSync.generation,
+    position:Math.round(state.position*1000),shuffle,repeat:repeat&&!split,generation:pendingSync.generation,
     preservePlayback:true,expectedNativeIndex:state.nativeIndex,autoNext:!window.vibefyJam?.following&&window.vibefyPreferences?.autoNext!==false});
   },
-  modes:(shuffle,repeat)=>send('modes',{shuffle,repeat}),
+  modes:(shuffle,repeat)=>send('modes',{shuffle,repeat:repeat&&!(pendingSync?.split??segmented)}),
   canMoveTo:index=>queueIndices.includes(index),
   next:()=>send('next'),previous:()=>send('previous'),resync:()=>{forceTrack=true;send('state');},
  };
@@ -92,7 +106,7 @@
    pendingSync=null;deferredSync=null;
   }
   if(pendingSync&&next.generation===pendingSync.generation){
-   queueIndices=pendingSync.indices;
+   queueIndices=pendingSync.indices;segmented=pendingSync.split;
    signature=pendingSync.signature;
    pendingSync=null;
   }else if(pendingSync&&next.id&&next.id!==state.id){pendingSync=null;deferredSync=null;}

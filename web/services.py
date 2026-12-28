@@ -69,17 +69,119 @@ async def spotify_page(identity, offset):
     return {"title": str(entity.get("name", "Spotify playlist"))[:200], "tracks": tracks, "skipped": skipped, "next": next_offset, "total": total}
 
 
+def soundcloud_metadata(entries, *, deduplicate=True):
+    # soundcloud-lib has no text search. Adapt metadata from the existing
+    # search provider without starting the library's client-ID discovery.
+    from sclib import Track, SoundcloudAPI
+    from sclib.util import get_large_artwork_url
+
+    class MetadataOnly(SoundcloudAPI):
+        def __init__(self):
+            self.client_id = None
+
+    client = MetadataOnly()
+    seen = set()
+    tracks = []
+    for row in entries:
+        if not isinstance(row, dict):
+            continue
+        identity = str(row.get("id", "")).removeprefix("soundcloud:tracks:")
+        if not re.fullmatch(r"[0-9]{1,20}", identity) or (deduplicate and identity in seen):
+            continue
+        if row.get("availability") in {"private", "needs_auth", "premium_only", "subscriber_only"} or row.get("has_drm") or row.get("is_drm") or row.get("streamable") is False:
+            continue
+        name = str(row.get("title") or "").strip()
+        if not name:
+            continue
+        user = str(row.get("uploader") or "SoundCloud").strip()
+        item = Track(client=client, obj={"id": identity, "title": name, "user": {"username": user}})
+        # Keep names such as Jay-Z intact even if the package splits the first hyphen.
+        artist, separator, title = name.partition(" - ")
+        if separator and "-" in artist:
+            item.artist, item.title = artist, title
+        permalink = row.get("webpage_url") or row.get("url") or ""
+        if not re.fullmatch(r"https://soundcloud[.]com/[a-zA-Z0-9_%-]+/[a-zA-Z0-9_%-]+", permalink):
+            permalink = ""
+        images = [row.get("thumbnail")] + [t.get("url") for t in (row.get("thumbnails") or []) if isinstance(t, dict)]
+        images = [url for url in images if isinstance(url, str) and re.fullmatch(r"https://i[0-9]+[.]sndcdn[.]com/[a-zA-Z0-9._%/-]+", url)]
+        cover = next((url for url in images if "-t500x500." in url or "-t300x300." in url), None)
+        if not cover and images:
+            cover = get_large_artwork_url(images[-1])
+        seen.add(identity)
+        tracks.append({"permalink": permalink, "id": "sc:" + identity, "title": (item.title or name)[:300],
+                       "artist": (row.get("artist") or item.artist or user)[:300],
+                       "duration": row.get("duration") or 0, "image": cover or "", "album": "SoundCloud"})
+    return {"tracks": tracks}
+
+
+def canonical_soundcloud_set(url):
+    from urllib.parse import parse_qs, urlsplit
+
+    match = re.fullmatch(r"https://(?:(?:www|m)\.)?soundcloud\.com/([a-zA-Z0-9_-]+)/sets/([a-zA-Z0-9_-]+)/?(?:\?[^#]*)?(?:#.*)?", url)
+    if not match or "secret_token" in parse_qs(urlsplit(url).query, keep_blank_values=True):
+        raise HTTPException(400, "Use a public SoundCloud playlist link.")
+    return f"https://soundcloud.com/{match[1]}/sets/{match[2]}"
+
+
+def complete_soundcloud_set(api, entries):
+    # Flat sets often return only track IDs. Fetch public metadata in batches,
+    # then reconstruct the original order, including repeated tracks.
+    def key(row):
+        return str(row.get("id", "")).removeprefix("soundcloud:tracks:") if isinstance(row, dict) else ""
+
+    missing = list(dict.fromkeys(key(row) for row in entries if re.fullmatch(r"[0-9]{1,20}", key(row))
+                                and not row.get("title") and row.get("availability") in (None, "public")))
+    if not missing:
+        return entries
+    extractor = api.get_info_extractor("SoundcloudSet")
+    resolved = {}
+    for start in range(0, len(missing), 50):
+        batch = missing[start:start + 50]
+        items = extractor._call_api(extractor._API_V2_BASE + "tracks", "public-set",
+                                    query={"ids": ",".join(batch)}, headers=extractor._HEADERS)
+        for item in items or []:
+            if (not isinstance(item, dict) or key(item) not in batch or item.get("sharing") != "public"
+                    or item.get("streamable") is False or item.get("policy") in ("BLOCK", "SNIP")):
+                continue
+            resolved[key(item)] = {
+                "id": key(item), "title": item.get("title"),
+                "uploader": (item.get("user") or {}).get("username"),
+                "artist": (item.get("publisher_metadata") or {}).get("artist"),
+                "webpage_url": item.get("permalink_url"), "thumbnail": item.get("artwork_url"),
+                "duration": (item.get("duration") or 0) / 1000,
+            }
+    return [resolved.get(key(row), row) if isinstance(row, dict) and not row.get("title")
+            and row.get("availability") in (None, "public") else row for row in entries]
+
+
+def soundcloud_playlist(url):
+    canonical = canonical_soundcloud_set(url)
+    options = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True,
+               "socket_timeout": 8, "retries": 0, "cachedir": False, "playlistend": 501}
+    try:
+        with yt_dlp.YoutubeDL(options) as api:
+            data = api.extract_info(canonical, download=False) or {}
+            entries = list(data.get("entries") or [])
+            if len(entries) <= 500 and data.get("availability") in (None, "public"):
+                entries = complete_soundcloud_set(api, entries)
+    except (yt_dlp.utils.DownloadError, yt_dlp.utils.ExtractorError):
+        raise HTTPException(502, "Cannot read this public SoundCloud playlist.") from None
+    if data.get("availability") not in (None, "public") or not entries:
+        raise HTTPException(400, "No public tracks found.")
+    if len(entries) > 500:
+        raise HTTPException(400, "SoundCloud import supports up to 500 songs.")
+    tracks = [t for t in soundcloud_metadata(entries, deduplicate=False)["tracks"] if t["permalink"]]
+    if not tracks:
+        raise HTTPException(400, "No public tracks found.")
+    return {"title": (data.get("title") or "SoundCloud")[:200], "tracks": tracks,
+            "skipped": len(entries) - len(tracks)}
+
+
 def soundcloud_search(query):
     options = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True, "socket_timeout": 8, "retries": 0, "cachedir": False}
     with yt_dlp.YoutubeDL(options) as api:
         data = api.extract_info("scsearch15:" + query, download=False)
-    tracks = []
-    for t in (data or {}).get("entries", []):
-        identity = str(t.get("id", ""))
-        if not re.fullmatch(r"\d{1,20}", identity):
-            continue
-        tracks.append({"id": "sc:" + identity, "title": str(t.get("title", "Untitled"))[:300], "artist": str(t.get("uploader", "SoundCloud"))[:300], "duration": t.get("duration") or 0, "image": t.get("thumbnail") or "", "album": "SoundCloud"})
-    return {"tracks": tracks}
+    return soundcloud_metadata((data or {}).get("entries") or [])
 
 
 def studio_title(value):

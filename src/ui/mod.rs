@@ -366,7 +366,6 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                     | Page::Search
                     | Page::MusicBrowse(_)
                     | Page::JuiceVault
-                    | Page::SoundCloud
                     | Page::Mods
                     | Page::Settings
                     | Page::Queue
@@ -436,7 +435,6 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                                 Page::NewReleases => new_releases::page(app, ui),
                                 Page::Search | Page::MusicBrowse(_) => music_search::show(app, ui),
                                 Page::JuiceVault => mods::juicevault(app, ui),
-                                Page::SoundCloud => mods::soundcloud(app, ui),
                                 Page::Mods => mods::show(app, ui),
                                 Page::LocalCollection(source) => {
                                     collection::source_playlist(app, ui, &source)

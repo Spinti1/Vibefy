@@ -99,3 +99,20 @@ test('a disconnected empty service cannot keep a stale audio source',()=>{
  assert.equal(p.api.getAttribute('src'),'');
  assert.equal(p.api.canMoveTo(0),false);
 });
+
+test('native queues hand back to the page before a widget track, including shuffle and repeat',()=>{
+ const p=page(),tracks=[{id:'abcdefghijk'},{id:'sc:47'},{id:'12345678901'},{id:'lmnopqrstuv'}];
+ p.api.loadQueue(tracks,3,false,0,false,true,[3,0,1,2]);
+ assert.deepEqual(p.packets.at(-1).tracks,[tracks[3],tracks[0]]);
+ assert.equal(p.packets.at(-1).repeat,false);
+ p.api.modes(false,true);
+ assert.equal(p.packets.at(-1).repeat,false);
+ let ends=0;p.api.addEventListener('ended',()=>ends++);
+ const last={id:tracks[0].id,index:1,generation:1,ended:true};
+ p.window.vibefyNativePlaybackState(last);p.window.vibefyNativePlaybackState(last);
+ assert.equal(ends,1);assert.equal(p.api.snapshot().index,0);
+ p.api.loadQueue(tracks,2,false,0,false,true,[3,0,1,2]);
+ assert.deepEqual(p.packets.at(-1).tracks,[tracks[2]]);
+ p.api.loadQueue([tracks[2]],0,false,0,false,true);
+ assert.equal(p.packets.at(-1).repeat,true);
+});

@@ -439,22 +439,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: Id) {
             }
             super::music_accounts::juice_connect(app, ui);
         }
-        Id::WaveLink => {
-            if theme::soft_button(
-                ui,
-                &app.palette,
-                Some(Icon::Search),
-                "SoundCloud search",
-                true,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::Open(Page::SoundCloud));
-            }
-            ui.small(
-                "WaveLink by xoft122 (MIT). Public, unprotected tracks; no account token stored.",
-            );
-        }
+        Id::WaveLink => {}
         Id::YouTube => {}
         Id::Vivy | Id::SoundVisualizer => {
             ui.small("Open Visualizers beside Lyrics. Display settings are available inside the visualizer; fullscreen is optional.");
@@ -501,118 +486,12 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: Id) {
     }
 }
 
-/// WaveLink keeps its query and results independent of Spotify search.
-pub fn soundcloud(app: &mut App, ui: &mut egui::Ui) {
-    let palette = app.palette;
-    ui.add_space(12.0);
-    theme::text(ui, "SoundCloud search", theme::bold(28.0), palette.text);
-    ui.label(
-        egui::RichText::new("Find public tracks and artists with WaveLink.")
-            .color(palette.secondary),
-    );
-    if !app.settings.addons.installed.contains(&Id::WaveLink) {
-        ui.label("Install WaveLink from Mods to use SoundCloud search.");
-        if theme::soft_button(ui, &palette, Some(Icon::ShoppingCart), "Open Mods", true).clicked() {
-            app.actions.push(Action::Open(Page::Mods));
-        }
-        return;
-    }
-    if !app.settings.addons.active(Id::WaveLink) {
-        ui.label("WaveLink is disabled.");
-        button(
-            app,
-            ui,
-            "Enable WaveLink",
-            Command::Enable(Id::WaveLink, true),
-            true,
-        );
-        return;
-    }
-    ui.add_space(16.0);
-    let searching = app.addons.busy && app.addons.fetching_soundcloud;
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 105.0).max(100.0);
-        let response = super::widgets::search_field(
-            ui,
-            &palette,
-            app.locale,
-            egui::Id::new("soundcloud-query"),
-            &mut app.addons.query,
-            "Track or artist on SoundCloud",
-            width,
-        );
-        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if app.addons.soundcloud_focus_requested {
-            app.addons.soundcloud_focus_requested = false;
-            response.request_focus();
-        }
-        let clicked = ui
-            .add_enabled_ui(
-                !app.addons.busy && !app.addons.query.trim().is_empty(),
-                |ui| theme::soft_button(ui, &palette, Some(Icon::Search), "Search", true).clicked(),
-            )
-            .inner;
-        if (submitted || clicked) && !app.addons.busy && !app.addons.query.trim().is_empty() {
-            app.actions
-                .push(Action::Addon(Command::Fetch(Request::SoundCloud(
-                    app.addons.query.clone(),
-                ))));
-        }
-    });
-    if app.addons.busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(if searching {
-                "Searching SoundCloud…"
-            } else {
-                "A playlist import is running…"
-            });
-            button(app, ui, "Cancel", Command::CancelFetch, false);
-        });
-    }
-    if let Some(message) = &app.addons.soundcloud_message {
-        ui.label(egui::RichText::new(message).color(palette.secondary));
-    }
-    ui.add_space(12.0);
-    if let Some(collection) = app.addons.soundcloud_result.clone() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} · {} tracks",
-                collection.title,
-                collection.tracks.len()
-            ));
-            if theme::soft_button(ui, &palette, Some(Icon::Play), "Play all", true).clicked() {
-                app.actions.push(Action::Addon(Command::Play {
-                    tracks: collection.tracks.clone(),
-                    index: 0,
-                }));
-            }
-            let saved = app
-                .addons
-                .collections
-                .iter()
-                .any(|c| c.source == collection.source);
-            if !saved
-                && theme::soft_button(ui, &palette, Some(Icon::Plus), "Save on Home", false)
-                    .clicked()
-            {
-                app.actions.push(Action::Addon(Command::SaveSoundCloud));
-            }
-        });
-        soundcloud_tracks(app, ui, &collection.tracks);
-    } else if !searching {
-        ui.label("Enter a track or artist above to search SoundCloud.");
-    }
-    ui.add_space(12.0);
-    ui.small("Public, unprotected uploads only. Availability and audio quality depend on the upload. WaveLink by xoft122 (MIT).");
-}
-
-fn soundcloud_tracks(app: &mut App, ui: &mut egui::Ui, tracks: &[crate::player::LocalTrack]) {
+fn juice_tracks(app: &mut App, ui: &mut egui::Ui, tracks: &[crate::player::LocalTrack]) {
     let palette = app.palette;
     let playing_uri = app.now_playing().filter(|now| now.local).map(|now| now.uri);
     let height = (ui.available_height() - 56.0).max(180.0);
     egui::ScrollArea::vertical()
-        .id_salt("soundcloud-results")
+        .id_salt("juice-tracks")
         .max_height(height)
         .show_rows(ui, 60.0, tracks.len(), |ui, range| {
             for index in range {
@@ -804,7 +683,7 @@ pub fn juicevault(app: &mut App, ui: &mut egui::Ui) {
             ui.small("No close title matches. Try another spelling or an alternate title.");
         }
         ui.push_id("juicevault-results", |ui| {
-            soundcloud_tracks(app, ui, &collection.tracks)
+            juice_tracks(app, ui, &collection.tracks)
         });
     }
 }

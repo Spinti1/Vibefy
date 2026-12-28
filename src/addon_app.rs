@@ -770,11 +770,6 @@ impl App {
             self.addons.juice_message = result.as_ref().err().cloned();
             self.addons.fetching_juice = false;
         }
-        if self.addons.fetching_soundcloud {
-            self.addons.soundcloud_result = result.as_ref().ok().cloned();
-            self.addons.soundcloud_message = result.as_ref().err().cloned();
-            self.addons.fetching_soundcloud = false;
-        }
         match result {
             Ok(collection) => {
                 self.addons.message = None;
@@ -825,7 +820,6 @@ impl App {
             AddonCommand::CancelFetch => {
                 self.addons.request = self.addons.request.wrapping_add(1);
                 self.addons.busy = false;
-                self.addons.fetching_soundcloud = false;
                 self.addons.fetching_juice = false;
                 self.backend.send(Command::AddonCancel);
             }
@@ -900,12 +894,6 @@ impl App {
                     self.addons.juice_message = None;
                 }
                 self.addons.busy = true;
-                self.addons.fetching_soundcloud =
-                    matches!(query, crate::addons::Request::SoundCloud(_));
-                if self.addons.fetching_soundcloud {
-                    self.addons.soundcloud_result = None;
-                    self.addons.soundcloud_message = None;
-                }
                 self.addons.request = self.addons.request.wrapping_add(1);
                 self.addons.result = None;
                 self.addons.message = None;
@@ -916,11 +904,6 @@ impl App {
             }
             AddonCommand::SaveCollection => {
                 if let Some(collection) = self.addons.result.clone() {
-                    self.save_source_collection(collection);
-                }
-            }
-            AddonCommand::SaveSoundCloud => {
-                if let Some(collection) = self.addons.soundcloud_result.clone() {
                     self.save_source_collection(collection);
                 }
             }
@@ -1086,11 +1069,6 @@ impl App {
             self.backend.send(Command::AddonCancel);
             self.addons.request = self.addons.request.wrapping_add(1);
             self.addons.busy = false;
-            self.addons.fetching_soundcloud = false;
-            if id == Id::WaveLink {
-                self.addons.soundcloud_result = None;
-                self.addons.soundcloud_message = None;
-            }
             self.addons.result = None;
         }
     }

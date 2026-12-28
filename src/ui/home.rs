@@ -1408,28 +1408,6 @@ mod tests {
             source: format!("https://open.spotify.com/playlist/{id}"),
             ..Default::default()
         });
-        app.personal.spotify = Some(crate::spotify_library::Catalog {
-            account: "example".into(),
-            name: "Example".into(),
-            loaded: true,
-            entries: vec![
-                crate::spotify_library::Entry {
-                    editable: false,
-                    id: id.into(),
-                    title: "Imported playlist".into(),
-                    image: None,
-                    count: None,
-                },
-                crate::spotify_library::Entry {
-                    editable: true,
-                    id: "liked".into(),
-                    title: "Liked Songs".into(),
-                    image: None,
-                    count: None,
-                },
-            ],
-            ..Default::default()
-        });
         assert_eq!(
             super::quick_access_tiles(&app)
                 .iter()

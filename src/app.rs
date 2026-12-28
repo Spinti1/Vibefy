@@ -2925,6 +2925,19 @@ impl App {
                 continue;
             }
             match event {
+                Event::MusicPreview {
+                    serial,
+                    mut results,
+                } => {
+                    if serial == self.search.serial
+                        && self.search.music.loading
+                        && self.search.music.source_key.starts_with("ytmusic:search:")
+                    {
+                        results.continuation = None;
+                        self.search.music.results = results;
+                        self.search.results_serial = serial;
+                    }
+                }
                 Event::MusicSearched {
                     serial,
                     query,
@@ -2968,12 +2981,6 @@ impl App {
                     }
                 }
                 Event::Personal { request, result } => self.receive_personal(request, result),
-                Event::SpotifyAddition {
-                    account,
-                    playlist,
-                    uris,
-                    result,
-                } => self.receive_spotify_addition(account, playlist, uris, result),
                 Event::PersonalProgress { request, message } => {
                     if let Some(pending) = self.personal.tasks.get_mut(&request) {
                         pending.message = message;
@@ -3603,7 +3610,7 @@ impl App {
                     self.load_new_release_page(true);
                 }
             }
-            Page::Search | Page::MusicBrowse(_) | Page::SoundCloud | Page::JuiceVault => {}
+            Page::Search | Page::MusicBrowse(_) | Page::JuiceVault => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -5855,7 +5862,7 @@ impl App {
                     self.run_music_search(self.search.committed.clone(), true);
                 }
             }
-            Page::SoundCloud | Page::JuiceVault => {}
+            Page::JuiceVault => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -9398,9 +9405,6 @@ impl App {
             } else if !source.starts_with(crate::recommendations::PREFIX) {
                 self.start_source_artwork(source);
             }
-        }
-        if page == Page::SoundCloud {
-            self.addons.soundcloud_focus_requested = true;
         }
         self.pending_link = None;
         self.prerelease_request = None;
@@ -13045,22 +13049,6 @@ impl App {
                 });
             }
             Action::SignOut => {
-                self.backend.send(Command::CancelSpotifyImports);
-                self.personal.spotify = None;
-                self.personal.spotify_busy = false;
-                self.personal.spotify_importing = false;
-                self.personal.spotify_queue.clear();
-                self.personal
-                    .tasks
-                    .retain(|_, pending| !pending.fingerprint.starts_with("spotify-"));
-                self.personal.spotify_pending.clear();
-                self.personal.spotify_probe_tried = true;
-                self.personal.spotify_resume_account = None;
-                self.personal.next = self.personal.next.wrapping_add(1);
-                self.backend.send(Command::Personal {
-                    request: self.personal.next,
-                    task: crate::personal_library::Task::SpotifyDisconnect,
-                });
                 self.personal.started = false;
                 self.settings.welcome_completed = false;
                 self.settings_dirty = true;
@@ -15542,7 +15530,7 @@ mod tests {
                     .expect("missing card")
             };
             let stats = card("Listening stats");
-            let accounts = card("Accounts");
+            let accounts = card("Accounts & Imports");
             if width < 500.0 {
                 assert!(stats.bottom() < accounts.top(), "{stats:?} {accounts:?}");
                 assert_eq!(stats.x_range(), accounts.x_range());
@@ -15619,9 +15607,9 @@ mod tests {
             draw(app, vec![Event::PointerMoved(b)]);
             draw(app, vec![press(b, false)]);
         };
-        drag(&mut app, "Accounts", "Your music, your playlists");
+        drag(&mut app, "Accounts & Imports", "Your music, your playlists");
         assert_eq!(app.settings.home.card_order, [2, 1, 0]);
-        drag(&mut app, "Vibefy playlists", "Accounts");
+        drag(&mut app, "Vibefy playlists", "Accounts & Imports");
         assert_eq!(app.settings.home.section_order[0], 4);
         drag(&mut app, "First mix", "Second mix");
         assert_eq!(app.settings.home.tiles["vibefy"][0], "local:First mix");
@@ -15632,7 +15620,7 @@ mod tests {
         drag(&mut app, "First mix", "Second mix");
         assert_eq!(app.settings.home.tiles["vibefy"][0], "local:Second mix");
         app.music_accounts[0].connected = true;
-        drag(&mut app, "Listening stats", "Accounts");
+        drag(&mut app, "Listening stats", "Accounts & Imports");
         assert_eq!(app.settings.home.card_order, [1, 2, 0]);
         assert!(!app.actions.iter().any(|a| matches!(a, Action::Open(_))));
     }
@@ -15690,7 +15678,7 @@ mod tests {
                 }
                 for label in [
                     "Create playlist",
-                    "Accounts",
+                    "Accounts & Imports",
                     "Spotify",
                     "YouTube",
                     "Vibefy playlists",
@@ -15771,367 +15759,6 @@ mod tests {
         assert_eq!(now.position_ms, 3100);
         assert_eq!(app.spicy_audio_position(&now), 3100);
     }
-    #[test]
-    fn spotify_connection_survives_catalog_and_watch_errors() {
-        use crate::personal_library::{Output, Pending};
-        use crate::spotify_library::{Catalog, Entry};
-        let mut app = test_app("spotify-connection-state");
-        app.backend.set_offline(true);
-        app.offline = true;
-        let entry = Entry {
-            editable: true,
-            id: "liked".into(),
-            title: "Liked Songs".into(),
-            image: None,
-            count: None,
-        };
-        app.personal.spotify = Some(Catalog {
-            account: "account".into(),
-            name: "Example".into(),
-            entries: vec![entry],
-            loaded: true,
-            error: None,
-        });
-        app.personal.spotify_resume_account = Some("account".into());
-        app.personal.tasks.insert(
-            1,
-            Pending {
-                source: None,
-                backup: false,
-                fingerprint: "spotify-account".into(),
-                epoch: 0,
-                message: String::new(),
-            },
-        );
-        app.receive_personal(
-            1,
-            Ok(Output::SpotifyCatalog(Some(Catalog {
-                account: "account".into(),
-                name: "Example".into(),
-                loaded: true,
-                error: Some("List temporarily unavailable".into()),
-                ..Default::default()
-            }))),
-        );
-        assert_eq!(app.personal.spotify.as_ref().unwrap().entries.len(), 1);
-        assert_eq!(
-            app.personal.message.as_deref(),
-            Some("List temporarily unavailable")
-        );
-        assert!(!app.personal.spotify_busy);
-        assert!(app.personal.tasks.is_empty());
-        app.personal.tasks.insert(
-            2,
-            Pending {
-                source: None,
-                backup: false,
-                fingerprint: "spotify-watch".into(),
-                epoch: 0,
-                message: String::new(),
-            },
-        );
-        app.receive_personal(2, Err("Network unavailable".into()));
-        assert!(app.personal.spotify.is_some());
-        app.personal.tasks.insert(
-            3,
-            Pending {
-                source: None,
-                backup: false,
-                fingerprint: "spotify-account".into(),
-                epoch: 0,
-                message: String::new(),
-            },
-        );
-        app.receive_personal(3, Ok(Output::SpotifyDisconnected));
-        assert!(app.personal.spotify.is_none());
-    }
-    #[test]
-    fn spotify_sync_follow_is_opt_in_and_remote_updates_keep_local_additions() {
-        use crate::personal_library::{Action as Edit, Output, Pending};
-        use crate::spotify_library::{Catalog, Entry};
-        let mut app = test_app("spotify-follow");
-        app.backend.set_offline(true);
-        app.offline = true;
-        let entry = Entry {
-            editable: true,
-            id: "1234567890123456789012".into(),
-            title: "Example".into(),
-            image: None,
-            count: None,
-        };
-        let source = entry.source("account");
-        let key = crate::spotify_sync::account_key("account");
-        app.personal.spotify = Some(Catalog {
-            account: "account".into(),
-            name: "Example".into(),
-            entries: vec![entry.clone()],
-            ..Default::default()
-        });
-        let song = |id: &str| crate::player::LocalTrack {
-            uri: format!("spotify:track:{id:0<22}"),
-            ..Default::default()
-        };
-        let list = crate::addons::Collection {
-            source: source.clone(),
-            title: "Example".into(),
-            tracks: vec![song("original"), song("pending")],
-            ..Default::default()
-        };
-        for follow in [false, true] {
-            app.apply_personal(Edit::SpotifyImport {
-                selected: vec![entry.id.clone()],
-                backup: false,
-                follow,
-            });
-            let request = *app.personal.tasks.keys().next().unwrap();
-            app.receive_personal(request, Ok(Output::Imported(list.clone())));
-            assert_eq!(app.settings.spotify_playlists.contains_key(&source), follow);
-        }
-        for (request, account, expected) in [
-            (100, "other", 2),
-            (101, key.as_str(), 3),
-            (102, key.as_str(), 3),
-        ] {
-            app.personal.tasks.insert(
-                request,
-                Pending {
-                    source: Some(source.clone()),
-                    backup: false,
-                    fingerprint: "spotify-watch".into(),
-                    epoch: 0,
-                    message: String::new(),
-                },
-            );
-            app.receive_personal(
-                request,
-                Ok(Output::SpotifyChanged {
-                    source: source.clone(),
-                    account: account.into(),
-                    snapshot: "revision".into(),
-                    collection: Some(crate::addons::Collection {
-                        source: source.clone(),
-                        tracks: vec![song("original"), song("new")],
-                        ..Default::default()
-                    }),
-                }),
-            );
-            let current = app.source_collection(&source).unwrap();
-            assert_eq!(current.tracks.len(), expected);
-            assert!(current.tracks.iter().any(|t| t.uri == song("pending").uri));
-        }
-        assert_eq!(app.settings.spotify_playlists[&source].snapshot, "revision");
-    }
-    #[test]
-    fn spotify_sync_ignores_late_search_and_previous_account_write_events() {
-        use crate::personal_library::{Dialog, Output, Pending};
-        let mut app = test_app("spotify-stale");
-        app.backend.set_offline(true);
-        app.offline = true;
-        app.personal.spotify = Some(crate::spotify_library::Catalog {
-            account: "current".into(),
-            name: "Example".into(),
-            entries: vec![],
-            ..Default::default()
-        });
-        app.personal.spotify_search_serial = 2;
-        app.personal.dialog = Some(Dialog::SpotifyAdd {
-            source: Default::default(),
-            query: String::new(),
-            results: Loadable::Loading,
-            selected: None,
-            destination: None,
-            local_source: None,
-            local: true,
-            backup: false,
-        });
-        app.personal.tasks.insert(
-            1,
-            Pending {
-                source: None,
-                backup: false,
-                fingerprint: "spotify-search:1".into(),
-                epoch: 0,
-                message: String::new(),
-            },
-        );
-        app.receive_personal(
-            1,
-            Ok(Output::SpotifyMatches {
-                serial: 1,
-                tracks: vec![],
-            }),
-        );
-        assert!(matches!(
-            app.personal.dialog,
-            Some(Dialog::SpotifyAdd {
-                results: Loadable::Loading,
-                ..
-            })
-        ));
-        app.receive_spotify_addition(
-            "previous".into(),
-            "liked".into(),
-            vec!["spotify:track:1234567890123456789012".into()],
-            None,
-        );
-        assert!(app.personal.spotify_pending.is_empty());
-        assert!(app.personal.message.is_none());
-    }
-    #[test]
-    fn spotify_import_is_sequential_and_failure_preserves_completed_and_existing_copies() {
-        use crate::personal_library::{Action as Edit, Output};
-        use crate::spotify_library::{Catalog, Entry};
-        let mut app = test_app("spotify-import-batch");
-        app.backend.set_offline(true);
-        app.offline = true;
-        app.settings.welcome_completed = true;
-        let entries: Vec<_> = ["1234567890123456789012", "2234567890123456789012"]
-            .into_iter()
-            .map(|id| Entry {
-                editable: true,
-                id: id.into(),
-                title: "Example playlist".into(),
-                image: None,
-                count: Some(0),
-            })
-            .collect();
-        let original = crate::addons::Collection {
-            source: entries[1].source("account"),
-            title: "Existing copy".into(),
-            ..Default::default()
-        };
-        app.addons.collections.push(original.clone());
-        app.personal.spotify = Some(Catalog {
-            account: "account".into(),
-            name: "Example".into(),
-            entries: entries.clone(),
-            ..Default::default()
-        });
-        app.apply_personal(Edit::SpotifyImport {
-            selected: entries.iter().map(|e| e.id.clone()).collect(),
-            backup: false,
-            follow: false,
-        });
-        assert_eq!(app.personal.tasks.len(), 1);
-        assert_eq!(app.personal.spotify_queue.len(), 1);
-        let request = *app.personal.tasks.keys().next().unwrap();
-        app.receive_personal(
-            request,
-            Ok(Output::Imported(crate::addons::Collection {
-                source: entries[0].source("account"),
-                title: "Imported copy".into(),
-                ..Default::default()
-            })),
-        );
-        assert_eq!(app.personal.tasks.len(), 1);
-        assert_eq!(app.personal.spotify_queue.len(), 0);
-        assert!(
-            app.source_collection(&entries[0].source("account"))
-                .is_some()
-        );
-        let request = *app.personal.tasks.keys().next().unwrap();
-        app.receive_personal(request, Err("Spotify is limiting library reads".into()));
-        assert!(!app.personal.spotify_importing);
-        assert!(app.personal.tasks.is_empty());
-        assert_eq!(app.source_collection(&original.source), Some(&original));
-        assert_eq!(app.addons.collections.len(), 2);
-    }
-    #[test]
-    fn spotify_import_youtube_copy_is_opt_in_and_account_bound() {
-        use crate::personal_library::{Output, Pending};
-        let mut app = test_app("spotify-import-backup");
-        app.backend.set_offline(true);
-        app.offline = true;
-        app.personal.scope = Some("youtube-account".into());
-        app.music_accounts[0].connected = true;
-        app.music_accounts_serial[0] = 3;
-        for (id, kind, epoch, expected) in [
-            (1, "spotify-import", 3, false),
-            (2, "spotify-import-backup", 2, false),
-            (3, "spotify-import-backup", 3, true),
-        ] {
-            let source = crate::personal_library::new_source();
-            app.personal.tasks.insert(
-                id,
-                Pending {
-                    source: Some(source.clone()),
-                    backup: false,
-                    fingerprint: kind.into(),
-                    epoch,
-                    message: String::new(),
-                },
-            );
-            app.receive_personal(
-                id,
-                Ok(Output::Imported(crate::addons::Collection {
-                    source: source.clone(),
-                    title: "Imported".into(),
-                    ..Default::default()
-                })),
-            );
-            assert_eq!(
-                app.settings.playlist_backups.contains_key(&source),
-                expected
-            );
-        }
-    }
-    #[test]
-    fn spotify_import_does_not_send_later_batch_entries_to_a_changed_youtube_account() {
-        use crate::personal_library::{Action as Edit, Output};
-        use crate::spotify_library::{Catalog, Entry};
-        let mut app = test_app("spotify-import-batch-account");
-        app.backend.set_offline(true);
-        app.offline = true;
-        app.settings.welcome_completed = true;
-        app.music_accounts[0].connected = true;
-        app.music_accounts_serial[0] = 3;
-        app.personal.scope = Some("youtube-one".into());
-        let entries: Vec<_> = ["1234567890123456789012", "2234567890123456789012"]
-            .into_iter()
-            .map(|id| Entry {
-                editable: true,
-                id: id.into(),
-                title: "Playlist".into(),
-                image: None,
-                count: None,
-            })
-            .collect();
-        app.personal.spotify = Some(Catalog {
-            account: "spotify".into(),
-            name: "Example".into(),
-            entries: entries.clone(),
-            ..Default::default()
-        });
-        app.apply_personal(Edit::SpotifyImport {
-            selected: entries.iter().map(|e| e.id.clone()).collect(),
-            backup: true,
-            follow: false,
-        });
-        let request = *app.personal.tasks.keys().next().unwrap();
-        assert_eq!(
-            app.personal.tasks[&request].fingerprint,
-            "spotify-import-backup"
-        );
-        app.music_accounts_serial[0] = 4;
-        app.personal.scope = Some("youtube-two".into());
-        app.receive_personal(
-            request,
-            Ok(Output::Imported(crate::addons::Collection {
-                source: entries[0].source("spotify"),
-                title: "First copy".into(),
-                ..Default::default()
-            })),
-        );
-        let next = app
-            .personal
-            .tasks
-            .values()
-            .find(|p| p.fingerprint.starts_with("spotify-import"))
-            .unwrap();
-        assert_eq!(next.fingerprint, "spotify-import");
-        assert!(app.settings.playlist_backups.is_empty());
-    }
-
     /// #623: the missing-output message the sink reports is the one the
     /// catalogues translate.
     #[test]

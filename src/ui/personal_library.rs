@@ -243,12 +243,15 @@ fn stats_card(app: &mut App, ui: &mut egui::Ui) {
 
 fn account_actions(app: &mut App, ui: &mut egui::Ui) {
     let p = app.palette;
-    home_heading(ui, &p, "Accounts");
+    home_heading(ui, &p, "Accounts & Imports");
     ui.add_space(6.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.style_mut().spacing.button_padding.x = 12.0;
     if service_button(ui, &p, Icon::YouTubeBrand, "YouTube", 124.0).clicked() {
         send(app, Edit::Show(Dialog::YouTube));
+    }
+    if service_button(ui, &p, Icon::SoundCloudBrand, "SoundCloud", 124.0).clicked() {
+        send(app, Edit::Show(Dialog::SoundCloud(String::new())));
     }
     if service_button(ui, &p, Icon::SpotifyBrand, "Spotify", 124.0).clicked() {
         send(
@@ -308,6 +311,7 @@ const MENU_CONTROL_RADIUS: u8 = 12;
 fn menu_icon_color(p: &theme::Palette, icon: Icon) -> egui::Color32 {
     match icon {
         Icon::YouTubeBrand => egui::Color32::from_rgb(231, 66, 75),
+        Icon::SoundCloudBrand => egui::Color32::from_rgb(255, 104, 35),
         Icon::SpotifyBrand => egui::Color32::from_rgb(29, 171, 90),
         _ => p.accent,
     }
@@ -683,7 +687,6 @@ pub fn song_menu(
         // Public imports can be edited locally. For synced copies a local-only
         // removal would be undone by the next synchronization.
         if remote
-            && !app.settings.spotify_playlists.contains_key(&source)
             && !app.settings.playlist_backups.contains_key(&source)
             && super::widgets::menu_item(
                 ui,
@@ -724,8 +727,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         ui.set_width(width); ui.set_max_height((ctx.content_rect().height()-120.0).max(180.0)); ui.spacing_mut().item_spacing.y=10.0;
         let (primary,enabled)=egui::ScrollArea::vertical().id_salt("playlist-dialog-scroll").max_height((ctx.content_rect().height()-220.0).max(100.0)).show(ui,|ui| {
             let (title,icon)=match &dialog {
-                Dialog::SpotifyAdd{..}=>("Add to Spotify",Icon::SpotifyBrand),
-                Dialog::Spotify{..}=>("Spotify",Icon::SpotifyBrand),
+                Dialog::SoundCloud(_)=>("Import SoundCloud playlist",Icon::SoundCloudBrand),
                 Dialog::YouTube=>("YouTube",Icon::YouTubeBrand),
                 Dialog::New{..}=>("Create playlist",Icon::Music),
                 Dialog::Import{youtube:true,..}=>("Import YouTube playlist",Icon::YouTubeBrand),
@@ -790,13 +792,6 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     }
                     ("Done",true)
                 }
-                Dialog::Spotify { .. } | Dialog::SpotifyAdd { .. } => {
-                    ui.label("Use a public Spotify playlist link to import songs.");
-                    if account_button(ui,&p,Icon::ListPlus,"Import public playlist by link").clicked(){
-                        action=Some(Edit::Show(Dialog::Import{youtube:false,url:String::new(),backup:false}));
-                    }
-                    ("Done",true)
-                }
                 Dialog::New{name,backup}=>{
                     playlist_preview(ui,app,if name.trim().is_empty(){"Your new playlist"}else{name.trim()},"Vibefy playlist · This device");
                     ui.label(egui::RichText::new("PLAYLIST NAME").size(10.5).strong().color(p.secondary));
@@ -804,6 +799,16 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     ui.label(egui::RichText::new("Add songs from search with Add to Vibefy playlist.").size(12.0).color(p.secondary));
                     backup_option(app,ui,backup);
                     ("Create playlist",crate::playlist_tools::valid_title(name))
+                }
+                Dialog::SoundCloud(url)=>{
+                    ui.label(egui::RichText::new("Import a public SoundCloud playlist. Your original stays unchanged.").color(p.secondary));
+                    ui.label(egui::RichText::new("PLAYLIST LINK").size(10.5).strong().color(p.secondary));
+                    text_field(ui,&p,url,"https://soundcloud.com/artist/sets/playlist",500);
+                    let valid=crate::addons::soundcloud_set_url(url).is_some();
+                    if !valid && !url.trim().is_empty(){ui.colored_label(p.warning,"Use the full public link containing /sets/.");}
+                    let busy=app.personal.tasks.values().any(|t|!t.backup);
+                    if busy {ui.spinner();}
+                    ("Import playlist", valid&&!busy)
                 }
                 Dialog::Import{youtube,url,backup}=>{
                     ui.label(egui::RichText::new(if *youtube{"Add the songs from a YouTube playlist to your library."}else{"Bring a public Spotify playlist into Vibefy. No Spotify login needed."}).color(p.secondary));
@@ -854,8 +859,8 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 let room=ui.available_width();
                 if dialog_button(ui,&p,primary,true,enabled,room).clicked(){
                     action=Some(match &dialog {
+                        Dialog::SoundCloud(url)=>Edit::ImportSoundCloud(url.clone()),
                         Dialog::YouTube=>Edit::Close,
-                        Dialog::Spotify{..}|Dialog::SpotifyAdd{..}=>Edit::Close,
                         Dialog::New{name,backup}=>Edit::Create{name:name.clone(),backup:*backup},
                         Dialog::Import{youtube,url,backup}=>Edit::Import{youtube:*youtube,url:url.clone(),backup:*backup},
                         Dialog::Rename{source,name,cover}=>Edit::Rename{source:source.clone(),name:name.clone(),cover:cover.clone()},

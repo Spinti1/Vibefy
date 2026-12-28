@@ -100,3 +100,43 @@ test('adding an album keeps order, skips duplicates and leaves incomplete albums
  assert.equal(writes,1);
  assert.deepEqual(Array.from(list.tracks,t=>t.id),['abcdefghijk','bcdefghijkl','cdefghijklm']);
 });
+
+test('All blends both sources and preserves the SoundCloud ID',async()=>{
+ const p=page(),seen=[];
+ p.c.window.vibefySources={enabled:false,search:async q=>{seen.push(q);return [{id:'sc:32',artist:'Example',title:'One'}]}};
+ const filters=[...p.nodes.values()].find(n=>n.className==='search-filters');
+ assert.ok(!filters.children.some(b=>b.dataset.kind==='soundcloud'));
+ const pending=p.c.search('Artist One');
+ answer(p.requests[0],[{id:'abcdefghijk'},{id:'01234567890'},{id:'abcdefghijl'}]);
+ await pending;
+ assert.deepEqual(seen,['Artist One']);
+ assert.deepEqual(Array.from(p.c.results,t=>t.id),['abcdefghijk','01234567890','sc:32','abcdefghijl']);
+});
+
+test('a late SoundCloud reply cannot replace a newer search', async()=>{
+ const p=page();
+ let finish;
+ p.c.window.vibefySources={search:q=>q==='old'?new Promise(resolve=>{finish=resolve}):Promise.reject(Error('offline'))};
+ const first=p.c.search('old');
+ answer(p.requests[0],[{id:'abcdefghijk'}]);
+ const second=p.c.search('new');
+ answer(p.requests[1],[{id:'bbbbbbbbbbb'}]);
+ await second;
+ finish([{id:'sc:32'}]);
+ await first;
+ assert.deepEqual(Array.from(p.c.results,t=>t.id),['bbbbbbbbbbb']);
+});
+
+test('SoundCloud results survive a YouTube outage and album searches skip SoundCloud',async()=>{
+ const p=page(),seen=[];
+ p.c.window.vibefySources={search:async q=>{seen.push(q);return [{id:'sc:32'}]}};
+ const first=p.c.search('test');
+ p.requests[0].resolve({ok:false});
+ await first;
+ assert.equal(p.c.results[0].id,'sc:32');
+ vm.runInContext("searchKind='albums'",p.c);
+ const second=p.c.search('test');
+ answer(p.requests[1],[]);
+ await second;
+ assert.deepEqual(seen,['test']);
+});

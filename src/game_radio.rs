@@ -253,7 +253,7 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
         let r = &app.addons.radio;
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(56.), egui::Sense::hover());
         theme::paint_icon(ui, Icon::Radio, rect, 48., p.accent);
-        theme::text(ui, "Connected to VIctory", theme::bold(26.), p.text);
+        theme::text(ui, "Connected to game radio", theme::bold(26.), p.text);
         ui.add_space(6.);
         ui.label("Playback controls are in the game while the radio is connected.");
         ui.add_space(14.);
@@ -276,13 +276,7 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
                 .map_or("No track selected", |t| t.title.as_str())
         });
         ui.add_space(16.);
-        ui.label("7   Previous        8   Play / Pause        9   Next");
-        ui.label(
-            "Hold 8 for playlists and queue. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
-        );
-        ui.label(
-            "Hold D-pad left   ·   Y  Station     X  Previous     A  Play / Pause     B  Next",
-        );
+        ui.label("Press 0 to toggle the tablet and use Up / Down for volume.");
         ui.add_space(24.);
         if theme::soft_button(ui, &p, None, "Disconnect for this game session", false).clicked() {
             let mut r = std::mem::take(&mut app.addons.radio);
@@ -393,21 +387,12 @@ pub(crate) struct Installer {
     last: Option<std::path::PathBuf>,
 }
 
-fn choose(app: &mut App, cuts: bool, manual: bool) {
+fn choose(app: &mut App, cuts: bool) {
     let state = &mut app.addons.radio_installer;
     state.cuts = cuts;
     let last = state.last.clone();
     state.picker = Some(std::thread::spawn(move || {
-        if !manual
-            && let Ok(Some(folder)) = crate::radio_install::default_mods()
-            && folder
-                .parent()
-                .is_some_and(|p| p.join("victory-amd.exe").is_file())
-        {
-            return Ok(Some(folder));
-        }
-        let mut picker =
-            rfd::FileDialog::new().set_title("Choose VIctory, Vodka, LarpCity or the mods folder");
+        let mut picker = rfd::FileDialog::new().set_title("Choose your game or mods folder");
         if let Some(dir) = last
             .filter(|p| p.is_dir())
             .or_else(crate::radio_install::default_root)
@@ -451,7 +436,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!busy, |ui| {
             if theme::soft_button(ui, &p, None, "Install for game", true).clicked() {
-                choose(app, cuts, false);
+                choose(app, cuts);
             }
         });
         if theme::soft_button(
@@ -471,26 +456,17 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
         ui.menu_button("Check radio", |ui| {
             ui.set_max_width(290.);
             if app.addons.radio_installer.live {
-                ui.label("The game is communicating with Vibefy. Look for one Vibefy slot. Hold 8 to switch stations.");
+                ui.label("The game is communicating with Vibefy. Look for one Vibefy slot. Press 0 to open the tablet.");
             } else if copied {
-                ui.label("Plugin found, no signal from the game. Load a save using the same VIctory launcher. Check ASI support and game build 1.0.2.1.");
+                ui.label("Plugin found, no signal from the game. Load a save using the selected game client. Check ASI support and game build 1.0.2.1.");
             } else {
                 ui.label("Choose Install for game, then select the game folder containing the engine executable or its mods folder.");
             }
         });
         ui.menu_button("Controls", |ui| {
-            ui.label("7   Previous     8   Play / Pause     9   Next");
-            ui.label(
-                "Hold 8 for stations. Use - / = for volume. Tap 8 to resume after Esc or Alt+Tab.",
-            );
-            ui.label("Number row or NumPad with Num Lock on.");
-            ui.separator();
-            ui.label("Hold D-pad left and press");
-            ui.label("LB / L1    Controller menu");
-            ui.label("Y / Triangle    Change station");
-            ui.label("A / Cross    Play or pause");
-            ui.label("X / Square    Previous");
-            ui.label("B / Circle    Next");
+            ui.label("0   Open / close tablet in a vehicle");
+            ui.label("↑ / ↓   Volume while open");
+            ui.label("Click the station name to switch stations.");
         });
         if app.addons.radio.ignored != 0 && ui.button("Reconnect").clicked() {
             app.addons.radio.ignored = 0;
@@ -505,10 +481,10 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
     {
         state.checked = Some(Instant::now());
-        state.copied = crate::radio_install::default_mods()
-            .ok()
-            .flatten()
-            .or_else(|| state.last.clone())
+        state.copied = state
+            .last
+            .clone()
+            .or_else(|| crate::radio_install::default_mods().ok().flatten())
             .is_some_and(|p| crate::radio_install::installed(&p));
     }
     if state.job.is_some() || state.picker.is_some() {
@@ -561,6 +537,7 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_max_width(390.);
+            if !folder.join("ViceHook.dll").is_file() && !folder.parent().is_some_and(|p| p.join("ViceHook.dll").is_file()) {ui.label("ViceHook not detected. Audio can work without it, but the tablet requires ViceHook 0.16 with texture support.");}
             if let Some(name) = folder
                 .parent()
                 .and_then(|p| p.file_name())
@@ -569,10 +546,10 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
                     s.starts_with('v') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
                 })
             {
-                ui.strong(format!("VIctory AMD by Bogdy · {name}"));
+                ui.strong(format!("Client · {name}"));
             }
             ui.label(
-                "Close the game first. Both stations share one Vibefy slot. Hold 8 to switch.",
+                "Close the game first. Select Vibefy in the vehicle and press 0 for the tablet. The client must support ASI and ViceHook.",
             );
             ui.add_space(8.);
             ui.add(
@@ -607,6 +584,6 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         }));
     } else if change {
         let cuts = state.cuts;
-        choose(app, cuts, true);
+        choose(app, cuts);
     }
 }

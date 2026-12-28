@@ -341,14 +341,34 @@
   done.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   dialog.append(title,list,done);document.body.append(dialog);dialog.showModal();
  }
- for(const platform of ['spotify','youtube'])$('import-'+platform+'-form').onsubmit=async e=>{
+ let importing=false;
+ for(const platform of ['spotify','youtube','soundcloud'])$('import-'+platform+'-form').onsubmit=e=>{
+  e.preventDefault();return importPlaylist(platform,e.submitter||e.currentTarget.querySelector('button'));
+ };
+ async function importPlaylist(platform,button){
+  if(importing)return;
+  importing=true;
   const status=$(platform+'-import-status');
-  e.preventDefault();const button=e.submitter;button.disabled=true;let url;
+  button.disabled=true;let url;
   try{url=new URL($(platform+'-playlist-url').value);if(url.protocol!=='https:'||url.username||url.password||url.port)throw Error('Use an HTTPS playlist link.');let title,tracks,id,unmatched=0,importIssues=[];
    if(platform==='youtube'){
     if(!['www.youtube.com','youtube.com','music.youtube.com'].includes(url.hostname))throw Error('Use a YouTube playlist link.');id=url.searchParams.get('list');if(!id||!/^[A-Za-z0-9_-]{10,200}$/.test(id))throw Error('This link has no valid playlist ID.');status.textContent='Reading playlist…';const r=await fetch('/api/playlist?id='+encodeURIComponent(id),{signal:AbortSignal.timeout(30000)});const data=await r.json();if(!r.ok)throw Error(data.detail||'Import failed.');title=data.title;tracks=data.tracks;if(!tracks?.length)throw Error('This playlist has no supported public music recordings. Connect Google to import your own playlists.');id='youtube:'+id;
+   }else if(platform==='soundcloud'){
+    const match=url.pathname.match(/^\/([\w-]+)\/sets\/([\w-]+)\/?$/);
+    if(!['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(url.hostname)||!match||url.searchParams.has('secret_token'))
+     throw Error('Use a public soundcloud.com/artist/sets/playlist link.');
+    id='soundcloud:'+match[1]+':'+match[2];
+    status.textContent='Reading SoundCloud playlist…';
+    const canonical='https://soundcloud.com/'+match[1]+'/sets/'+match[2];
+    const response=await fetch('/api/import/soundcloud?url='+encodeURIComponent(canonical),{signal:AbortSignal.timeout(30000)});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.detail||'SoundCloud import unavailable.');
+    title=data.title;
+    tracks=data.tracks.filter(t=>/^sc:\d{1,20}$/.test(t?.id));
+    if(!tracks.length)throw Error('No public tracks found.');
+    unmatched=data.skipped||0;
    }else{
-    const m=url.pathname.match(/^\/playlist\/([A-Za-z0-9]{22})\/?$/);if(url.hostname!=='open.spotify.com'||!m)throw Error('Use an open.spotify.com/playlist/… link. Only public playlists can be imported.');id='spotify:'+m[1];const sourceTracks=[], skipped=[];let offset=0;do{status.textContent='Reading Spotify playlist · '+sourceTracks.length+' songs';const r=await fetch('/api/import/spotify?id='+m[1]+'&offset='+offset,{signal:AbortSignal.timeout(30000)});const data=await r.json();if(!r.ok)throw Error(data.detail||'Spotify import unavailable.');if(data.total>10000||!Array.isArray(data.tracks))throw Error('This playlist exceeds the supported browser import size.');title=data.title;sourceTracks.push(...data.tracks);skipped.push(...(data.skipped||[]));if(data.next!==null&&(!Number.isInteger(data.next)||data.next<=offset||data.next>20000))throw Error('Spotify returned an incomplete playlist.');offset=data.next;}while(offset!==null);
+    const m=url.pathname.match(/^\/(?:intl-[a-zA-Z-]+\/)?playlist\/([A-Za-z0-9]{22})\/?$/);if(url.hostname!=='open.spotify.com'||!m)throw Error('Use an open.spotify.com/playlist/… link. Only public playlists can be imported.');id='spotify:'+m[1];const sourceTracks=[], skipped=[];let offset=0;do{status.textContent='Reading Spotify playlist · '+sourceTracks.length+' songs';const r=await fetch('/api/import/spotify?id='+m[1]+'&offset='+offset,{signal:AbortSignal.timeout(30000)});const data=await r.json();if(!r.ok)throw Error(data.detail||'Spotify import unavailable.');if(data.total>10000||!Array.isArray(data.tracks))throw Error('This playlist exceeds the supported browser import size.');title=data.title;sourceTracks.push(...data.tracks);skipped.push(...(data.skipped||[]));if(data.next!==null&&(!Number.isInteger(data.next)||data.next<=offset||data.next>20000))throw Error('Spotify returned an incomplete playlist.');offset=data.next;}while(offset!==null);
     const matches = new Map();
     const key = song => JSON.stringify([song.id, song.title, song.artist, song.duration, song.explicit]);
     const unique = [...new Map(sourceTracks.map(song => [key(song), song])).values()];
@@ -378,13 +398,13 @@
       .map(t=>['spotify:'+t.spotifyId,t.id]));
    }
    bridge.save(saved);
-   $(platform+'-import-dialog').close();
+   $('import-'+platform+'-dialog').close();
    status.textContent='';
    bridge.open(id);
    bridge.toast(tracks.length+' songs imported'+(unmatched?' · '+unmatched+' skipped':''));
    if(importIssues.length)showImportIssues(importIssues);
-  }catch(e){status.textContent=e.name==='TimeoutError'?'Import timed out. Try again.':e.message;}finally{button.disabled=false;}
- };
+  }catch(e){status.textContent=e.name==='TimeoutError'?'Import timed out. Try again.':e.message;}finally{button.disabled=false;importing=false;}
+ }
  window.vibefySourceSearch=(provider)=>{if(provider!=='juicevault')return;source=provider;$('source-site').href='https://juicevault.xyz';$('source-title').textContent='JuiceVault search';$('source-account').hidden=false;$('source-account-label').textContent=juiceToken?'JuiceVault connected':'Connect JuiceVault';$('source-results').replaceChildren();$('source-status').textContent='';$('source-dialog').showModal();};
  function openJuiceAccount(){if(!$('juice-account-dialog').open)$('juice-account-dialog').showModal();}
  $('source-account').onclick=openJuiceAccount;$('juice-home-account').onclick=openJuiceAccount;

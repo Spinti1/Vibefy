@@ -347,6 +347,7 @@ impl Collection {
 pub enum Request {
     YouTube(String),
     SoundCloud(String),
+    SoundCloudPlaylist(String),
     JuiceVault(String),
 }
 
@@ -361,7 +362,6 @@ pub enum Command {
     FinishUninstall(Id),
     Fetch(Request),
     SaveCollection,
-    SaveSoundCloud,
     DeleteCollection(usize),
     Play { tracks: Vec<LocalTrack>, index: u32 },
     ChooseVisualizer(Id),
@@ -429,6 +429,44 @@ pub fn safe_art_url(text: &str) -> bool {
                 )
             )
     })
+}
+
+/// Accept only canonical public set pages, never an arbitrary extractor URL.
+pub fn soundcloud_set_url(input: &str) -> Option<String> {
+    let s = input.trim();
+    if s.len() > 500 || s.contains('\\') || s.contains("/../") || s.contains("/./") {
+        return None;
+    }
+    let u = reqwest::Url::parse(s).ok()?;
+    if u.scheme() != "https"
+        || !matches!(
+            u.host_str(),
+            Some("soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com")
+        )
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.port().is_some()
+        || u.query_pairs().any(|(k, _)| k == "secret_token")
+    {
+        return None;
+    }
+    let path = u.path().strip_prefix('/')?.trim_end_matches('/');
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    if parts.next()? != "sets" {
+        return None;
+    }
+    let set = parts.next()?;
+    if parts.next().is_some()
+        || ![owner, set].iter().all(|v| {
+            !v.is_empty()
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+    {
+        return None;
+    }
+    Some(format!("https://soundcloud.com/{owner}/sets/{set}"))
 }
 
 pub fn playlist_url(text: &str) -> Result<String> {
@@ -627,9 +665,33 @@ pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Res
         )
         .await;
     }
+    if let Request::SoundCloudPlaylist(url) = &request {
+        let source = soundcloud_set_url(url).context("Paste a public SoundCloud playlist link")?;
+        let response = crate::http::build_collection_client(&proxy)
+            .map_err(anyhow::Error::msg)?
+            .get("https://vibefy-neon.vercel.app/api/import/soundcloud")
+            .query(&[("url", &source)])
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?;
+        let status = response.status();
+        let data: serde_json::Value = response
+            .json()
+            .await
+            .context("SoundCloud import unavailable")?;
+        ensure!(
+            status.is_success(),
+            "{}",
+            data["detail"]
+                .as_str()
+                .unwrap_or("SoundCloud import unavailable")
+        );
+        return soundcloud_collection(&data, source);
+    }
     let binary = crate::player::find_yt_dlp_binary().context("yt-dlp is not installed")?;
     let (target, youtube) = match request {
         Request::JuiceVault(_) => unreachable!(),
+        Request::SoundCloudPlaylist(_) => unreachable!(),
         Request::YouTube(url) => (playlist_url(&url)?, true),
         Request::SoundCloud(query) => {
             let query = query.trim();
@@ -672,11 +734,40 @@ pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Res
         output.stdout.len() <= 20_000_000,
         "The source returned too much data"
     );
-    parse_collection(
-        &serde_json::from_slice(&output.stdout).context("Invalid source response")?,
-        youtube,
-        target,
-    )
+    let data: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("Invalid source response")?;
+    parse_collection(&data, youtube, target)
+}
+
+fn soundcloud_collection(data: &serde_json::Value, source: String) -> Result<Collection> {
+    let tracks = data["tracks"]
+        .as_array()
+        .context("Missing SoundCloud tracks")?;
+    ensure!(
+        tracks.len() <= 500,
+        "SoundCloud import supports up to 500 tracks."
+    );
+    let entries: Vec<_> = tracks
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "title": t["title"], "artist": t["artist"], "duration": t["duration"],
+                "thumbnail": t["image"], "webpage_url": t["permalink"]
+            })
+        })
+        .collect();
+    let mut list = parse_collection(
+        &serde_json::json!({
+            "title": data["title"], "entries": entries
+        }),
+        false,
+        source,
+    )?;
+    list.title = list.title.trim().chars().take(150).collect();
+    if list.title.is_empty() || list.title == "SoundCloud results" {
+        list.title = "SoundCloud playlist".into();
+    }
+    Ok(list)
 }
 
 pub fn source_error(stderr: &[u8]) -> &'static str {
@@ -721,10 +812,6 @@ pub struct Runtime {
     pub juice_result: Option<Collection>,
     pub juice_message: Option<String>,
     pub fetching_juice: bool,
-    pub soundcloud_result: Option<Collection>,
-    pub soundcloud_message: Option<String>,
-    pub soundcloud_focus_requested: bool,
-    pub fetching_soundcloud: bool,
     pub tempo_recording: Option<String>,
     pub tempo_bpm: Option<f32>,
     pub tempo_pending: bool,
@@ -851,4 +938,17 @@ impl BeatDetector {
         let blend = 1.0 - (-elapsed.clamp(0.0, 0.2) * 2.0).exp();
         self.baseline += blend * (energy - self.baseline);
     }
+}
+
+#[test]
+fn soundcloud_playlist_import_is_public_ordered_and_persistent() {
+    let url = soundcloud_set_url("https://m.soundcloud.com/user/sets/test?si=abc").unwrap();
+    assert_eq!(url, "https://soundcloud.com/user/sets/test");
+    assert!(soundcloud_set_url("https://soundcloud.com/user/sets/test?secret_token=x").is_none());
+    assert!(soundcloud_set_url("https://soundcloud.com.example.org/user/sets/test").is_none());
+    let t = serde_json::json!({"title":"Test","artist":"Example","permalink":"https://soundcloud.com/user/test"});
+    let list =
+        soundcloud_collection(&serde_json::json!({"tracks":[t,t],"title":"Test"}), url).unwrap();
+    assert_eq!(list.tracks.len(), 2);
+    assert!(crate::personal_library::validate(&list));
 }

@@ -145,6 +145,65 @@ pub struct Client {
     #[cfg(feature = "demo")]
     endpoint: Option<String>,
 }
+/// Convert the existing public catalogue result without a second provider lookup.
+pub(crate) fn soundcloud_results(tracks: Vec<LocalTrack>) -> Results {
+    let mut seen = HashSet::new();
+    let entries = tracks
+        .into_iter()
+        .filter(|t| {
+            t.uri.starts_with("vibefy:soundcloud:")
+                && crate::addons::direct_url(&t.uri).is_some()
+                && !t.title.trim().is_empty()
+                && seen.insert(t.uri.clone())
+        })
+        .map(|t| Entry {
+            id: t.uri.clone(),
+            kind: Kind::Song,
+            title: t.title.clone(),
+            subtitle: t.artist_names(),
+            image: t.cover_url.clone(),
+            track: Some(t),
+            browse_id: None,
+            version: Some("SoundCloud"),
+            views: None,
+            spotify_note: None,
+        })
+        .collect();
+    Results {
+        entries,
+        ..Default::default()
+    }
+}
+
+/// Preserve the provider order and place a SoundCloud song after every two YouTube songs.
+pub(crate) fn blend(results: &mut Results) {
+    if !results
+        .entries
+        .iter()
+        .any(|e| e.id.starts_with("vibefy:soundcloud:"))
+    {
+        return;
+    }
+    let (cloud, main): (Vec<_>, Vec<_>) = std::mem::take(&mut results.entries)
+        .into_iter()
+        .partition(|e| e.id.starts_with("vibefy:soundcloud:"));
+    let mut cloud = cloud.into_iter();
+    let mut songs = 0;
+    for entry in main {
+        let song = entry.kind == Kind::Song;
+        results.entries.push(entry);
+        if song {
+            songs += 1;
+            if songs % 2 == 0
+                && let Some(next) = cloud.next()
+            {
+                results.entries.push(next);
+            }
+        }
+    }
+    results.entries.extend(cloud);
+}
+
 impl Client {
     pub fn new(http: Http) -> Self {
         Self {

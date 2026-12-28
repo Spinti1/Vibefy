@@ -270,9 +270,7 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
     if !app.network_reachable || state.retry.is_some_and(|t| t > now) {
         return;
     }
-    if state.pending.is_empty()
-        && (state.refresh.is_none() || (home || state.dirty) && !state.options)
-    {
+    if state.pending.is_empty() && (state.refresh.is_none() || (home || state.dirty)) {
         let force = state.refresh.is_none_or(|due| due <= now);
         if force || state.allowed_at.is_none_or(|at| at <= now) {
             state.allowed_at = Some(now + Duration::from_secs(2));
@@ -320,9 +318,6 @@ pub(crate) fn available(app: &App) -> bool {
 pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
     let s = &mut app.personal.recommendations;
     ui.horizontal_wrapped(|ui| {
-        if s.data.is_object() && ui.small_button("Mix privacy").clicked() {
-            s.options = !s.options;
-        }
         if s.request.is_some() {
             ui.spinner();
         }
@@ -330,6 +325,17 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
             s.retry = None;
         }
     });
+    if s.data["prefs"]["disabled"] == true {
+        ui.small("Recommendations paused");
+        return;
+    }
+}
+
+pub(crate) fn privacy(app: &mut App, ui: &mut egui::Ui) {
+    let s = &mut app.personal.recommendations;
+    if s.data.is_object() && ui.button("Recommendation privacy").clicked() {
+        s.options = true;
+    }
     if s.options {
         let mut open = true;
         egui::Window::new("Recommendation privacy")
@@ -377,10 +383,6 @@ pub(crate) fn home(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         s.options = open;
-    }
-    if s.data["prefs"]["disabled"] == true {
-        ui.small("Recommendations paused");
-        return;
     }
 }
 

@@ -17,7 +17,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from ytmusicapi import YTMusic
-from services import spotify_page, soundcloud_search, recording_score, studio_title
+from services import canonical_soundcloud_set, soundcloud_playlist, spotify_page, soundcloud_search, recording_score, studio_title
 from search_quality import describe, normalize, rank_tracks, view_count
 from unreleased_world import load_catalogue as load_unreleased_catalogue, load_detail as load_unreleased_detail
 from pydantic import BaseModel, Field
@@ -339,6 +339,26 @@ async def match_recording(song: RecordingMatch):
         recording["image"] = safe_art(recording["image"])
     score, best = best_recording(source, tracks)
     return {"track": best if score >= .7 else None}
+
+@app.get("/api/engine/config")
+def engine_config():
+    return JSONResponse({
+        "soundcloud": os.environ.get("VIBEFY_SOUNDCLOUD_AUTHORIZED") == "1",
+    }, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/engine/soundcloud")
+async def engine_soundcloud(q: str = Query(min_length=2, max_length=160)):
+    if os.environ.get("VIBEFY_SOUNDCLOUD_AUTHORIZED") != "1":
+        raise HTTPException(503, "Combined SoundCloud playback is not available.")
+    return await search_soundcloud(q)
+
+
+@app.get("/api/import/soundcloud")
+async def import_soundcloud(url: str = Query(max_length=512)):
+    canonical = canonical_soundcloud_set(url)
+    return await worker(lambda: cached(("soundcloud-set", canonical), 120, lambda: soundcloud_playlist(canonical)))
+
 
 @app.get("/api/soundcloud/search")
 async def search_soundcloud(q: str = Query(min_length=2, max_length=160)):

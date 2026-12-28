@@ -717,9 +717,6 @@ type FileSelection =
 
 pub enum Command {
     JamHost(std::sync::Weak<std::sync::Mutex<crate::jam::Shared>>),
-    SpotifyAddition(crate::playlist_outbox::Addition),
-    ResumeSpotifyAdditions(String),
-    CancelSpotifyImports,
     GuestPlayback(bool),
     Personal {
         request: u64,
@@ -1052,12 +1049,6 @@ pub struct LyricsRequest {
 }
 
 pub enum Event {
-    SpotifyAddition {
-        account: String,
-        playlist: String,
-        uris: Vec<String>,
-        result: Option<Result<(), String>>,
-    },
     PersonalProgress {
         request: u64,
         message: String,
@@ -1071,6 +1062,10 @@ pub enum Event {
         serial: u64,
         disconnected: bool,
         result: Result<crate::music_accounts::Update, String>,
+    },
+    MusicPreview {
+        serial: u64,
+        results: crate::music::Results,
     },
     MusicSearched {
         serial: u64,
@@ -1991,12 +1986,11 @@ impl PlaylistHeaderLookup {
 
 struct Worker {
     guest: bool,
-    personal_tasks: Vec<(bool, bool, tokio::task::JoinHandle<()>)>,
+    personal_tasks: Vec<(bool, tokio::task::JoinHandle<()>)>,
     connected_music: [bool; 2],
     music_account_serial: [u64; 2],
     music_account_tasks: [Option<tokio::task::JoinHandle<()>>; 2],
     playlist_outbox: crate::playlist_outbox::Outbox,
-    spotify_write_tasks: Vec<tokio::task::JoinHandle<()>>,
     peek: Option<Arc<crate::peek::Session>>,
     dirs: AppDirs,
     credentials: CredentialStore,
@@ -2012,7 +2006,6 @@ struct Worker {
     music_art_task: Option<tokio::task::JoinHandle<()>>,
     music: crate::music::Client,
     tempo_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    spotify_restore_started: bool,
     authorization_attempt: u64,
     session: watch::Sender<u64>,
     engine_config: EngineConfig,
@@ -2065,7 +2058,6 @@ struct Worker {
     premium: Option<bool>,
     cancel_signin: Option<watch::Sender<bool>>,
     authorizing_source: Option<ApiSource>,
-    pending_authorization: Option<ApiSource>,
     reconnects: Vec<Instant>,
     /// What the engine was playing when it went down, to load again once
     /// the next one is up.
@@ -2127,7 +2119,6 @@ impl Worker {
     ) -> Self {
         Self {
             playlist_outbox: crate::playlist_outbox::Outbox::default(),
-            spotify_write_tasks: Vec::new(),
             music_account_tasks: [None, None],
             guest: false,
             personal_tasks: Vec::new(),
@@ -2147,7 +2138,6 @@ impl Worker {
             music_art_task: None,
             music: crate::music::Client::new(http.clone()),
             tempo_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            spotify_restore_started: false,
             authorization_attempt: 0,
             session: watch::channel(0).0,
             dirs,
@@ -2183,7 +2173,6 @@ impl Worker {
             premium: None,
             cancel_signin: None,
             authorizing_source: None,
-            pending_authorization: None,
             reconnects: Vec::new(),
             resume: None,
             resume_verify: None,
@@ -2199,7 +2188,7 @@ impl Worker {
     }
 
     fn personal_task(&mut self, request: u64, task: crate::personal_library::Task) {
-        self.personal_tasks.retain(|(_, _, t)| !t.is_finished());
+        self.personal_tasks.retain(|(_, t)| !t.is_finished());
         if self.personal_tasks.len() >= 8 {
             self.emit(Event::Personal {
                 request,
@@ -2215,15 +2204,6 @@ impl Worker {
                 | crate::personal_library::Task::BindCover(..)
                 | crate::personal_library::Task::Covers(..)
                 | crate::personal_library::Task::StatsCloud { .. }
-        );
-        let spotify = matches!(
-            task,
-            crate::personal_library::Task::SpotifyLoad { .. }
-                | crate::personal_library::Task::SpotifyImport { .. }
-                | crate::personal_library::Task::SpotifyDisconnect
-                | crate::personal_library::Task::SpotifyProbe
-                | crate::personal_library::Task::SpotifySearch { .. }
-                | crate::personal_library::Task::SpotifyWatch { .. }
         );
         let progress_events = self.events.clone();
         let progress_waker = self.waker.clone();
@@ -2242,7 +2222,6 @@ impl Worker {
         let waker = self.waker.clone();
         self.personal_tasks.push((
             scoped,
-            spotify,
             tokio::spawn(async move {
                 let result = crate::personal_library::execute(task, context)
                     .await
@@ -2252,41 +2231,6 @@ impl Worker {
             }),
         ));
     }
-    fn spotify_addition(&mut self, addition: crate::playlist_outbox::Addition) {
-        self.spotify_write_tasks.retain(|t| !t.is_finished());
-        if self.spotify_write_tasks.len() >= 128 {
-            self.emit(Event::SpotifyAddition{account:addition.account,playlist:addition.playlist_id,uris:addition.uris,result:Some(Err("Too many pending Spotify additions. The local song is kept; try again after the pending work finishes.".into()))});
-            return;
-        }
-        let outbox = self.playlist_outbox.clone();
-        let root = self.dirs.state.join("spotify-browser-outbox");
-        let config = self.dirs.config.clone();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
-        self.spotify_write_tasks.push(tokio::spawn(async move {
-            let notify = |result: Option<Result<(), String>>| {
-                let _ = events.send(Event::SpotifyAddition {
-                    account: addition.account.clone(),
-                    playlist: addition.playlist_id.clone(),
-                    uris: addition.uris.clone(),
-                    result,
-                });
-                waker.wake();
-            };
-            let result = outbox
-                .run(
-                    root,
-                    addition.clone(),
-                    || crate::spotify_sync::add(&config, &addition),
-                    || notify(None),
-                )
-                .await;
-            if let Some(result) = result {
-                notify(Some(result.map(|_| ()).map_err(|e| e.to_string())));
-            }
-        }));
-    }
-
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
         self.waker.wake();
@@ -2311,35 +2255,6 @@ impl Worker {
                             .attach(engine.jam_state(), self.commands.clone());
                     }
                     self.jam_host = Some(jam);
-                }
-                Command::CancelSpotifyImports => {
-                    for (_, spotify, task) in &self.personal_tasks {
-                        if *spotify {
-                            task.abort();
-                        }
-                    }
-                    for task in self.spotify_write_tasks.drain(..) {
-                        task.abort();
-                    }
-                }
-                Command::SpotifyAddition(addition) => self.spotify_addition(addition),
-                Command::ResumeSpotifyAdditions(account) => {
-                    match crate::playlist_outbox::pending(
-                        &self.dirs.state.join("spotify-browser-outbox"),
-                        &account,
-                    )
-                    .await
-                    {
-                        Ok(pending) => {
-                            for addition in pending {
-                                self.spotify_addition(addition);
-                            }
-                        }
-                        Err(_) => self.emit(Event::Error(
-                            "Cannot read pending Spotify additions. Saved playlists were kept."
-                                .into(),
-                        )),
-                    }
                 }
                 Command::GuestPlayback(enabled) => {
                     self.guest = enabled;
@@ -2414,14 +2329,34 @@ impl Worker {
                         continue;
                     }
                     let client = self.music.clone();
+                    let proxy = self.engine_config.proxy.clone();
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     self.music_task = Some(tokio::spawn(async move {
                         let more = continuation.is_some();
-                        let result = client
-                            .search(&query, filter, continuation.as_deref())
-                            .await
-                            .map_err(|e| e.to_string());
+                        let primary = client.search(&query, filter, continuation.as_deref());
+                        let result=if !more && matches!(filter,crate::music::Filter::All|crate::music::Filter::Songs) && (2..=200).contains(&query.len()) {
+                        let secondary=async {
+                            let search=crate::addons::fetch(crate::addons::Request::SoundCloud(query.clone()),proxy);
+                            tokio::time::timeout(std::time::Duration::from_secs(8),search).await.ok()?.ok().map(|c|crate::music::soundcloud_results(c.tracks))
+                        };
+                        tokio::pin!(primary,secondary);
+                        let preview=|rows:&crate::music::Results|{
+                            if !rows.entries.is_empty(){
+                                let _=events.send(Event::MusicPreview{serial,results:rows.clone()});
+                                waker.wake();
+                            }
+                        };
+                        let (base,extra)=tokio::select! {
+                            a=&mut primary=>{if let Ok(rows)=&a {preview(rows)} (a,secondary.await)},
+                            b=&mut secondary=>{if let Some(rows)=&b {preview(rows)} (primary.await,b)}
+                        };
+                        if let Some(extra)=extra.filter(|r|!r.entries.is_empty()) {
+                            let mut rows=base.unwrap_or_default();
+                            rows.entries.extend(extra.entries);
+                            Ok(rows)
+                        } else {base}
+                    } else {primary.await}.map_err(|e|e.to_string());
                         let _ = events.send(Event::MusicSearched {
                             serial,
                             query,
@@ -2593,7 +2528,7 @@ impl Worker {
                                 | crate::music_accounts::Action::UpgradeGoogle
                         )
                     {
-                        for (scoped, _, task) in &self.personal_tasks {
+                        for (scoped, task) in &self.personal_tasks {
                             if *scoped {
                                 task.abort();
                             }
@@ -2924,7 +2859,6 @@ impl Worker {
                     {
                         self.api.clear(source);
                     }
-                    self.pending_authorization = None;
                 }
                 Command::SignOut => {
                     self.sign_out();
@@ -3183,9 +3117,7 @@ impl Worker {
                         if matches!(self.api.state(source), SessionState::Authorizing) {
                             self.api.clear(source);
                         }
-                        if let Some(pending) = self.pending_authorization.take() {
-                            self.sign_in_source(pending);
-                        } else if self.signed_in
+                        if self.signed_in
                             && self.api.state(ApiSource::Personal) == SessionState::Unavailable
                             && self.api.state(ApiSource::Shared) == SessionState::Unavailable
                         {
@@ -3592,31 +3524,6 @@ impl Worker {
         self.emit(Event::Auth(AuthStatus::SignedOut));
     }
 
-    fn restore_spotify_grants(&mut self) {
-        if std::mem::replace(&mut self.spotify_restore_started, true) {
-            return;
-        }
-        self.restore_pending = [true; 3];
-        self.api
-            .set_state(ApiSource::Shared, SessionState::Authorizing);
-        if self.web_client_id.is_some() {
-            self.api
-                .set_state(ApiSource::Personal, SessionState::Authorizing);
-        }
-        for slot in CredentialSlot::SPOTIFY {
-            let lease = self.credentials.lease(slot);
-            let commands = self.commands.clone();
-            tokio::spawn(async move {
-                let result = lease.load().await;
-                let _ = commands.send(Command::CredentialsRestored {
-                    slot,
-                    lease,
-                    result,
-                });
-            });
-        }
-    }
-
     fn on_credentials_restored(
         &mut self,
         slot: CredentialSlot,
@@ -3894,191 +3801,11 @@ impl Worker {
         }
         self.cancel_signin = None;
         self.authorizing_source = None;
-        if let Some(pending) = self.pending_authorization.take() {
-            self.sign_in_source(pending);
-        }
     }
 
     fn finish_playback_authorization(&mut self, attempt: u64) {
         if self.authorization_attempt == attempt {
             self.cancel_signin = None;
-            if let Some(pending) = self.pending_authorization.take() {
-                self.sign_in_source(pending);
-            }
-        }
-    }
-
-    /// The sign-in screen's button: with the listener's own app, the only
-    /// way to sign in. Shared access takes no new sign-ins.
-    fn sign_in(&mut self, client_id: Option<String>) {
-        let client_id = client_id
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
-        if let Some(client_id) = client_id {
-            if !crate::auth::looks_like_client_id(&client_id) {
-                self.emit(Event::Auth(AuthStatus::Refused(
-                    SignInProblem::MalformedClientId,
-                )));
-                return;
-            }
-            if Some(&client_id) != self.web_client_id.as_ref() {
-                self.configure_personal_web_app(Some(client_id));
-            } else {
-                self.sign_in_source(ApiSource::Personal);
-            }
-        } else {
-            self.sign_in_source(if self.web_client_id.is_some() {
-                ApiSource::Personal
-            } else {
-                ApiSource::Shared
-            });
-        }
-    }
-
-    fn sign_in_source(&mut self, source: ApiSource) {
-        let http = match self.http.client() {
-            Ok(http) => http,
-            Err(error) => {
-                self.emit(Event::Error(error));
-                return;
-            }
-        };
-        if self.cancel_signin.is_some() {
-            return;
-        }
-        // Signing in from the sign-in screen, rather than authorizing a
-        // personal app in Settings while already signed in.
-        let primary = !self.signed_in;
-        let grant = match source {
-            ApiSource::Shared => crate::auth::Grant::shared_web_api(),
-            ApiSource::Personal => {
-                let Some(client_id) = self.web_client_id.as_deref() else {
-                    return;
-                };
-                match crate::auth::Grant::personal_web_api(client_id) {
-                    Ok(grant) => grant,
-                    Err(error) => {
-                        self.emit(Event::Error(error.to_string()));
-                        return;
-                    }
-                }
-            }
-        };
-        let listener = match crate::auth::listen_for_redirect(grant.redirect_port) {
-            Ok(listener) => listener,
-            Err(error) => {
-                if primary {
-                    self.emit(Event::Auth(AuthStatus::Failed(error.to_string())));
-                } else {
-                    self.emit(Event::Error(error.to_string()));
-                }
-                return;
-            }
-        };
-        self.credentials.invalidate(web_slot(source));
-        self.restore_pending[web_slot(source).index()] = false;
-        let lease = self.credentials.lease(web_slot(source));
-        self.authorization_attempt += 1;
-        let attempt = self.authorization_attempt;
-        let flow = crate::auth::begin(grant.clone());
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.cancel_signin = Some(cancel_tx);
-        self.authorizing_source = Some(source);
-        self.api.set_state(source, SessionState::Authorizing);
-        if primary {
-            self.emit(Event::Auth(AuthStatus::WaitingForBrowser {
-                url: flow.url.clone(),
-            }));
-        }
-        let browser_url = flow.url.clone();
-        let events = self.events.clone();
-        let waker = self.waker.clone();
-        let commands = self.commands.clone();
-        tokio::spawn(async move {
-            // A Client ID Spotify never issued would stop on Spotify's page
-            // in the browser, which never tells the app. Ask first.
-            if crate::auth::client_known(&http, &grant.client_id).await == Some(false) {
-                if lease.current() {
-                    let _ = events.send(if primary {
-                        Event::Auth(AuthStatus::Refused(SignInProblem::UnknownClient))
-                    } else {
-                        Event::Error(
-                            "Spotify doesn't know this Client ID. Copy it again from your \
-                             app's page in Spotify's developer dashboard."
-                                .into(),
-                        )
-                    });
-                    waker.wake();
-                }
-                let _ = commands.send(Command::SignInEnded { source, attempt });
-                return;
-            }
-            if lease.current() {
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = crate::opener::open(&browser_url) {
-                        log::warn!("unable to open a browser: {error}");
-                    }
-                });
-            }
-            let result = async {
-                let code = crate::auth::wait_for_code_on_listener(listener, &flow.state, cancel_rx)
-                    .await?;
-                let response =
-                    crate::auth::exchange_code(&http, &grant, &code, &flow.verifier).await?;
-                crate::auth::StoredToken::from_response(&grant.client_id, response, None)
-            }
-            .await;
-            match result {
-                Ok(token) => {
-                    let _ = commands.send(Command::WebSignedIn {
-                        source,
-                        token: Box::new(token),
-                        lease: lease.clone(),
-                        attempt,
-                    });
-                }
-                Err(error) => {
-                    if lease.current() && primary {
-                        let _ = events.send(Event::Auth(AuthStatus::SignedOut));
-                    }
-                    let message = error.to_string();
-                    if lease.current() && !message.contains("cancelled") {
-                        let _ = events.send(Event::Error(format!("Sign-in failed: {message}")));
-                    }
-                    waker.wake();
-                    let _ = commands.send(Command::SignInEnded { source, attempt });
-                }
-            }
-        });
-    }
-
-    fn configure_personal_web_app(&mut self, client_id: Option<String>) {
-        let authorization_in_flight = if let Some(cancel) = self.cancel_signin.as_ref() {
-            let _ = cancel.send(true);
-            self.credentials.invalidate(
-                self.authorizing_source
-                    .map_or(CredentialSlot::Playback, web_slot),
-            );
-            true
-        } else {
-            false
-        };
-        if let Err(error) = self.credentials.revoke(CredentialSlot::Personal) {
-            self.emit(Event::Error(error.to_string()));
-        }
-        self.delete_stored_grant(CredentialSlot::Personal);
-        self.web_tokens[CredentialSlot::Personal.index()] = None;
-        self.web_client_id = client_id;
-        self.api.clear(ApiSource::Personal);
-        self.emit(Event::WebApp { client_id: None });
-        if self.web_client_id.is_some() {
-            if authorization_in_flight {
-                self.pending_authorization = Some(ApiSource::Personal);
-            } else {
-                self.sign_in_source(ApiSource::Personal);
-            }
-        } else {
-            self.pending_authorization = None;
         }
     }
 
@@ -4105,7 +3832,6 @@ impl Worker {
         if let Some(task) = self.music_art_task.take() {
             task.abort();
         }
-        self.spotify_restore_started = true;
         self.cancel_search();
         self.signed_in = false;
         self.rootlist_pending = false;
@@ -4144,7 +3870,6 @@ impl Worker {
             let _ = cancel.send(true);
         }
         self.authorizing_source = None;
-        self.pending_authorization = None;
         self.api.clear_all();
         for slot in CredentialSlot::SPOTIFY {
             self.delete_stored_grant(slot);
@@ -8376,47 +8101,6 @@ mod authorization_tests {
         )));
     }
 
-    /// The sign-in screen's button signs in with the Client ID typed there,
-    /// and its problems show on that screen rather than as a toast behind
-    /// it. What cannot be a Client ID never reaches the browser, and shared
-    /// access takes no new sign-ins.
-    #[test]
-    fn the_sign_in_screen_signs_in_with_the_listeners_own_app() {
-        let _turn = WEB_PORT.lock().unwrap_or_else(|poison| poison.into_inner());
-        let (runtime, mut worker, events) = worker("sign-in-with-personal");
-        let _entered = runtime.enter();
-        let _occupied =
-            std::net::TcpListener::bind(("127.0.0.1", crate::auth::WEB_REDIRECT_PORT)).unwrap();
-        worker.sign_in(Some("https://developer.spotify.com".into()));
-        assert!(events.try_iter().any(|event| matches!(
-            event,
-            Event::Auth(AuthStatus::Refused(SignInProblem::MalformedClientId))
-        )));
-        assert_eq!(worker.authorization_attempt, 0);
-        // Empty input uses the configured grant, rather than demanding a Client ID.
-        for typed in [None, Some(String::new())] {
-            worker.sign_in(typed);
-            assert!(events.try_iter().any(|event| matches!(event,
-                Event::Auth(AuthStatus::Failed(message)) if message.contains("8989"))));
-        }
-        let id = "0123456789abcdef0123456789abcdef";
-        worker.sign_in(Some(format!(" {id} ")));
-        assert_eq!(worker.web_client_id.as_deref(), Some(id));
-        let received: Vec<_> = events.try_iter().collect();
-        assert!(received.iter().any(|event| matches!(event,
-            Event::Auth(AuthStatus::Failed(message)) if message.contains("8989")
-        )));
-        assert!(
-            !received
-                .iter()
-                .any(|event| matches!(event, Event::Error(_)))
-        );
-        assert_eq!(
-            worker.api.state(ApiSource::Shared),
-            SessionState::Unavailable
-        );
-    }
-
     /// Choosing another app in Settings while it is the only grant, and
     /// never finishing its sign-in, returns to the sign-in screen rather
     /// than leaving an app that nothing answers.
@@ -8839,34 +8523,6 @@ mod authorization_tests {
             Waker::default(),
         );
         (runtime, worker, events)
-    }
-
-    /// Tests that bind the personal app's callback port take turns.
-    static WEB_PORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn occupied_login_port_reports_persistent_failure_before_browser_sign_in() {
-        let _turn = WEB_PORT.lock().unwrap_or_else(|poison| poison.into_inner());
-        let (runtime, mut worker, events) = worker("occupied-login-port");
-        let _entered = runtime.enter();
-        let _occupied =
-            std::net::TcpListener::bind(("127.0.0.1", crate::auth::WEB_REDIRECT_PORT)).unwrap();
-        for _ in 0..2 {
-            worker.sign_in_source(ApiSource::Personal);
-            let received: Vec<_> = events.try_iter().collect();
-            assert!(received.iter().any(|event| matches!(event,
-                Event::Auth(AuthStatus::Failed(message)) if message.contains("8989")
-            )));
-            assert!(
-                !received.iter().any(|event| matches!(
-                    event,
-                    Event::Auth(AuthStatus::WaitingForBrowser { .. })
-                ))
-            );
-            assert!(worker.cancel_signin.is_none());
-            assert!(worker.authorizing_source.is_none());
-            assert_eq!(worker.authorization_attempt, 0);
-        }
     }
 
     /// Tests that bind the playback callback port take turns.

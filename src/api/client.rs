@@ -150,70 +150,14 @@ impl WebTokens {
         pending.await
     }
 
-    /// A valid access token, refreshing first when it is close to expiry or
-    /// when `rejected`, the token a 401 refused, is still the current one. A
-    /// request that finds the token already replaced reuses the new one.
+    // Legacy metadata can still be read. Never refresh or retry a rejected grant.
     async fn access_token(&self, rejected: Option<&str>) -> Result<String> {
-        let mut guard = self.token.lock().await;
-        let force = rejected.is_some_and(|token| token == guard.access_token);
-        if !self.lease.current() {
+        let guard = self.token.lock().await;
+        if !self.lease.current() || guard.expired() || rejected == Some(guard.access_token.as_str())
+        {
             return Err(ApiError::SignInExpired {
                 api_source: self.source,
             });
-        }
-        if force || guard.needs_refresh() {
-            let client_id = guard.client_id.clone();
-            let refresh_token = guard.refresh_token.clone();
-            match crate::auth::refresh(
-                &self.http.client().map_err(ApiError::Network)?,
-                &client_id,
-                &refresh_token,
-            )
-            .await
-            {
-                Ok(response) => match crate::auth::StoredToken::from_response(
-                    &client_id,
-                    response,
-                    Some(&refresh_token),
-                ) {
-                    Ok(updated) => {
-                        if !self.lease.current() {
-                            return Err(ApiError::SignInExpired {
-                                api_source: self.source,
-                            });
-                        }
-                        if self.remember.load(std::sync::atomic::Ordering::Relaxed) {
-                            let pending = self
-                                .lease
-                                .save(crate::credentials::Grant::Web(updated.clone()));
-                            let notice = self.storage_error.clone();
-                            let lease = self.lease.clone();
-                            tokio::spawn(async move {
-                                if let Err(error) = pending.await
-                                    && lease.current()
-                                {
-                                    notice(error);
-                                }
-                            });
-                        }
-                        *guard = updated;
-                    }
-                    Err(error) => {
-                        log::warn!("token refresh returned an unusable response: {error}")
-                    }
-                },
-                Err(crate::auth::TokenEndpointError::Rejected { .. }) => {
-                    return Err(ApiError::SignInExpired {
-                        api_source: self.source,
-                    });
-                }
-                Err(crate::auth::TokenEndpointError::Unreachable(detail)) => {
-                    if force || guard.expired() {
-                        return Err(ApiError::Network(detail));
-                    }
-                    log::warn!("token refresh failed, using the current token: {detail}");
-                }
-            }
         }
         Ok(guard.access_token.clone())
     }

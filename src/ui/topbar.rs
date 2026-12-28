@@ -229,7 +229,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     ui.add_space(window_controls.topbar_top + top_padding);
     let mut wrap_searches = false;
-    let mut soundcloud_button_width = 0.0;
+    let mut source_button_width = 0.0;
     ui.allocate_ui_with_layout(
         vec2(width, content_height - top_padding),
         Layout::left_to_right(Align::Center),
@@ -325,11 +325,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 badge_width(device_galley.as_ref(), DEVICE_BADGE_PADDING, labels)
                     + badge_width(update_galley.as_ref(), UPDATE_BADGE_PADDING, labels)
             };
-            let soundcloud = app
-                .settings
-                .addons
-                .installed
-                .contains(&crate::addons::Id::WaveLink);
             let juice = app
                 .settings
                 .addons
@@ -340,12 +335,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 0.0
             };
-            let soundcloud_width = juice_width
-                + if soundcloud {
-                    theme::soft_button_width(ui, "SoundCloud search") + 21.0 + ITEM_SPACING
-                } else {
-                    0.0
-                };
             let controls = RIGHT_CONTROLS_WIDTH
                 + if !app.network_reachable {
                     ICON_BUTTON_SIZE + 4.0
@@ -364,14 +353,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // keep room for it (`least_width`).
             let lead = width - ui.available_width() + window_controls.topbar_width;
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
-            wrap_searches = (soundcloud || juice)
-                && search_room < controls + soundcloud_width + badges(false) + SEARCH_FLOOR;
-            soundcloud_button_width = soundcloud_width;
-            let controls = controls + if wrap_searches { 0.0 } else { soundcloud_width };
+            wrap_searches =
+                juice && search_room < controls + juice_width + badges(false) + SEARCH_FLOOR;
+            source_button_width = juice_width;
+            let controls = controls + if wrap_searches { 0.0 } else { juice_width };
             let fit = topbar_fit(search_room, controls, badges(true), badges(false));
             let search_width = fit.search;
             if !wrap_searches {
-                searches(app, ui, search_width, soundcloud);
+                searches(app, ui, search_width);
             }
 
             if !wrap_searches {
@@ -659,19 +648,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(super::widgets::PAGE_PADDING);
             let search_width = (width
                 - 2.0 * super::widgets::PAGE_PADDING
-                - soundcloud_button_width
+                - source_button_width
                 - ICON_BUTTON_SIZE
                 - ITEM_SPACING)
                 .max(SEARCH_MIN);
-            searches(
-                app,
-                ui,
-                search_width,
-                app.settings
-                    .addons
-                    .installed
-                    .contains(&crate::addons::Id::WaveLink),
-            );
+            searches(app, ui, search_width);
             mods_button(app, ui);
         });
         ui.add_space(8.0);
@@ -698,7 +679,7 @@ fn mods_button(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: bool) {
+fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32) {
     let palette = app.palette;
     let id = egui::Id::new("global-search");
     let before = app.search.query.clone();
@@ -769,19 +750,6 @@ fn searches(app: &mut App, ui: &mut egui::Ui, search_width: f32, soundcloud: boo
         response.surrender_focus();
     }
 
-    if soundcloud
-        && theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::Search),
-            "SoundCloud search",
-            app.page() == &Page::SoundCloud,
-        )
-        .on_hover_text("Search public SoundCloud tracks with WaveLink")
-        .clicked()
-    {
-        app.actions.push(Action::Open(Page::SoundCloud));
-    }
     if app
         .settings
         .addons

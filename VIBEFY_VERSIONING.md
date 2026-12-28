@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.137**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.138**. The imported Spotifast base was 0.14.2.
+
+0.4.138 — Combined search, source icons and public SoundCloud playlist import. Android 0.2.39.
 
 0.4.137 — Drag Home cards and playlists directly. Refresh listening stats across devices on the same account. Isolate radio tablet input and stop the standalone radio on game exit without raising its volume.
 

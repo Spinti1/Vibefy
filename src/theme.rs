@@ -447,6 +447,7 @@ fastframe_icons::icons! {
         ArrowLeft => lucide "arrow-left",
         ArrowRight => "arrow-right",
         SpotifyBrand => "spotify-brand",
+        SoundCloudBrand => "soundcloud-brand",
         YouTubeBrand => "youtube-brand",
         AudioLines => "audio-lines",
         BadgeCheck => "badge-check",

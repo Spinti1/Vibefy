@@ -6,7 +6,7 @@ function player(){
  const media={get duration(){return audio.duration;},get currentTime(){return audio.currentTime;},set currentTime(v){audio.currentTime=v;},get paused(){return audio.paused;},pause:()=>audio.pause(),play:()=>audio.play()};
  const c={nativeAudio:false,lookupSequence:0,nativeAudioSequence:0,directAudioSequence:0,audioStarted:false,calls,events,$,audio,media,queue:[],index:-1,optimisticSeek:null,seekingSlider:false,lyricSequence:0,lyricLines:[],loadedTrackId:null,pendingAudioSeek:null,playbackTimer:null,playbackError:false,window:{vibefyPreferences:{}},embedded:{active:false,pause(){}},soundcloud:{active:false,pause(){}},sessionStorage:{setItem(){}},Event,navigator:{},document:{dispatchEvent(){},hidden:false,querySelectorAll:()=>[]},activeOverlay:'now',text:(tag,text)=>({tag,text}),current:()=>c.queue[c.index],normalizeTrack:t=>t,hideNowPanel(){},openDialog(){},updateNow(){},renderResults(){},renderQueue(){},updatePlay(){},updatePosition(){},advance(){},addQueue(){},toast(){},setupAudio(){},audioPlayFailed(){},playbackFailed(){},setTimeout(){},probeLyrics(){},clearTimeout(){},time:s=>String(s),WebSocket:{OPEN:1},Math,Number,String,Array,Date};
  c.scheduleResumeSave=()=>{}; c.prepareNextAudio=()=>{};
- const load=source.slice(source.indexOf("let overlap=null;"),source.indexOf("function blendNext()"))+'\n'+source.match(/function beginJuiceAudio\([^\n]+/)[0]+'\n'+source.match(/function loadCurrent\([^\n]+/)[0],bridge=source.match(/window\.vibefyPlayerBridge=(\{[\s\S]*?\n\});/)[0];
+ const load=source.slice(source.indexOf("let overlap=null;"),source.indexOf("function blendNext()"))+'\n'+source.match(/function beginJuiceAudio\([^\n]+/)[0]+'\n'+source.slice(source.indexOf('function loadCurrent('),source.indexOf('function audioPlayFailed(')),bridge=source.match(/window\.vibefyPlayerBridge=(\{[\s\S]*?\n\});/)[0];
  const seek=source.slice(source.indexOf('function seekTo('),source.indexOf("for(const id of ['seek','mini-seek'])",source.indexOf('function seekTo(')));
  vm.createContext(c);vm.runInContext(source.match(/function shownPosition\([^\n]+/)[0]+'\n'+source.match(/(?:async )?function playPause\([^\n]+/)[0]+'\n'+load+'\n'+seek+'\n'+source.match(/audio\.addEventListener\('playing'[^\n]+/)[0]+'\n'+bridge,c);
  c.revealPlayback=()=>{};
@@ -128,7 +128,7 @@ test('a late play rejection from a previous JuiceVault source cannot stop the ne
 test('the lock-screen state stays paused until direct audio starts and pauses during buffering',()=>{
  const p=player();p.queue=[jv];p.index=0;p.audio.paused=false;p.navigator.mediaSession={};p.document.querySelectorAll=()=>[];p.window.vibefyUI={setIcon(){}};
  for(const id of ['mini-play','now-play'])Object.assign(p.$(id),{dataset:{},setAttribute(){}});
- vm.runInContext(source.match(/function updatePlay\([^\n]+/)[0],p);p.updatePlay();assert.equal(p.navigator.mediaSession.playbackState,'paused');
+ vm.runInContext(source.slice(source.indexOf('function updatePlay()'),source.indexOf('async function playPause()')),p);p.updatePlay();assert.equal(p.navigator.mediaSession.playbackState,'paused');
  p.events.playing();assert.equal(p.navigator.mediaSession.playbackState,'playing');p.events.waiting();assert.equal(p.navigator.mediaSession.playbackState,'paused');
  p.events.playing();p.events.pause();assert.equal(p.navigator.mediaSession.playbackState,'paused');
 });

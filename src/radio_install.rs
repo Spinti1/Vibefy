@@ -21,6 +21,7 @@ fn engine(dir: &Path) -> bool {
         "victory-amd.exe",
         "victory.exe",
         "vodka.exe",
+        "vodka-continued.exe",
         "vodka-znver5.exe",
         "larpcity.exe",
     ]
@@ -129,7 +130,9 @@ pub fn default_mods() -> io::Result<Option<std::path::PathBuf>> {
 }
 
 pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
-    let mut root = if named(dir, "mods") || named(dir, "launcher") {
+    let mut root = if named(dir, "mods")
+        || (named(dir, "launcher") && dir.parent().is_some_and(|p| named(p, "VIctoryBogdy")))
+    {
         dir.parent().unwrap_or(dir)
     } else {
         dir
@@ -139,11 +142,21 @@ pub fn destination(dir: &Path) -> io::Result<std::path::PathBuf> {
     }
     let folder = if named(root, "VIctoryBogdy") && root.is_dir() {
         resolve_profile(root)?.join("mods")
-    } else if engine(root) {
+    } else if engine(root)
+        || (root.is_dir()
+            && (named(dir, "mods")
+                || root.join("mods").is_dir()
+                || fs::read_dir(root)?.flatten().any(|entry| {
+                    let path = entry.path();
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                        && path.is_file()
+                })))
+    {
         root.join("mods")
     } else {
         return Err(io::Error::other(
-            "Choose VIctoryBogdy or the VIctory, Vodka or LarpCity game folder.",
+            "Choose the game folder containing the executable or its mods folder.",
         ));
     };
     match fs::symlink_metadata(&folder) {
@@ -283,7 +296,14 @@ mod tests {
 
         assert_eq!(result.unwrap(), mods);
         assert_eq!(destination(&root).unwrap(), mods);
-        assert!(destination(&other).is_err());
+        assert_eq!(destination(&other).unwrap(), other);
+        assert_eq!(destination(other.parent().unwrap()).unwrap(), other);
+        let custom = base.join("custom");
+        fs::create_dir(&custom).unwrap();
+        fs::write(custom.join("another-client.exe"), b"test").unwrap();
+        assert_eq!(destination(&custom).unwrap(), custom.join("mods"));
+        fs::write(custom.join("vodka-continued.exe"), b"test").unwrap();
+        assert!(engine(&custom));
         assert!(install(&mods).unwrap());
         assert!(installed(&mods));
         assert!(!install(&mods).unwrap());

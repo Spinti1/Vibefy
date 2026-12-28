@@ -118,10 +118,10 @@
  function render(){
   const previous=new Map([...playlists.values()].map(c=>[c.title,c.id]));
   playlists.clear();
+  const prefs=document.getElementById('recommendation-privacy');if(prefs){prefs.hidden=!connected()||!data;prefs.onclick=options;}
   home.replaceChildren();home.hidden=!connected();if(home.hidden){library.refreshMixes?.();return;}
   const bar=el(home,'div','','taste-bar');el(bar,'h2','Made For You');
   if(!data){library.refreshMixes?.();el(home,'small','Reconnecting…');return}
-  button(bar,'Mix privacy',options);
   if(data.prefs?.disabled){library.refreshMixes?.();return;}
   for(const m of data.mixes||[]){
    if(!m.tracks?.length)continue;
