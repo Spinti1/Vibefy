@@ -1,0 +1,68 @@
+name: Submit a mod
+description: Propose a mod or share tested source for maintainer review.
+title: "[Mod] "
+labels: ["mod"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Read the guide and try the starter](https://github.com/Spinti1/Vibefy/blob/main/docs/VIBEFY_MODS.md). This issue is public. Do not attach installers, credentials or private logs.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage
+      options: ["Proposal", "Ready for review"]
+    validations:
+      required: true
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Target platforms
+      multiple: true
+      options: ["Windows", "Android", "Web"]
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: What does the mod do?
+      description: Describe where it appears and how someone uses it. Add a screenshot or preview if available.
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Source commit
+      description: For a finished mod, link to the exact public commit. For an idea, enter Proposal.
+      placeholder: https://github.com/OWNER/REPO/commit/SHA
+    validations:
+      required: true
+  - type: textarea
+    id: access
+    attributes:
+      label: Inputs and permissions
+      description: List the data you use, any external services and any new host functions you need.
+      placeholder: Playback state, beat pulse and drawing area. No external services.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: How can we check it?
+      description: Include build steps, Vibefy version, expected result and tests you ran. For a proposal, describe a useful test.
+    validations:
+      required: true
+  - type: textarea
+    id: licensing
+    attributes:
+      label: License and credits
+      description: Name your license and list third-party assets and their permissions. For an idea, describe any planned assets.
+    validations:
+      required: true
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Ready to post
+      options:
+        - label: I checked for personal data and secrets and have permission to share the materials I included.
+          required: true

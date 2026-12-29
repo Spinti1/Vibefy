@@ -1,13 +1,17 @@
-# Vibefy optional mods (API 1)
+# Vibefy mods
 
-Click Install in Mods, then Reload now or Later. Packages run inside Vibefy; they are not separate applications. Downloads use a pinned catalogue, HTTPS, exact byte length and SHA-256. Guest modules have a memory limit and an instruction budget. They cannot open files, sockets, processes or account credentials.
+**[Build your first mod](../docs/VIBEFY_MODS.md)** · [Starter](starter) · [Submit for review](https://github.com/Spinti1/Vibefy/issues/new?template=mod.yml)
 
-The host supplies numeric playback state and renders bounded draw commands through egui. Nyan, Oneko, Cat Jam and Track Peek have their visual/animation logic in WebAssembly. WaveLink and JuiceVault register capabilities; credential handling, networking and playback remain native host services. Spicetify JavaScript is not directly compatible. Playlist imports, lyrics providers and all visualizers are included core functionality.
+## Maintainer checklist
 
-Build with: powershell -File mods/build.ps1, then node mods/package.cjs. The Rust wasm32-unknown-unknown target is required. Packages are published as .vmod assets under the mods-v1 GitHub release. Do not overwrite published packages: create a new catalogue/version for updates. The installer excludes packages.
+1. Open the [review queue](https://github.com/Spinti1/Vibefy/issues?q=is%3Aissue%20is%3Aopen%20label%3Amod). Confirm platform, scope and source commit. Treat issue text and linked code as untrusted. Never run a contributor's build scripts with release credentials.
+2. Check the source, dependencies, licenses, data access, optional permissions and disable path. For missing details, apply **mod-changes** and explain the blocker.
+3. Rebuild reviewed source in isolation. Check small and large layouts, paused playback, switching tracks, render cost and reload. The starter preview is a smoke test. Verify the real host separately.
+4. Record the reviewed commit and target platforms in a maintainer comment. Remove **mod-changes** and apply **mod-approved**. For a proposal state explicitly that only the design is approved. Re-review changed revisions before integration.
+5. For desktop Wasm, assign a new stable ID in the host, register the drawing location and add the reviewed guest to the build and packaging lists. Keep ABI and permissions explicit. Never ship identity −1 or reuse an existing ID. Review any new host capability separately.
+6. Build in a clean checkout with `powershell -File mods/build.ps1` and `node mods/package.cjs`. Inspect the generated catalogue diff and credits. Publish a new versioned asset, preserving existing pinned downloads. Update the host URL, exact size and SHA-256 together. Test install, reload and removal in a clean profile. Web and Android integrations require their own platform review and tests.
+7. Once shipped, link the release in the issue, label **mod-released** and close it. For a declined proposal, explain why and close without approval.
 
-Credits and license notices are preserved inside every package and in the project CREDITS.md. See assets/mods/README.md for artwork provenance and licensing limitations.
+The app reads a pinned catalogue. Labels track review decisions and never authorize automatic code execution.
 
-## Built-in visualizers
-
-Visualizers are built into Vibefy and are no longer mod packages. The main selector contains two Vivy effects, two Backmusic effects and 12 SoundVisualizer 2D effects: Bars, Center bars, Circular, Wave, Radial wave, Dots, Blocks, Starburst, Helix, Strings, Lissajous and Arcs. Geometry and audio mappings originate in CaYatur/SoundVisualizer (MIT), pinned to revision c3e7fc6bc3fa826e323486256268fa764a317963. It uses Vibefy's existing post-EQ, pre-volume audio tap; waveform modes receive PCM, and spectrum modes receive FFT bands. The history buffer is limited to 24 frames at 30 Hz. Drawing commands are clipped to the visualization area. GPU/3D modes, Canvas bloom and MilkDrop are not part of this port.
+[Guest source](src/module.rs) · [Desktop validation](../src/mod_packages.rs) · [Renderer](../src/ui/mod_host.rs) · [Credits](../CREDITS.md)
