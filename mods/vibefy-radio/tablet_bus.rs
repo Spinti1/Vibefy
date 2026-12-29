@@ -23,6 +23,10 @@ struct Surface {
     head: AtomicU32,
     tail: AtomicU32,
     chars: [AtomicU32; 64],
+    song_seq: AtomicU32,
+    song_text: [AtomicU32; 160],
+    has_cover: AtomicU32,
+    cover: [AtomicU32; 256 * 256],
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -57,7 +61,7 @@ impl Drop for Bus {
 }
 impl Bus {
     pub fn open(session: u64) -> Option<Self> {
-        let name: Vec<u16> = format!("Local\\VibefyTablet3-{session}")
+        let name: Vec<u16> = format!("Local\\VibefyTablet5-{session}")
             .encode_utf16()
             .chain([0])
             .collect();
@@ -85,6 +89,38 @@ impl Bus {
     }
     fn surface(&self) -> &Surface {
         unsafe { &*self.0 }
+    }
+    // Single writer. Publish the label and image as one revision, even with the tablet hidden.
+    pub fn publish(&self, label: &str, image: Option<&[u8]>, cuts: bool) {
+        let s = self.surface();
+        let seq = (s.song_seq.load(Relaxed) & !1).wrapping_add(2).max(2);
+        s.song_seq.swap(seq - 1, std::sync::atomic::Ordering::AcqRel);
+        let mut chars = label.chars().filter(|c| !c.is_control());
+        for slot in &s.song_text {
+            slot.store(chars.next().map_or(0, |c| c as u32), Relaxed);
+        }
+        let pixels = image.filter(|px| px.len() == 256 * 256 * 4);
+        s.has_cover.store(pixels.is_some() as u32 | ((cuts as u32) << 1), Relaxed);
+        if let Some(px) = pixels {
+            for (slot, rgba) in s.cover.iter().zip(px.chunks_exact(4)) {
+                slot.store(u32::from_le_bytes([rgba[0],rgba[1],rgba[2],255]), Relaxed);
+            }
+        }
+        s.song_seq.store(seq, Release);
+    }
+    pub fn song(&self, last: &mut u32) -> Option<(String, Option<Vec<u8>>, bool)> {
+        let s = self.surface();
+        let seq = s.song_seq.load(Acquire);
+        if seq == *last || seq == 0 || seq % 2 != 0 { return None; }
+        let text = s.song_text.iter().map(|c| c.load(Relaxed)).take_while(|&c| c != 0)
+            .filter_map(char::from_u32).filter(|c| !c.is_control()).collect();
+        let flags = s.has_cover.load(Relaxed);
+        let cover = (flags & 1 == 1).then(|| s.cover.iter()
+            .flat_map(|p| p.load(Relaxed).to_le_bytes()).collect());
+        std::sync::atomic::fence(Acquire);
+        if s.song_seq.load(Relaxed) != seq { return None; }
+        *last = seq;
+        Some((text, cover, flags & 2 != 0))
     }
     pub fn send(&self, pixels: &[u32]) {
         let s = self.surface();
@@ -201,6 +237,15 @@ mod tests {
         a.send(&changed);
         assert_eq!(b.read(&mut last, &mut image), FrameUpdate::Changed);
         assert_eq!(image[N - 1], 123);
+        let mut rev = 0;
+        a.publish("Test ș", Some(&vec![128; 256*256*4]), true);
+        let (title, art, cuts) = b.song(&mut rev).unwrap();
+        assert!(cuts);
+        assert_eq!(title, "Test ș");
+        assert_eq!(art.unwrap().len(), 256*256*4);
+        assert!(b.song(&mut rev).is_none());
+        a.publish("Second", None, false);
+        assert_eq!(b.song(&mut rev), Some(("Second".into(), None, false)));
         b.type_char('x');
         assert_eq!(a.next_char(), None);
         a.search_focus(true);

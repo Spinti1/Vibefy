@@ -18,11 +18,15 @@ try{
 }finally{$archive.Dispose()}
 }
 if((Get-FileHash $helper).Hash -ne 'F5389D3698ECDE4EF06F4E6B1CE0294FE9AC1396228C8990B8D3416D6D177A7D'){throw 'Unexpected helper'}
-$setup="$dist/Vibefy-Radio-0.4.13-Setup.exe"
+
 $known=Get-Content -LiteralPath "$PSScriptRoot/known-versions.txt"
 foreach($pair in @(@('1',$player),@('2',"$PSScriptRoot/vi_radio.asi"))){
     $digest=(Get-FileHash -LiteralPath $pair[1]).Hash
     if($known -notcontains ($pair[0]+' '+$digest)){throw 'Unregistered radio component'}
 }
-& "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll "/out:$setup" "/resource:$helper,file0" "/resource:$player,file1" "/resource:$PSScriptRoot\vi_radio.asi,file2" "/resource:$PSScriptRoot\known-versions.txt,known" "$PSScriptRoot\RadioSetup.cs"
+foreach($station in @("Vibefy_gta_6_radio","JuiceWrld_Vault_gta_6_radio")){
+$setup="$dist/$station-0.4.14-Setup.exe"
+$symbol=if($station -eq "Vibefy_gta_6_radio"){"MAIN"}else{"CUTS"}
+& "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo "/define:$symbol" /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll "/out:$setup" "/resource:$helper,file0" "/resource:$player,file1" "/resource:$PSScriptRoot\vi_radio.asi,file2" "/resource:$PSScriptRoot\known-versions.txt,known" "/resource:$PSScriptRoot\LICENSE-vi_radio.txt,LICENSE-vi_radio.txt" "/resource:$root\LICENSE,LICENSE" "/resource:$root\CREDITS.md,CREDITS.md" "/resource:$root\THIRD_PARTY_LICENSES.txt,THIRD_PARTY_LICENSES.txt" "$PSScriptRoot\RadioSetup.cs"
 if($LASTEXITCODE){throw 'Setup build failed'}
+}

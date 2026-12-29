@@ -22,6 +22,7 @@ enum Page {
     #[default]
     Main,
     Lists,
+    Tracks,
     Queue,
     Next,
 }
@@ -72,6 +73,11 @@ struct Tablet {
     brand: egui::TextureHandle,
     badge: egui::TextureHandle,
     recent: std::cell::RefCell<std::collections::VecDeque<String>>,
+    wheel_station: Option<bool>,
+    selected_cuts: bool,
+    browse: Option<String>,
+    wheel_art: std::collections::BTreeMap<String, Vec<u8>>,
+    published: Option<(u64, String, String, bool)>,
     covers: std::collections::BTreeMap<String, egui::TextureHandle>,
     requests: std::cell::RefCell<Vec<String>>,
     fetching: std::collections::BTreeMap<String, Instant>,
@@ -93,6 +99,8 @@ fn brand_image(size: u32) -> egui::ColorImage {
 fn clock(ms: u32) -> String {
     format!("{}:{:02}", ms / 60000, ms / 1000 % 60)
 }
+#[path="../mods/vibefy-radio/cut_title.rs"]
+mod cut_title;
 fn title(t: &LocalTrack) -> &str {
     if t.title.is_empty() {
         &t.name
@@ -128,7 +136,7 @@ fn config(root: &std::path::Path) -> crate::player::EngineConfig {
         crate::eq::shared(),
     );
     c.initial_volume = u16::MAX;
-    c.device_name = "Vibefy Radio".into();
+    c.device_name = "Vibefy gta 6 radio".into();
     c.audio_cache_limit = Some(128 * 1024 * 1024);
     c
 }
@@ -215,15 +223,19 @@ impl Tablet {
         {
             self.play(c, true)
         } else {
-            self.station()
+            self.message = Some((Instant::now(), "Choose a playlist".into()));
         }
     }
     fn station(&mut self) {
         if self.cuts {
             self.cmd(Player::LeaveCuts { play: self.tuned });
+            self.local = Default::default();
             self.cuts = false;
+            self.failed = false;
             return;
         }
+        let category = "cut";
+        let name = "JuiceWrld_Vault gta 6 radio".to_owned();
         if !self.tuned || self.pending.is_some() {
             return;
         }
@@ -236,12 +248,21 @@ impl Tablet {
                 .ok();
             let _ = tx.send(data.map(|c| Collection {
                 source: "cuts".into(),
-                title: "Cuts".into(),
+                title: name,
                 owner: None,
                 image: None,
-                tracks: c.rows("cut").cloned().collect(),
+                tracks: c.rows(category).cloned().map(|mut track| {
+                    let clean = cut_title::clean(title(&track));
+                    track.title = clean.clone();
+                    track.name = clean;
+                    track
+                }).collect(),
             }));
         });
+    }
+    fn browsing(&self) -> Option<&Collection> {
+        let id = self.browse.as_ref()?;
+        self.lists.iter().find(|c| &c.source == id)
     }
     fn input(&mut self, action: Action) {
         let mut tap = "stay".to_string();
@@ -294,8 +315,17 @@ impl Tablet {
                 self.memory.live ^= true;
                 self.save();
             }
-            Action::Select(Page::Main, 4) => self.cmd(Player::Shuffle(!self.local.shuffle)),
+            Action::Select(Page::Main, 4) if !self.cuts => self.cmd(Player::Shuffle(!self.local.shuffle)),
             Action::Select(Page::Main, 5) => self.cmd(Player::Repeat(self.local.repeat.next())),
+            Action::Select(Page::Lists, i) => {
+                let key = lists(self).nth(i-1).map(|c| c.source.clone());
+                if key.is_some() {
+                    self.browse = key;
+                    self.page = Page::Tracks;
+                    self.refresh = true;
+                }
+                return;
+            }
             Action::Select(Page::Next, i) if !self.tuned => {
                 if let Some(n) = self.local.upcoming_indices().nth(i - 1)
                     && let Some(t) = self.local.queue_tracks.get(n)
@@ -324,15 +354,9 @@ impl Tablet {
                     self.play_from(c, false, i - 1)
                 }
             }
-            Action::Select(Page::Main, 3) => self.station(),
-            Action::Select(Page::Lists, i) => {
-                let c = lists(self).nth(i - 1).cloned();
-                if let Some(c) = c {
-                    self.pending = None;
-                    if self.cuts {
-                        self.station()
-                    }
-                    self.play(c, false);
+            Action::Select(Page::Tracks, i) => {
+                if let Some(c) = self.browsing().cloned() {
+                    self.play_from(c, false, i - 1);
                 }
             }
             Action::Select(page @ (Page::Queue | Page::Next), i) => {
@@ -414,15 +438,40 @@ impl Tablet {
             }
             ctx.request_repaint();
         }
-        self.panel_tick();
+        if !f.data.starts_with('j') && !self.cuts { self.panel_tick(); }
         self.volume = hud.seq.min(100) as u8;
         if hud.data == "suspended" || hud.data == "pausedtablet" {
             self.away = None;
         }
+        // Wheel changes and playback commands travel in the same frame.
+        let wheel = f.data.as_bytes().first().and_then(|b| match b {
+            b'j' => Some(true), b'v' => Some(false), _ => None,
+        });
+        self.selected_cuts = wheel.unwrap_or(self.cuts);
+        if wheel.is_some() && self.wheel_station != wheel && f.mode == 1 {
+            self.page = if wheel == Some(true) { Page::Queue } else { Page::Lists };
+            self.browse = None;
+            self.message = None;
+            self.panel.query.clear();
+            if let Some(bus) = &self.bus { bus.search_focus(false); }
+            self.refresh = true;
+            self.wheel_station = wheel;
+            self.published = None;
+            self.failed = false;
+            self.selected_song = None;
+            self.pending = None;
+            self.away = None;
+            if self.cuts != (wheel == Some(true)) {
+                self.tuned = true;
+                if !self.cuts { self.cmd(Player::SetPlaying(false)); }
+                self.station();
+            }
+        }
         if self.tuned != (f.mode == 1) {
             self.tuned = f.mode == 1;
+            if !self.tuned && self.pending.is_some() { self.wheel_station = None; }
             if self.tuned {
-                self.resume()
+                if wheel == Some(true) && !self.cuts { self.station() } else { self.resume() }
             } else {
                 if hud.data == "tablet" && self.local.playback == Playback::Playing {
                     self.away = Some(Instant::now())
@@ -437,6 +486,7 @@ impl Tablet {
         {
             self.pending = None;
             if let Some(c) = result.filter(|c| !c.tracks.is_empty() && self.tuned) {
+                self.local = Default::default();
                 self.cuts = true;
                 self.failed = false;
                 self.cmd(Player::StartCuts(c.tracks));
@@ -454,10 +504,10 @@ impl Tablet {
                 .rev()
             {
                 match key {
-                    b'p' => self.cmd(Player::Previous),
-                    b'n' => self.cmd(Player::Next),
-                    b'c' => self.station(),
-                    b't' => self.resume(),
+                    b'p' if self.pending.is_none() => self.cmd(Player::Previous),
+                    b'n' if self.pending.is_none() => self.cmd(Player::Next),
+                    b't' if self.failed && self.selected_cuts && !self.cuts => self.station(),
+                    b't' if self.pending.is_none() && !self.failed => self.resume(),
                     _ => {}
                 }
             }
@@ -489,8 +539,23 @@ impl Tablet {
         if self.tuned && self.checkpoint.elapsed() > Duration::from_secs(12) {
             self.save()
         }
-        if visible {
-            self.art(ctx)
+        if self.tuned {
+            if let Some(url) = self.local.track.as_ref().and_then(art_url)
+                && !self.covers.contains_key(url) && !self.fetching.contains_key(url) {
+                self.requests.get_mut().insert(0, url.to_owned());
+            }
+        }
+        if visible || self.tuned { self.art(ctx); }
+        if let Some(bus) = &self.bus {
+            let track = self.local.track.as_ref().filter(|_| self.pending.is_none() && !self.failed && self.wheel_station == Some(self.cuts));
+            let url = track.and_then(art_url).unwrap_or_default();
+            let label = track.map(title).unwrap_or_default();
+            let image = self.wheel_art.get(url);
+            if !self.published.as_ref().is_some_and(|(seq, key, text, ready)|
+                *seq == self.local.track_sequence && key == url && text == label && *ready == image.is_some()) {
+                bus.publish(label, image.map(Vec::as_slice), self.cuts);
+                self.published = Some((self.local.track_sequence, url.into(), label.into(), image.is_some()));
+            }
         }
     }
     fn art(&mut self, ctx: &egui::Context) {
@@ -500,7 +565,19 @@ impl Tablet {
                 let victim = self.recent.borrow_mut().pop_front();
                 if let Some(k) = victim {
                     self.covers.remove(&k);
+                    self.wheel_art.remove(&k);
                 }
+            }
+            let side = image.size[0].min(image.size[1]);
+            if side > 0 {
+                let mut rgba = Vec::with_capacity(256*256*4);
+                for y in 0..256 {
+                    let row = ((image.size[1]-side)/2 + y*side/256)*image.size[0];
+                    for x in 0..256 {
+                        rgba.extend_from_slice(&image.pixels[row+(image.size[0]-side)/2+x*side/256].to_array());
+                    }
+                }
+                self.wheel_art.insert(id.clone(), rgba);
             }
             self.recent.borrow_mut().push_back(id.clone());
             self.covers
@@ -678,9 +755,13 @@ fn cover(app: &Tablet, ui: &mut egui::Ui, t: Option<&LocalTrack>, r: Rect, radiu
         }
         p.circle_stroke(center, 75., egui::Stroke::new(1., glow.gamma_multiply(0.6)));
         p.circle_filled(center, 32., C::from_rgb(1, 3, 7));
+        if app.selected_cuts {
+            p.text(center, egui::Align2::CENTER_CENTER, "JV", FontId::proportional(22.), glow);
+        } else {
         egui::Image::new(&app.badge)
             .corner_radius(10.)
             .paint_at(ui, Rect::from_center_size(center, vec2(40., 40.)));
+        }
     } else {
         let seed = t.map_or(0, |t| t.uri.bytes().fold(0u8, |a, b| a.wrapping_add(b)));
         let color = [
@@ -755,6 +836,7 @@ fn tablet_surface(show: bool) -> bool {
     }
 }
 enum Action {
+
     Link,
     Group(usize),
     Clear,
@@ -767,9 +849,11 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     let r = app;
     let h = app;
     let q = &app.local;
-    let t = q.track.as_ref();
+    let cuts = r.selected_cuts;
+    let waiting = r.pending.is_some() || cuts != r.cuts || r.failed;
+    let t = q.track.as_ref().filter(|_| !waiting);
     let p = ui.painter().clone();
-    let accent = if r.cuts {
+    let accent = if cuts {
         C::from_rgb(255, 132, 184)
     } else {
         C::from_rgb(62, 238, 201)
@@ -791,28 +875,15 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     p.circle_filled(pos2(7.5, 213.), 2.6, TILE);
     p.circle_filled(pos2(7., 212.), 0.9, DIM);
     p.rect_filled(rect(299., 416., 88., 2.), 1, DIM);
-    egui::Image::new(&app.brand)
-        .corner_radius(9.)
-        .paint_at(ui, rect(29., 24., 36., 36.));
-    text(ui, 72., 42., 80., 21., WHITE, "Vibefy");
-    let playing = r.tuned
-        && (q.loading || r.pending.is_some() || q.playback == crate::player::Playback::Playing);
-    p.circle_filled(pos2(149., 42.), 3., if playing { accent } else { DIM });
-    text(
-        ui,
-        158.,
-        42.,
-        100.,
-        12.,
-        DIM,
-        if q.loading || r.pending.is_some() {
-            "TUNING"
-        } else if playing {
-            "ON AIR"
-        } else {
-            "PAUSED"
-        },
-    );
+    let playing = r.tuned && (q.loading || r.pending.is_some() || q.playback == Playback::Playing);
+    if cuts {
+        p.rect_filled(rect(29.,24.,36.,36.),9,accent);
+        text(ui,35.,42.,30.,17.,INK,"JV");
+        text(ui,76.,42.,254.,17.,WHITE,"JuiceWrld_Vault gta 6 radio");
+        text(ui,335.,42.,139.,13.,accent,if waiting { "TUNING" } else if playing { "ON AIR" } else { "PAUSED" });
+    } else {
+    egui::Image::new(&app.brand).corner_radius(9.).paint_at(ui, rect(29., 24., 36., 36.));
+    text(ui, 74., 42., 141., 15., WHITE, "Vibefy gta 6 radio");
     let search = rect(259., 25., 207., 34.);
     let editing = h.page == Page::Search;
     p.rect_filled(
@@ -885,6 +956,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             Page::Settings
         }))
     }
+    }
     paint_icon(ui, Icon::Volume2, rect(481., 30., 24., 24.), 18., DIM);
     let volume = rect(511., 27., 92., 30.);
     p.rect_filled(rect(511., 40., 92., 4.), 2, TILE);
@@ -934,7 +1006,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         if r.failed {
             "Station unavailable"
         } else {
-            t.map_or("Choose a playlist", title)
+            t.map_or(if cuts { "JuiceWrld_Vault gta 6 radio" } else { "Choose a playlist" }, title)
         },
     );
     text(
@@ -945,10 +1017,10 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
         13.,
         DIM,
         &t.map(|x| x.artist_names())
-            .unwrap_or_else(|| "Vibefy Radio".into()),
+            .unwrap_or_else(|| if cuts { "JuiceVault".into() } else { "Vibefy gta 6 radio".into() }),
     );
     let saved = liked(app);
-    if t.is_some()
+    if !cuts && t.is_some()
         && button(
             ui,
             "like",
@@ -1007,7 +1079,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     }
     text(ui, 44., 325., 66., 11., DIM, &clock(pos));
     text(ui, 241., 325., 49., 11., DIM, &clock(len));
-    if button(
+    if !cuts && button(
         ui,
         "shuffle",
         rect(38., 346., 34., 34.),
@@ -1049,7 +1121,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     ) {
         action = Some(Action::Tap(if playing { "pause" } else { "play" }.into()))
     }
-    if button(
+    if !cuts && button(
         ui,
         "repeat",
         rect(249., 346., 34., 34.),
@@ -1068,16 +1140,17 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     ) {
         action = Some(Action::Select(Page::Main, 5))
     }
-    let page = if h.page == Page::Main {
+    let page = if cuts { Page::Queue } else if h.page == Page::Main {
         Page::Lists
     } else {
         h.page
     };
-    for (i, (tab, label)) in [(Page::Lists, "Playlists"), (Page::Queue, "Up next")]
+    for (i, (tab, label)) in [(Page::Lists, if page == Page::Tracks { "< Back" } else { "Playlists" }), (Page::Queue, "Queue")]
         .into_iter()
         .enumerate()
     {
-        let x = 311. + i as f32 * 110.;
+        if cuts && tab == Page::Lists {continue;}
+        let x = if cuts {311.} else {311. + i as f32 * 110.};
         let sel = tab == page;
         let tab_rect = rect(x, 74., 102., 34.);
         if sel {
@@ -1100,33 +1173,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             action = Some(Action::Tab(tab))
         }
     }
-    if button(
-        ui,
-        "cuts",
-        rect(536., 74., 34., 34.),
-        Icon::Radio,
-        if r.cuts { accent } else { DIM },
-        TILE,
-        17.,
-    ) || ui
-        .interact(
-            rect(572., 74., 81., 34.),
-            ui.id().with("cuts-label"),
-            egui::Sense::click(),
-        )
-        .clicked()
-    {
-        action = Some(Action::Select(Page::Main, 3))
-    }
-    text(
-        ui,
-        578.,
-        91.,
-        80.,
-        13.,
-        if r.cuts { accent } else { WHITE },
-        "JV Cuts",
-    );
+    text(ui, 533., 91., 132., 13., DIM, "-  Prev    =  Next");
     if page == Page::Settings {
         return panel::settings(app, ui, accent).or(action);
     }
@@ -1175,7 +1222,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
     } else {
         (119., 249.)
     };
-    let count = if search_page {
+    let count = if waiting { 0 } else if page == Page::Tracks {app.browsing().map_or(0, |c| c.tracks.len())} else if search_page {
         app.panel.results.len()
     } else if page == Page::Lists {
         lists(app).count()
@@ -1190,7 +1237,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             319.,
             15.,
             DIM,
-            if search_page {
+            if r.failed { "Station unavailable" } else if waiting { "Tuning in…" } else if search_page {
                 if app.panel.error {
                     "Search unavailable · Enter to retry"
                 } else if app.panel.due.is_some() || app.panel.receive.is_some() {
@@ -1213,13 +1260,16 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             ui.set_clip_rect(rect(310., top, 348., height));
             ui.spacing_mut().item_spacing.y = 4.;
             egui::ScrollArea::vertical()
-                .id_salt(("tablet", page as u8, app.panel.group))
+                .id_salt(("tablet", page as u8, app.panel.group, &app.browse, cuts))
                 .max_height(height)
                 .show_rows(ui, 46., count, |ui, range| {
                     let mut collections = lists(app).skip(range.start);
                     let mut tracks = q.upcoming_indices().skip(range.start);
                     for i in range {
-                        let (song, name, by) = if search_page {
+                        let (song, name, by) = if page == Page::Tracks {
+                            let Some(song) = app.browsing().and_then(|c| c.tracks.get(i)) else {break};
+                            (Some(song),title(song),song.artist_names())
+                        } else if search_page {
                             let song = &app.panel.results[i];
                             (Some(song), title(song), song.artist_names())
                         } else if page == Page::Lists {
@@ -1290,7 +1340,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
                             ui,
                             &format!("row-{i}"),
                             rect(row.right() - 39., row.top() + 6., 34., 34.),
-                            if page != Page::Queue {
+                            if page == Page::Lists { Icon::ListPlus } else if page != Page::Queue {
                                 Icon::PlayFilled
                             } else {
                                 Icon::ListPlus
@@ -1325,7 +1375,7 @@ fn draw(app: &Tablet, ui: &mut egui::Ui) -> Option<Action> {
             } else if page == Page::Queue {
                 format!("{count} upcoming   ·   +   Play next")
             } else {
-                format!("{count} playlists")
+                if page == Page::Tracks { format!("{count} songs") } else { format!("{count} playlists") }
             }
         });
     text(ui, 316., 385., 334., 12., accent, &status);
@@ -1468,7 +1518,10 @@ pub fn run(session: u64) -> eframe::Result<()> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return Ok(());
     };
-    let root = PathBuf::from(local).join("VibefyRadio").join("player");
+    let cuts_only = std::env::current_exe().ok().is_some_and(|exe|
+        exe.parent().and_then(|d| d.parent()).is_some_and(|dir|
+            dir.join(crate::radio_install::CUT_FILE).is_file() && !dir.join(crate::radio_install::MAIN_FILE).is_file()));
+    let root = PathBuf::from(local).join("VibefyRadio").join(if cuts_only { "cuts-player" } else { "player" });
     if std::fs::create_dir_all(&root).is_err() {
         return Ok(());
     }
@@ -1492,9 +1545,9 @@ pub fn run(session: u64) -> eframe::Result<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    crate::player::set_radio_library(!memory.unlinked);
+    crate::player::set_radio_library(!cuts_only && !memory.unlinked);
     let mut panel = panel::Panel::default();
-    let mut lists = if memory.unlinked {
+    let mut lists = if cuts_only || memory.unlinked {
         Vec::new()
     } else {
         let path = AppDirs::installed().state.join("library-playlists.json");
@@ -1573,6 +1626,11 @@ pub fn run(session: u64) -> eframe::Result<()> {
                     Default::default(),
                 ),
                 recent: Default::default(),
+                wheel_station: None,
+                selected_cuts: cuts_only,
+                browse: None,
+                wheel_art: Default::default(),
+                published: None,
                 covers: Default::default(),
                 requests: Default::default(),
                 fetching: Default::default(),

@@ -9,8 +9,15 @@ using System.Web.Script.Serialization;
 using System.Collections.Generic;
 
 class RadioSetup {
-    static readonly string[] Engines = {"victory-amd.exe","victory.exe","vodka.exe","vodka-znver5.exe","larpcity.exe"};
-    static readonly string[] Files = {@"VibefyRadio\yt-dlp.exe",@"VibefyRadio\VibefyRadio.exe","vi_radio.asi"};
+    static readonly string[] Engines = {"victory-amd.exe","victory.exe","vodka.exe","vodka-continued.exe","vodka-znver5.exe","larpcity.exe"};
+#if CUTS
+    const string Station="JuiceWrld_Vault gta 6 radio";
+    const string Plugin="JuiceVault_Cuts_Radio.asi";
+#else
+    const string Station="Vibefy gta 6 radio";
+    const string Plugin="Vibefy_Radio.asi";
+#endif
+    static readonly string[] Files = {@"VibefyRadio\yt-dlp.exe",@"VibefyRadio\VibefyRadio.exe",Plugin};
     static string Bogdy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VIctoryBogdy");
     static bool Engine(string dir) { return Engines.Any(e=>File.Exists(Path.Combine(dir,e))); }
     static string Selected(string root) {
@@ -32,7 +39,7 @@ class RadioSetup {
         dir=Path.GetFullPath(dir).TrimEnd('\\');
         if(Named(dir,"mods") || Named(dir,"launcher"))dir=Path.GetDirectoryName(dir);
         if(Named(dir,"VIctoryBogdy"))dir=Selected(dir);
-        if(!Engine(dir)) throw new IOException("Choose the folder containing victory-amd.exe, victory.exe, vodka.exe, vodka-znver5.exe or larpcity.exe.");
+        if(!Engine(dir)) throw new IOException("Choose the folder containing victory-amd.exe, victory.exe, vodka.exe, vodka-continued.exe, vodka-znver5.exe or larpcity.exe.");
         return dir;
     }
     static void Regular(string path){
@@ -48,6 +55,7 @@ class RadioSetup {
             throw new IOException("Close the game and radio before installing.");
         string mods=Path.Combine(root,"mods"), player=Path.Combine(mods,"VibefyRadio");
         foreach(var p in new[]{root,mods,player})Regular(p);
+        if(File.Exists(Path.Combine(mods,"vi_radio.asi")))throw new IOException("Move legacy vi_radio.asi outside mods before installing.");
         var changes=new List<int>();
         var expected=new string[3];
         var prior=new string[3];
@@ -106,7 +114,7 @@ class RadioSetup {
                 return 0;
             }
             Application.EnableVisualStyles();
-            var form=new Form{Text="Vibefy Radio 0.4.13",Width=540,Height=254,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog};
+            var form=new Form{Text=Station+" 0.4.14",Width=540,Height=254,StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog};
             var label=new Label{Left=18,Top=16,Width=480,Height=24,Text="Choose your game folder or drop it here"};
             var path=new TextBox{Left=18,Top=48,Width=382,ReadOnly=true};
             var browse=new Button{Left=410,Top=46,Width=92,Text="Browse..."};
@@ -119,7 +127,7 @@ class RadioSetup {
             };
             browse.Click+=(s,e)=>{using(var dialog=new FolderBrowserDialog{ShowNewFolderButton=false})if(dialog.ShowDialog()==DialogResult.OK)choose(dialog.SelectedPath);};
             install.Click+=(s,e)=>{
-                try{install.Enabled=false;Install(Resolve(path.Text));status.Text="Installed. Select Vibefy in a vehicle. "+(Hook(path.Text)?"Press 0 for the tablet.":"Add ViceHook for tablet controls.");}
+                try{install.Enabled=false;Install(Resolve(path.Text));status.Text="Installed. Select "+Station+" in a vehicle. "+(Hook(path.Text)?"Press T for the tablet.":"Add ViceHook for tablet controls.");}
                 catch(Exception ex){status.Text=ex.Message;install.Enabled=true;}
             };
             form.AllowDrop=true;

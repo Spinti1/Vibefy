@@ -4531,7 +4531,7 @@ impl Engine {
         queue: &Arc<Mutex<QueueState>>,
     ) {
         let current_pos = state.lock().unwrap().position_now();
-        if current_pos > 3000 {
+        if current_pos > 3000 && !standalone_radio() {
             let _ = cmd_tx.send(AudioWorkerCmd::Seek(0));
             let mut s = state.lock().unwrap();
             s.position_ms = 0;
@@ -4662,6 +4662,7 @@ impl Engine {
                     state.position_now(),
                 ));
                 PlayerCommand::Load(LoadSpec {
+                    offset_index: Some(rand::random_range(0..tracks.len()) as u32),
                     queue_tracks: tracks,
                     play: true,
                     shuffle: Some(true),

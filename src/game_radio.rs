@@ -258,9 +258,9 @@ pub fn connected_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.label("Playback controls are in the game while the radio is connected.");
         ui.add_space(14.);
         let title = if r.cuts {
-            "JuiceVault Cuts"
+            "JuiceWrld_Vault"
         } else {
-            "Vibefy Radio"
+            "Vibefy gta 6 radio"
         };
         theme::text(ui, title, theme::bold(18.), p.accent);
         ui.label(if !r.tuned {
@@ -360,12 +360,12 @@ pub(crate) fn check_controller(app: &mut App) {
 pub fn details(cuts: bool) -> (&'static str, &'static str) {
     if cuts {
         (
-            "JuiceVault Cuts Radio",
-            "Tap the station name on the radio tablet to switch to Cuts.",
+            "JuiceWrld_Vault gta 6 radio",
+            "A dedicated station for Cuts. Always shuffled. Press T in a vehicle.",
         )
     } else {
         (
-            "Vibefy Radio",
+            "Vibefy gta 6 radio",
             "Standalone player and tablet. Select Vibefy on the radio wheel.",
         )
     }
@@ -379,7 +379,7 @@ pub fn enabled(app: &App, cuts: bool) -> bool {
 pub(crate) struct Installer {
     picker: Option<std::thread::JoinHandle<std::io::Result<Option<std::path::PathBuf>>>>,
     checked: Option<Instant>,
-    copied: bool,
+    copied: [bool; 2],
     live: bool,
     chosen: Option<std::path::PathBuf>,
     job: Option<std::thread::JoinHandle<std::io::Result<bool>>>,
@@ -420,7 +420,7 @@ pub fn status(app: &App, cuts: bool) -> &'static str {
         "Disabled"
     } else if app.addons.radio.locked {
         "Connected to game"
-    } else if app.addons.radio_installer.copied {
+    } else if app.addons.radio_installer.copied[cuts as usize] {
         "Installed · waiting for game"
     } else {
         "Plugin not verified"
@@ -431,7 +431,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
     let p = app.palette;
     let active = enabled(app, cuts);
     let state = &app.addons.radio_installer;
-    let copied = state.copied;
+    let copied = state.copied[cuts as usize];
     let busy = state.job.is_some() || state.picker.is_some() || state.chosen.is_some();
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(!busy, |ui| {
@@ -456,7 +456,7 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
         ui.menu_button("Check radio", |ui| {
             ui.set_max_width(290.);
             if app.addons.radio_installer.live {
-                ui.label("The game is communicating with Vibefy. Look for one Vibefy slot. Press 0 to open the tablet.");
+                ui.label("Select the station on the radio wheel and press T to open its tablet.");
             } else if copied {
                 ui.label("Plugin found, no signal from the game. Load a save using the selected game client. Check ASI support and game build 1.0.2.1.");
             } else {
@@ -464,9 +464,9 @@ pub fn buttons(app: &mut App, ui: &mut egui::Ui, cuts: bool) {
             }
         });
         ui.menu_button("Controls", |ui| {
-            ui.label("0   Open / close tablet in a vehicle");
+            ui.label("T   Open / close tablet in a vehicle");
             ui.label("↑ / ↓   Volume while open");
-            ui.label("Click the station name to switch stations.");
+            ui.label("- Previous   = Next");
         });
         if app.addons.radio.ignored != 0 && ui.button("Reconnect").clicked() {
             app.addons.radio.ignored = 0;
@@ -481,11 +481,12 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         .is_none_or(|t| t.elapsed() > Duration::from_secs(8))
     {
         state.checked = Some(Instant::now());
-        state.copied = state
+        let folder = state
             .last
             .clone()
             .or_else(|| crate::radio_install::default_mods().ok().flatten())
-            .is_some_and(|p| crate::radio_install::installed(&p));
+            ;
+        state.copied = [false,true].map(|cuts| folder.as_ref().is_some_and(|p| crate::radio_install::station_installed(p,cuts)));
     }
     if state.job.is_some() || state.picker.is_some() {
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -508,9 +509,11 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         let result = state.job.take().unwrap().join();
         match result {
             Ok(Ok(new)) => {
-                state.copied = true;
+                state.copied[cuts as usize] = true;
                 set_enabled(app, cuts, true);
-                app.toast(if new {
+                app.toast(if cuts && new {
+                    "JuiceWrld_Vault gta 6 radio installed. Restart the game."
+                } else if new {
                     "Plugin copied. Start the game and look for the Vibefy station."
                 } else {
                     "Plugin verified. Start the game from this launcher with ASI support."
@@ -549,12 +552,12 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
                 ui.strong(format!("Client · {name}"));
             }
             ui.label(
-                "Close the game first. Select Vibefy in the vehicle and press 0 for the tablet. The client must support ASI and ViceHook.",
+                "Close the game first. Select your station in the vehicle and press T for the tablet. The client must support ASI and ViceHook.",
             );
             ui.add_space(8.);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(folder.join("vi_radio.asi").display().to_string())
+                    egui::RichText::new(folder.join(if state.cuts {crate::radio_install::CUT_FILE} else {"Vibefy_Radio.asi"}).display().to_string())
                         .color(app.palette.accent),
                 )
                 .wrap(),
@@ -578,9 +581,10 @@ pub fn installer(app: &mut App, ctx: &egui::Context) {
         state.chosen = None;
     }
     if install {
+        let cuts = state.cuts;
         state.last = Some(folder.clone());
         state.job = Some(std::thread::spawn(move || {
-            crate::radio_install::install(&folder)
+            crate::radio_install::install_station(&folder, cuts)
         }));
     } else if change {
         let cuts = state.cuts;

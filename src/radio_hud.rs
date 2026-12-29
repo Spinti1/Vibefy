@@ -285,7 +285,7 @@ impl Hud {
                 } else if app.addons.radio.cuts {
                     "Switch to Vibefy"
                 } else {
-                    "Switch to JuiceVault Cuts"
+                    "Switch to JuiceWrld_Vault"
                 }
                 .into(),
                 4 => format!("Shuffle    /    {}", on(q.shuffle)),
@@ -327,7 +327,7 @@ pub(super) fn show(app: &App, ctx: &egui::Context) {
     let expanded = h.mode == 2;
     let height = if expanded { 408. } else { 184. };
     let builder = egui::ViewportBuilder::default()
-        .with_title("Vibefy Radio")
+        .with_title("Vibefy gta 6 radio")
         .with_active(false)
         .with_decorations(false)
         .with_resizable(false)

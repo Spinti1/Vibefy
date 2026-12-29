@@ -31,6 +31,11 @@ pub struct Controller {
     last: Option<Instant>,
     tuning: Option<Instant>,
     pub connected: bool,
+    pub wheel_cuts: bool,
+    last_station: Option<bool>,
+    song_bus: Option<crate::tablet_bus::Bus>,
+    song_seq: u32,
+    song_title: String,
     state: String,
     hud: Frame,
     worker: Option<std::process::Child>,
@@ -61,6 +66,11 @@ impl Controller {
             last: None,
             tuning: None,
             connected: false,
+            wheel_cuts: false,
+            last_station: None,
+            song_bus: None,
+            song_seq: 0,
+            song_title: String::new(),
             state: String::new(),
             hud: Frame::default(),
             worker: None,
@@ -413,7 +423,8 @@ impl Controller {
                 "radio: tablet closed"
             });
         }
-        let changed = self.hud != hud;
+        self.refresh_song();
+        let changed = self.hud != hud || self.last_station != Some(self.wheel_cuts);
         if changed
             || before != self.tx.mode
             || seq != self.tx.seq
@@ -424,7 +435,10 @@ impl Controller {
             if protocol::write("hud-v1", &hud).is_ok() {
                 self.hud = hud;
             }
-            if protocol::write(protocol::GAME, &self.tx).is_ok() {
+            let mut frame = self.tx.clone();
+            frame.data.insert(0, if self.wheel_cuts { 'j' } else { 'v' });
+            if protocol::write(protocol::GAME, &frame).is_ok() {
+                self.last_station = Some(self.wheel_cuts);
                 self.last = Some(Instant::now());
             } else {
                 self.connected = false;
@@ -433,13 +447,41 @@ impl Controller {
         }
     }
 
+    fn refresh_song(&mut self) {
+        if !self.connected {
+            if self.song_bus.take().is_some() {
+                self.song_title.clear();
+                self.song_seq = 0;
+                crate::icon::show_art(None);
+                crate::icon::cuts::show_art(None);
+            }
+            return;
+        }
+        if self.song_bus.is_none() {
+            self.song_bus = crate::tablet_bus::Bus::open(self.tx.session);
+        }
+        if self.last_station != Some(self.wheel_cuts) { self.song_title.clear(); }
+        if let Some((title, cover, cuts)) = self.song_bus.as_ref().and_then(|b| b.song(&mut self.song_seq)) {
+            if cuts != self.wheel_cuts { return; }
+            self.song_title = title;
+            let show = if cuts && crate::setup::dual() { crate::icon::cuts::show_art } else { crate::icon::show_art };
+            show(cover.map(|pixels| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                pixels.hash(&mut h);
+                (h.finish(), pixels)
+            }));
+        }
+    }
+
     pub fn display(&self, song: (String, String)) -> (String, String) {
+        let channel = if self.wheel_cuts { "JuiceWrld_Vault gta 6 radio" } else { "Vibefy gta 6 radio" };
         if self.menu() {
-            return ("Vibefy  /  Radio menu".into(), "Radio tablet".into());
+            return (channel.into(), "Radio tablet".into());
         }
         if !self.connected {
             return (
-                "Vibefy Radio".into(),
+                channel.into(),
                 match self.state.as_str() {
                     "remote" => "Select this PC in Vibefy",
                     "disabled" => "Enable Radio in Vibefy Mods",
@@ -449,13 +491,9 @@ impl Controller {
             );
         }
         if self.suspended {
-            return ("Radio paused".into(), "0 Tablet".into());
+            return ("Radio paused".into(), "T Tablet".into());
         }
-        let channel = if self.state.starts_with('c') {
-            "JuiceVault Cuts"
-        } else {
-            "Vibefy"
-        };
+
         let status = if self.paused {
             Some("pause")
         } else {
@@ -472,6 +510,8 @@ impl Controller {
 
         let heading = if !label.is_empty() {
             format!("{channel} / {label}")
+        } else if !self.song_title.is_empty() {
+            self.song_title.clone()
         } else if song.0.is_empty() {
             channel.into()
         } else {
@@ -479,7 +519,7 @@ impl Controller {
         };
         (
             heading,
-            format!("0 Tablet   Up/Down Vol {}%", VOLUME.load(Ordering::Relaxed)),
+            format!("{channel}   T Tablet   - Prev   = Next"),
         )
     }
 }
@@ -521,7 +561,7 @@ mod tests {
         let mut c = Controller::new();
         c.connected = true;
         c.enabled = 3;
-        assert!(c.display(("".into(), "".into())).1.contains("0 Tablet"));
+        assert!(c.display(("".into(), "".into())).1.contains("T Tablet"));
         c.update_tablet(true, true);
         assert!(c.display(("".into(), "".into())).1.contains("Radio tablet"));
     }
@@ -573,6 +613,18 @@ mod tests {
         assert_eq!(c.key(Skip::Channel), None);
     }
     #[test]
+    fn station_covers_are_independent() {
+        use crate::icon;
+        assert_ne!(icon::OWN_KEY, icon::cuts::OWN_KEY);
+        icon::show_art(Some((1, vec![1; icon::PIXELS])));
+        icon::cuts::show_art(Some((2, vec![2; icon::PIXELS])));
+        assert_eq!(icon::art_target(),Some(1));
+        assert_eq!(icon::cuts::art_target(),Some(2));
+        icon::cuts::show_art(None);
+        assert_eq!(icon::art_target(),Some(1));
+        icon::show_art(None);
+    }
+    #[test]
     fn only_acknowledged_presses_are_removed() {
         let mut c = Controller::new();
         c.tx.data = "pnc".into();
@@ -584,10 +636,13 @@ mod tests {
             data: "cplay".into(),
         }));
         assert_eq!(c.tx.data, "c");
+        // A delayed reply from Cuts must not overwrite the selected station.
+        assert!(c.display(("Song".into(), "Artist".into())).0.starts_with("Vibefy gta 6 radio"));
+        c.wheel_cuts = true;
         assert!(c
             .display(("Song".into(), "Artist".into()))
             .0
-            .starts_with("JuiceVault Cuts"));
+            .starts_with("JuiceWrld_Vault"));
         c.acknowledge(None);
         assert!(c.tx.data.is_empty());
         assert!(!c.connected);

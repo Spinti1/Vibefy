@@ -1,14 +1,14 @@
-# Vibefy Radio 0.4.13 • Windows x64
+# Vibefy gta 6 radio & JuiceWrld_Vault gta 6 radio · 0.4.14
 
 ## Installation
 
-Close the game. Run Vibefy-Radio-0.4.13-Setup.exe and click Install / Update. VIctory by Bogdy follows the active version. For another installation, browse to the game folder or drop it on the window. Run Setup again after switching versions.
+Close the game. Run `Vibefy_gta_6_radio-0.4.14-Setup.exe` or `JuiceWrld_Vault_gta_6_radio-0.4.14-Setup.exe` and click Install / Update. VIctory by Bogdy follows the active version. For another installation, browse to the game folder or drop it on the window. Run Setup again after switching versions.
 
-Portable ZIP: copy vi_radio.asi and VibefyRadio together into the engine mods folder. Never load two radio plugins. Vodka, VIctory and similar engines require ASI loading and a compatible game build. ViceHook is not bundled.
+For a manual install, copy the shared `VibefyRadio` folder and either or both station files (`Vibefy_Radio.asi`, `JuiceVault_Cuts_Radio.asi`) into the engine mods folder. Remove legacy vi_radio.asi before updating. Vodka, VIctory and similar engines require ASI loading and a compatible game build. ViceHook is not bundled.
 
 ## Radio tablet
 
-Requires ViceHook with the pixel texture API (tested SDK target 0.16.0). Select Vibefy on the radio wheel. In a vehicle, tap 0 to open or close the tablet. Use Up and Down for volume while open. Opening it does not resume paused audio. Click Search and type an artist or track. Choose a song to play from that position in the search results. Next and Previous follow the active queue. Escape returns to playlists. JV Cuts switches stations. Settings controls live playback and the read-only local desktop library link. Click a queue row to play it, or use the plus icon to move it to the front. Use the progress bar to seek. The clock switches between pause and estimated live progress while away.
+Requires ViceHook with the pixel texture API (tested SDK target 0.16.0). Select a station on the wheel. Each ASI works independently with the shared player. Close the game before adding or removing either station. In a vehicle, tap T to open or close the tablet. Use Up and Down for volume while open. Opening it does not resume paused audio. Click Search and type an artist or track. Choose a song to play from that position in the search results. Next and Previous follow the active queue. Escape returns to playlists. Use - for previous and = for next outside search. JuiceWrld_Vault gta 6 radio always shuffles. On Vibefy gta 6 radio, open a playlist and select a track to start it. Settings controls live playback and the read-only local desktop library link. Click a queue row to play it, or use the plus icon to move it to the front. Use the progress bar to seek. The clock switches between pause and estimated live progress while away.
 
 Use the tablet for playback controls. Alt-Tab keeps the radio playing when the station remains active. Alt-F4 requests a pause. The dedicated radio player stays attenuated outside the game, including during shutdown. If you cancel the exit, press Play to resume.
 

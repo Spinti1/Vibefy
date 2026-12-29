@@ -192,7 +192,7 @@ fn install_companion(folder: &Path) -> io::Result<()> {
         if to.exists() {
             if !fs::symlink_metadata(&to)?.is_file() || fs::read(&to)? != fs::read(&from)? {
                 return Err(io::Error::other(
-                    "Use the full Vibefy Radio package to update the existing player.",
+                    "Use the full Vibefy gta 6 radio package to update the existing player.",
                 ));
             }
             continue;
@@ -212,19 +212,26 @@ fn install_companion(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn installed(folder: &Path) -> bool {
+#[cfg(test)]
+fn installed(folder: &Path) -> bool { station_installed(folder,false) }
+pub fn station_installed(folder: &Path, cuts: bool) -> bool {
     #[cfg(not(test))]
     if !folder.join("VibefyRadio/VibefyRadio.exe").is_file()
         || !folder.join("VibefyRadio/yt-dlp.exe").is_file()
     {
         return false;
     }
-    let file = folder.join("vi_radio.asi");
+    let file = folder.join(if cuts { CUT_FILE } else { MAIN_FILE });
     fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == BRIDGE.len() as u64)
         && fs::read(file).is_ok_and(|b| b == BRIDGE)
 }
 
-pub fn install(folder: &Path) -> io::Result<bool> {
+pub const MAIN_FILE: &str = "Vibefy_Radio.asi";
+pub const CUT_FILE: &str = "JuiceVault_Cuts_Radio.asi";
+#[cfg(test)]
+fn install(folder: &Path) -> io::Result<bool> { install_station(folder,false) }
+
+pub fn install_station(folder: &Path, cuts: bool) -> io::Result<bool> {
     let verified = destination(folder)?;
     if verified != folder {
         return Err(io::Error::other("Confirm the launcher mods folder first."));
@@ -232,7 +239,10 @@ pub fn install(folder: &Path) -> io::Result<bool> {
     if !folder.exists() {
         fs::create_dir(folder)?;
     }
-    let path = folder.join("vi_radio.asi");
+    if folder.join("vi_radio.asi").try_exists()? {
+        return Err(io::Error::other("Move the old vi_radio.asi outside mods before installing Vibefy_Radio.asi."));
+    }
+    let path = folder.join(if cuts { CUT_FILE } else { MAIN_FILE });
     match fs::symlink_metadata(&path) {
         Ok(info) => {
             if info.is_file() && info.len() == BRIDGE.len() as u64 && fs::read(&path)? == BRIDGE {
@@ -242,7 +252,7 @@ pub fn install(folder: &Path) -> io::Result<bool> {
             }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "A different vi_radio.asi is already there. Move it outside the mods folder first.",
+                "A different radio plugin already uses that name. Move it outside the mods folder first.",
             ));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -331,12 +341,19 @@ mod tests {
         assert_eq!(folder, root.join("mods"));
         assert!(!folder.exists());
         assert!(!installed(&folder));
-        let path = folder.join("vi_radio.asi");
+        assert!(install_station(&folder,true).unwrap());
+        assert!(station_installed(&folder,true));
+        assert!(!installed(&folder));
+        fs::remove_file(folder.join(CUT_FILE)).unwrap();
+        let path = folder.join("Vibefy_Radio.asi");
         assert!(install(&folder).unwrap());
         assert_eq!(fs::read(&path).unwrap().as_slice(), BRIDGE);
         assert!(installed(&folder));
         assert_eq!(destination(&folder).unwrap(), folder);
         assert!(!install(&folder).unwrap());
+        assert!(install_station(&folder, true).unwrap());
+        assert!(!install_station(&folder, true).unwrap());
+        fs::remove_file(folder.join(CUT_FILE)).unwrap();
         fs::write(&path, b"existing plugin").unwrap();
         assert_eq!(
             install(&folder).unwrap_err().kind(),

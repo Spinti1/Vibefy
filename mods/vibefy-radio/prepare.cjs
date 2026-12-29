@@ -63,14 +63,15 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
   }
   if (name === 'lib.rs') {
     change('use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};','mod tablet_overlay; mod tablet_bus; mod tablet_camera; mod radio_job;\nuse windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};');
-    change('if !RUNNING.swap(true, Ordering::SeqCst) {','if !RUNNING.swap(true, Ordering::SeqCst) { tablet_overlay::register(hinst,true);');
-    change('} else if reason == DLL_PROCESS_DETACH {','} else if reason == DLL_PROCESS_DETACH { if reserved.is_null(){tablet_overlay::register(hinst,false);}');
+    change('if !RUNNING.swap(true, Ordering::SeqCst) {','if !RUNNING.swap(true, Ordering::SeqCst) {');
+    change('} else if reason == DLL_PROCESS_DETACH {','} else if reason == DLL_PROCESS_DETACH { if reserved.is_null() && ACTIVE.load(Ordering::SeqCst){tablet_overlay::register(hinst,false);}');
+    change('INSTANCE = h; ACTIVE.store(true, Ordering::SeqCst);','INSTANCE = h; ACTIVE.store(true, Ordering::SeqCst); tablet_overlay::register(OUR_MODULE,true);');
     source += '\nmod player;\nmod protocol;\nmod controller;\nmod keys;\n';
-    change('"Spotify"', '"Vibefy"');
+    change('"Spotify"', '"Vibefy gta 6 radio"');
     change('"vi_radio.log"', '"vibefy_radio.log"');
     change('pub fn log(msg: &str) {', 'pub fn log(msg: &str) {\n    if !["radio:", "pad:", "beat:", "inject:", "guard:"].iter().any(|prefix| msg.starts_with(prefix)) { return; }\n    let cleaned = msg.replace("Spotify", "Vibefy"); let msg = &cleaned;');
   }
-  if (name === 'songs.rs') change('"Spotify"', '"Vibefy"');
+  if (name === 'songs.rs') change('"Spotify"', '"Vibefy gta 6 radio"');
   if (name === 'icon.rs') {
     // The pinned decoder now receives the Vibefy artwork in place of the upstream logo.
     change('b019615b7fd3b1c23531c7cfd9be1d501642f887399d83e9c39d7dc759f34e97',
@@ -171,6 +172,6 @@ for (const file of git('ls-tree','-r','--name-only',commit,'asi').trim().split('
     if (start<0 || end<0) throw Error('Expected preferences block');
     source = source.slice(0,start)+'pub(crate) fn spotify_prefs() -> Option<String> { None }\n'+source.slice(end);
   }
-  write(file,source);
+  write(file,require('./stations.cjs')(name,source));
 }
 write('asi/examples/check.rs',fs.readFileSync(path.join(__dirname,'check.rs')));
