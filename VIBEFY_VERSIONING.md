@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.140**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.141**. The imported Spotifast base was 0.14.2.
+
+0.4.141 — Windows playback recovery, parallel fallback metadata and privacy-safe failure categories.
 
 0.4.140 — Smart Queue, audio preparation, live EQ transitions, playback quality and Wrapped. Android 0.2.40.
 

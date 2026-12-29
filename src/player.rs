@@ -1202,6 +1202,9 @@ struct Resolution {
     ready: tokio::sync::Notify,
     claimed: AtomicBool,
     incoming: AtomicU64,
+    attempts: AtomicU64,
+    pending_id: Mutex<Option<String>>,
+    rejected: Mutex<std::collections::HashSet<String>>,
     cancel_prefetch: tokio::sync::Notify,
 }
 
@@ -1233,13 +1236,31 @@ fn startup_action(
     if elapsed >= Duration::from_secs(35) || (retried && idle >= Duration::from_secs(12)) {
         return StartupAction::Fail;
     }
-    if !retried && idle >= Duration::from_secs(6) {
+    if !retried && idle >= Duration::from_secs(3) {
         return StartupAction::Retry;
     }
     StartupAction::Wait
 }
 
 impl Resolution {
+    // All owners of this attempt (including prefetch and the watchdog retry)
+    // share the exclusions. A later manual Play gets a fresh resolution.
+    fn reject_stalled(&self) {
+        if let Some(id) = self.pending_id.lock().unwrap().take() {
+            self.reject(&id);
+        }
+    }
+
+    fn reject(&self, id: &str) {
+        self.rejected.lock().unwrap().insert(id.to_owned());
+    }
+
+    fn exclusions(&self, exclude: Option<&str>) -> std::collections::HashSet<String> {
+        let mut ids = self.rejected.lock().unwrap().clone();
+        ids.extend(exclude.map(str::to_owned));
+        ids
+    }
+
     fn offer(&self, reader: Box<dyn MediaSource>, source: Option<PlaybackSource>) {
         *self.stream.lock().unwrap() = Some((reader, source));
         self.ready.notify_one();
@@ -2235,7 +2256,10 @@ async fn quick_catalogue_lookup(
     track: &LocalTrack,
     proxy: &crate::settings::ProxyConfig,
 ) -> Vec<Recording> {
-    if !track.uri.starts_with("spotify:track:") || track.duration_ms == 0 {
+    if track.duration_ms == 0
+        || !(track.uri.starts_with("spotify:track:")
+            || (track.uri.starts_with("vibefy:youtube:") && track.has_recording_metadata()))
+    {
         return vec![];
     }
     if cache.catalogue.get().is_none() {
@@ -2253,6 +2277,9 @@ async fn quick_catalogue_lookup(
             // Give a shared hit a short head start. Neither a slow service nor a failed
             // word order may monopolise the existing 1100 ms catalogue budget.
             let shared = async {
+                if !track.uri.starts_with("spotify:track:") {
+                    return vec![];
+                }
                 client
                     .matching_pool(track)
                     .await
@@ -2453,8 +2480,9 @@ async fn prepare_track_audio(
         .as_ref()
         .map(|entry| entry.youtube_id.as_str())
         .or(youtube_id);
-    let mut failed_id = exclude;
-    if let Some(id) = preferred.filter(|id| Some(*id) != exclude) {
+    let mut failed = lock.exclusions(exclude);
+    let mut warmed = None;
+    if let Some(id) = preferred.filter(|id| !failed.contains(*id)) {
         if let Some(entry) = saved.as_ref()
             && cache.get_match(&spotify_id).as_ref() != Some(entry)
         {
@@ -2490,18 +2518,34 @@ async fn prepare_track_audio(
         let url = format!("https://www.youtube.com/watch?v={id}");
         let result = if let Some(start) = early.as_deref_mut() {
             let mut began = false;
-            let result = download_progressively(
+            let mut on_start = |reader| {
+                began = true;
+                start(reader, None);
+            };
+            let primary = download_progressively(
                 youtube_audio_command(yt_dlp, &url, proxy),
                 None,
                 cache,
                 id,
                 &lock,
-                &mut |reader| {
-                    began = true;
-                    start(reader, None);
-                },
-            )
-            .await;
+                &mut on_start,
+            );
+            let result =
+                if !standalone_radio() && track.duration_ms > 0 && track.has_recording_metadata() {
+                    let (outcome, alternatives) = prepare_alternatives(
+                        primary,
+                        quick_catalogue_lookup(cache, track, proxy),
+                        &lock,
+                        id,
+                        Duration::from_millis(450),
+                        Duration::from_millis(2500),
+                    )
+                    .await;
+                    warmed = alternatives;
+                    outcome
+                } else {
+                    primary.await
+                };
             if began {
                 return result;
             }
@@ -2527,8 +2571,11 @@ async fn prepare_track_audio(
                 {
                     return Err(error);
                 }
-                log::warn!("Trying another recording after {id} failed: {error}");
-                failed_id = Some(id);
+                log::warn!(
+                    "Preferred recording unavailable, checking verified alternatives: {error}"
+                );
+                lock.reject(id);
+                failed.insert(id.to_owned());
             }
         }
     }
@@ -2537,15 +2584,14 @@ async fn prepare_track_audio(
     let mut playback = RecordingPlayback {
         cache,
         track,
-        failed: [exclude, failed_id]
-            .into_iter()
-            .flatten()
-            .map(str::to_owned)
-            .collect(),
+        failed,
         last_error: None,
     };
     let lookup = Instant::now();
-    let quick = quick_catalogue_lookup(cache, track, proxy).await;
+    let quick = match warmed {
+        Some(rows) => rows,
+        None => quick_catalogue_lookup(cache, track, proxy).await,
+    };
     log::info!(
         "Matching catalogue: {} ms, {} candidates",
         lookup.elapsed().as_millis(),
@@ -2582,6 +2628,78 @@ async fn prepare_track_audio(
     }
 }
 
+// Speculate only on metadata. Both futures are scoped to this play request.
+// Once bytes arrive, never cancel a healthy stream to switch recordings.
+async fn prepare_alternatives<T>(
+    primary: impl std::future::Future<Output = Result<T>>,
+    catalogue: impl std::future::Future<Output = Vec<Recording>>,
+    progress: &Resolution,
+    id: &str,
+    grace: Duration,
+    deadline: Duration,
+) -> (Result<T>, Option<Vec<Recording>>) {
+    let baseline = progress.incoming.load(Ordering::Relaxed);
+    let idle = || progress.incoming.load(Ordering::Relaxed) == baseline;
+    let limit = tokio::time::Instant::now() + deadline;
+    tokio::pin!(primary, catalogue);
+    tokio::select! {
+        biased;
+        result = &mut primary => return (result, None),
+        _ = tokio::time::sleep(grace) => {}
+    }
+    if !idle() {
+        return (primary.await, None);
+    }
+    let rows = tokio::select! {
+        biased;
+        result = &mut primary => {
+            if result.is_ok() || !idle() { return (result,None); }
+            progress.reject(id);
+            return (result,Some(catalogue.await));
+        },
+        rows = &mut catalogue => rows,
+    };
+    if rows
+        .iter()
+        .any(|r| r.id != id && !progress.rejected.lock().unwrap().contains(&r.id))
+        && idle()
+    {
+        tokio::select! {
+            biased;
+            result = &mut primary => return (result,Some(rows)),
+            _ = tokio::time::sleep_until(limit) => {
+                if idle() {
+                    return (Err(anyhow::anyhow!("No audio bytes before fallback deadline")), Some(rows));
+                }
+            }
+        }
+    }
+    (primary.await, Some(rows))
+}
+
+// Do not write raw helper output (URLs, local paths and tokens) to disk.
+fn source_failure_kind(message: &[u8]) -> &'static str {
+    let message = String::from_utf8_lossy(message).to_ascii_lowercase();
+    for (kind, hints) in [
+        ("http-403", &["http error 403", "403 forbidden"][..]),
+        ("http-429", &["http error 429", "too many requests"]),
+        ("http-404", &["http error 404"]),
+        ("http-5xx", &["http error 5"]),
+        ("dns", &["getaddrinfo", "name resolution", "resolve host"]),
+        ("tls", &["certificate verify", "ssl:", "tls handshake"]),
+        ("timeout", &["timed out", "timeout"]),
+        ("reset", &["connection reset", "remote end closed"]),
+        ("refused", &["connection refused"]),
+        ("format", &["requested format is not available"]),
+        ("access", &["sign in", "login required"]),
+    ] {
+        if hints.iter().any(|hint| message.contains(*hint)) {
+            return kind;
+        }
+    }
+    "other"
+}
+
 async fn download_progressively(
     mut command: tokio::process::Command,
     info: Option<&[u8]>,
@@ -2591,6 +2709,8 @@ async fn download_progressively(
     start: StartAudio<'_>,
 ) -> Result<Arc<Vec<u8>>> {
     use std::process::Stdio;
+    *progress.pending_id.lock().unwrap() = Some(key.to_owned());
+    progress.attempts.fetch_add(1, Ordering::Relaxed);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2665,6 +2785,15 @@ async fn download_progressively(
         })
         .await
         .context("Source audio download timed out")??;
+    if !status.success() || size == 0 {
+        log::warn!(
+            "Audio source failure: category={} elapsed_ms={} bytes={} exit={:?}",
+            source_failure_kind(&message),
+            fetch_started.elapsed().as_millis(),
+            size,
+            status.code()
+        );
+    }
     anyhow::ensure!(
         status.success() && size > 0,
         "{}",
@@ -2785,6 +2914,10 @@ async fn accept_verified_recording(
                 Err(error) => playback.last_error = Some(error),
             }
         }
+        playback
+            .cache
+            .resolution_lock(playback.track)
+            .reject(&recording.id);
         return Ok(None);
     }
     let audio = async {
@@ -4085,7 +4218,13 @@ impl Engine {
             }
             let mut retried = retry.is_some();
             let result = loop {
-                let mut last = resolution.incoming.load(Ordering::Relaxed);
+                let progress = || {
+                    (
+                        resolution.incoming.load(Ordering::Relaxed),
+                        resolution.attempts.load(Ordering::Relaxed),
+                    )
+                };
+                let mut last = progress();
                 let mut changed = Instant::now();
                 let action = tokio::select! {
                     biased;
@@ -4097,7 +4236,7 @@ impl Engine {
                     action = async {
                         loop {
                             if current_gen.load(Ordering::SeqCst) != generation {return None;}
-                            let received = resolution.incoming.load(Ordering::Relaxed);
+                            let received = progress();
                             if received != last {
                                 last = received;
                                 changed = Instant::now();
@@ -4116,8 +4255,14 @@ impl Engine {
                         // Dropping the first future stops its child process. Wake a blocked
                         // speculative owner too, so retrying does not queue behind it.
                         resolution.cancel_prefetch.notify_waiters();
+                        if track.has_recording_metadata() {
+                            resolution.reject_stalled();
+                        }
                         retried = true;
-                        log::warn!("Playback startup stalled; retrying the selected track once");
+                        log::warn!(
+                            "Playback startup stalled; retrying once with {} unavailable sources excluded",
+                            resolution.exclusions(None).len()
+                        );
                     }
                     Some(StartupAction::Fail) => {
                         resolution.cancel_prefetch.notify_waiters();
@@ -5335,12 +5480,82 @@ mod playback_regression_tests {
                 playing,
             )
         };
-        assert_eq!(decide(6, 6, false, false), StartupAction::Retry);
+        assert_eq!(decide(2, 2, false, false), StartupAction::Wait);
+        assert_eq!(decide(3, 3, false, false), StartupAction::Retry);
         assert_eq!(decide(8, 1, false, false), StartupAction::Wait);
         assert_eq!(decide(12, 6, true, false), StartupAction::Wait);
         assert_eq!(decide(18, 12, true, false), StartupAction::Fail);
         assert_eq!(decide(35, 0, true, false), StartupAction::Fail);
         assert_eq!(decide(90, 90, true, true), StartupAction::Wait);
+    }
+
+    #[test]
+    fn playback_regression_rejections_are_scoped_and_errors_are_redacted() {
+        let session = Resolution::default();
+        session.reject("first");
+        *session.pending_id.lock().unwrap() = Some("second".into());
+        session.reject_stalled();
+        let failed = session.exclusions(Some("decoder"));
+        assert_eq!(failed.len(), 3);
+        assert!(failed.contains("first") && failed.contains("second"));
+        assert!(Resolution::default().exclusions(None).is_empty());
+        assert_eq!(
+            source_failure_kind(b"Unable to download: HTTP Error 403: Forbidden"),
+            "http-403"
+        );
+        assert_eq!(
+            source_failure_kind(b"connection: getaddrinfo failed"),
+            "dns"
+        );
+        assert_eq!(source_failure_kind(b"read timed out"), "timeout");
+        assert_eq!(
+            source_failure_kind(b"https://example.invalid/?token=private"),
+            "other"
+        );
+    }
+
+    #[tokio::test]
+    async fn playback_regression_parallel_alternative_never_interrupts_data() {
+        let progress = Resolution::default();
+        let other = || async {
+            vec![Recording {
+                id: "other".into(),
+                ..Default::default()
+            }]
+        };
+        let grace = Duration::from_millis(1);
+        let limit = Duration::from_millis(25);
+        let (stalled, rows) = prepare_alternatives(
+            std::future::pending::<Result<()>>(),
+            other(),
+            &progress,
+            "first",
+            grace,
+            limit,
+        )
+        .await;
+        assert!(stalled.is_err());
+        assert_eq!(rows.unwrap()[0].id, "other");
+        let active = async {
+            progress.incoming.fetch_add(10, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok(42)
+        };
+        let (result, rows) =
+            prepare_alternatives(active, other(), &progress, "first", grace, limit).await;
+        assert_eq!(result.unwrap(), 42);
+        assert!(rows.is_none());
+        let fast = async { Ok(9) };
+        let (result, _) = prepare_alternatives(
+            fast,
+            async { panic!("fast hit queried alternatives") },
+            &progress,
+            "first",
+            grace,
+            limit,
+        )
+        .await;
+        assert_eq!(result.unwrap(), 9);
     }
 
     #[test]
