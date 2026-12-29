@@ -185,3 +185,6 @@ button,a,input{-webkit-tap-highlight-color:transparent}
  .home-accounts #header-connect{flex-basis:100%;justify-content:center}
  .playlist-import-dialog .menu-heading h2{font-size:clamp(17px,5vw,21px);line-height:1.2;text-wrap:balance}
 }
+.mod-creators{margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:14px}
+.mod-creators summary{cursor:pointer;font-weight:600;line-height:24px}
+.mod-creators a{display:inline-flex;align-items:center;min-height:44px;margin-right:18px;color:var(--accent,#26d9bb);font-weight:600;text-underline-offset:4px}

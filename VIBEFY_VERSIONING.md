@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.141**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.142**. The imported Spotifast base was 0.14.2.
+
+0.4.142 — Mod creator guide, local preview and community review on GitHub.
 
 0.4.141 — Windows playback recovery, parallel fallback metadata and privacy-safe failure categories.
 

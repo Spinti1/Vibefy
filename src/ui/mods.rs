@@ -28,6 +28,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         theme::paint_icon(ui, Icon::CircleAlert, rect, 15.0, palette.secondary);
         ui.add(egui::Label::new(egui::RichText::new("Some mods may reduce performance and increase CPU, memory, or GPU usage. System requirements may vary.").size(12.0).color(palette.secondary)).wrap());
     });
+    ui.collapsing("Create a mod", |ui| {
+        ui.label("Try the starter, then share your source for review on GitHub.");
+        ui.horizontal_wrapped(|ui| {
+            for (label, url) in [
+                (
+                    "Creator guide",
+                    "https://github.com/Spinti1/Vibefy/blob/main/docs/VIBEFY_MODS.md",
+                ),
+                (
+                    "Submit a mod",
+                    "https://github.com/Spinti1/Vibefy/issues/new?template=mod.yml",
+                ),
+            ] {
+                if theme::soft_button(ui, &palette, None, label, false).clicked() {
+                    app.actions.push(Action::OpenUrl(url.into()));
+                }
+            }
+        });
+    });
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add(
