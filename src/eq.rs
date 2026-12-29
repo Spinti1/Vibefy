@@ -409,6 +409,10 @@ pub struct Processor {
     /// One chain per channel; a band at flat is left out of the chain.
     chains: Vec<Vec<Biquad>>,
     gain: f64,
+    previous: Option<Box<Processor>>,
+    remaining: usize,
+    scratch: Vec<f64>,
+    started: bool,
 }
 
 impl Processor {
@@ -418,6 +422,10 @@ impl Processor {
             applied: EqSettings::default(),
             chains: vec![Vec::new(); NUM_CHANNELS as usize],
             gain: 1.0,
+            previous: None,
+            remaining: 0,
+            scratch: Vec::new(),
+            started: false,
         };
         processor.rebuild();
         processor
@@ -431,6 +439,9 @@ impl Processor {
 
     /// Discards the previous signal without changing the filter settings.
     pub fn reset(&mut self) {
+        self.started = false;
+        self.previous = None;
+        self.remaining = 0;
         for filter in self.chains.iter_mut().flatten() {
             filter.x1 = 0.0;
             filter.x2 = 0.0;
@@ -441,15 +452,63 @@ impl Processor {
 
     /// Runs interleaved stereo samples through the equalizer, in place.
     pub fn process(&mut self, samples: &mut [f64]) {
+        self.started = false;
+        self.previous = None;
+        self.remaining = 0;
+        self.process_live(samples);
+    }
+
+    pub fn process_live(&mut self, samples: &mut [f64]) {
+        const RAMP: usize = SAMPLE_RATE as usize / 80;
         let wanted = self
             .shared
-            .lock()
+            .try_lock()
             .map(|settings| settings.clamped())
             .unwrap_or(self.applied);
-        if wanted != self.applied {
-            self.applied = wanted;
-            self.rebuild();
+        // Finish the 12.5 ms ramp even when the slider generates another event.
+        if wanted != self.applied && self.previous.is_none() {
+            if self.started {
+                let mut next = Self {
+                    applied: wanted,
+                    shared: self.shared.clone(),
+                    chains: Vec::new(),
+                    gain: 1.,
+                    previous: None,
+                    remaining: 0,
+                    scratch: std::mem::take(&mut self.scratch),
+                    started: true,
+                };
+                next.rebuild();
+                let old = std::mem::replace(self, next);
+                self.previous = Some(Box::new(old));
+                self.remaining = RAMP;
+            } else {
+                self.applied = wanted;
+                self.rebuild();
+            }
         }
+        self.started = true;
+        let n = self.remaining.min(samples.len() / 2);
+        if let Some(old) = self.previous.as_mut() {
+            self.scratch.clear();
+            self.scratch.extend_from_slice(&samples[..2 * n]);
+            let mut buf = std::mem::take(&mut self.scratch);
+            old.render(&mut buf);
+            self.scratch = buf;
+        }
+        self.render(samples);
+        for i in 0..n {
+            let weight = (self.remaining - i) as f64 / RAMP as f64;
+            for k in [2 * i, 2 * i + 1] {
+                samples[k] += weight * (self.scratch[k] - samples[k]);
+            }
+        }
+        self.remaining -= n;
+        if self.remaining == 0 {
+            self.previous = None;
+        }
+    }
+    fn render(&mut self, samples: &mut [f64]) {
         let shaping = self.applied.on && !(self.chains[0].is_empty() && self.gain == 1.0);
         let gains = self.applied.channel_gains();
         let placing = self.applied.mono || gains != [1.0, 1.0];
@@ -487,6 +546,28 @@ impl Processor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_changes_ramp_across_packets_and_reset_on_seek() {
+        let config = shared();
+        let mut eq = Processor::new(config.clone());
+        eq.process_live(&mut [0.2; 8]);
+        *config.lock().unwrap() = EqSettings {
+            on: true,
+            preamp_db: 6.,
+            ..Default::default()
+        };
+        let mut block = [0.2; 256];
+        eq.process_live(&mut block);
+        assert!((block[0] - 0.2).abs() < 1e-8 && block[255] > 0.2 && block[255] < 0.39);
+        let mut end = [0.2; 1024];
+        eq.process_live(&mut end);
+        assert!(end[1023] > 0.39 && eq.previous.is_none());
+        eq.reset();
+        config.lock().unwrap().on = false;
+        eq.process_live(&mut block);
+        assert!(eq.previous.is_none());
+    }
 
     fn tone(hz: f32, frames: usize) -> Vec<f64> {
         (0..frames)

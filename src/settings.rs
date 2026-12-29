@@ -240,6 +240,7 @@ pub struct Settings {
     pub bitrate: u16,
     pub normalisation: bool,
     pub autoplay: bool,
+    pub playback_keys: [u8; 10],
     pub gapless: bool,
     pub crossfade_seconds: u8,
     /// The output local playback uses: the id of a device
@@ -468,6 +469,7 @@ impl Default for Settings {
             bitrate: 320,
             normalisation: false,
             autoplay: true,
+            playback_keys: [0; 10],
             gapless: true,
             audio_device: None,
             local_files_folder: None,

@@ -22,6 +22,8 @@
   return {indices,split};
  }
  const api={
+  equalizer:(enabled,bands)=>send('equalizer',{enabled,bands}),
+  qualityFor:id=>id&&state.id===id?state.quality||'':'',
   addEventListener:(...args)=>listeners.addEventListener(...args),
   get paused(){return state.paused;},get currentTime(){return state.position||0;},
   set currentTime(value){if(!Number.isFinite(value))return;state.position=Math.max(0,Math.min(86400,value));send('seek',{position:Math.round(state.position*1000)});},
@@ -118,6 +120,7 @@
   else if(next.id===''&&!pendingSync){
    source='';signature='';queueIndices=[];
   }
+  if(old.quality!==state.quality)document.dispatchEvent(new Event('vibefy-quality'));
   if(next.error){if(old.error!==next.error)emit('error');return;}
   if(forceTrack||old.id!==state.id||old.index!==state.index){forceTrack=false;document.dispatchEvent(new CustomEvent('vibefy-native-track',{detail:state}));}
   if(state.ready&&(!old.ready||old.id!==state.id||old.duration!==state.duration))emit('loadedmetadata');

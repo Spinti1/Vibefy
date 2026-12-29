@@ -89,6 +89,14 @@ final class HybridAudioBridge {
  boolean handle(JSONObject packet){if(!"nativeMedia".equals(packet.optString("action")))return false;app.runOnUiThread(()->command(packet));return true;}
  private void command(JSONObject packet){
   if(closed)return;
+  if("equalizer".equals(packet.optString("command"))){
+   org.json.JSONArray bands=packet.optJSONArray("bands");
+   int[] gains=new int[5];
+   if(packet.optBoolean("enabled") && bands!=null && bands.length()==5)
+    for(int i=0;i<5;i++)gains[i]=Math.max(-12,Math.min(12,bands.optInt(i,0)));
+   PlaybackEq.settings=java.util.Arrays.equals(gains,new int[5])?null:gains;
+   return;
+  }
   if("remember".equals(packet.optString("command"))){
    app.getSharedPreferences("native-audio-preferences",0).edit().putBoolean("remember-queue",packet.optBoolean("enabled",true)).apply();
    return;
@@ -175,7 +183,22 @@ final class HybridAudioBridge {
  }
  private void failure(){try{publish.accept(new JSONObject().put("generation",generation).put("error","The native audio player could not load this recording."));}catch(JSONException ignored){}}
  private void emit(){emit(0);}
- private void emit(long rejected){if(closed||player==null)return;try{MediaItem item=player.getCurrentMediaItem();JSONObject s=new JSONObject().put("generation",generation).put("id",item==null?"":item.mediaId).put("index",player.getCurrentMediaItemIndex()).put("count",player.getMediaItemCount()).put("position",Math.max(0,player.getCurrentPosition())/1000.0).put("duration",Math.max(0,player.getDuration())/1000.0).put("paused",!player.getPlayWhenReady()).put("playing",player.isPlaying()).put("ready",player.getPlaybackState()==Player.STATE_READY).put("ended",player.getPlaybackState()==Player.STATE_ENDED).put("error",player.getPlayerError()==null?JSONObject.NULL:"This recording could not be played.");if(rejected>0)s.put("queueRejected",rejected);if(item!=null)s.put("title",String.valueOf(item.mediaMetadata.title)).put("artist",String.valueOf(item.mediaMetadata.artist)).put("image",item.mediaMetadata.artworkUri==null?"":item.mediaMetadata.artworkUri.toString());publish.accept(s);}catch(JSONException ignored){}}
+ private static String quality(androidx.media3.common.Tracks tracks){
+  for(androidx.media3.common.Tracks.Group group:tracks.getGroups()){
+   if(group.getType()!=androidx.media3.common.C.TRACK_TYPE_AUDIO)continue;
+   for(int i=0;i<group.length;i++)if(group.isTrackSelected(i)){
+    androidx.media3.common.Format format=group.getTrackFormat(i);
+    String type=format.sampleMimeType;
+    java.util.List<String> parts=new java.util.ArrayList<>();
+    if(type!=null)parts.add(type.replace("audio/","").replace("mp4a-latm","AAC").toUpperCase(java.util.Locale.ROOT));
+    if(format.sampleRate>0)parts.add((format.sampleRate/1000f)+" kHz");
+    if(format.averageBitrate>0)parts.add(Math.round(format.averageBitrate/1000f)+" kbps");
+    return String.join(" · ",parts);
+   }
+  }
+  return "";
+ }
+ private void emit(long rejected){if(closed||player==null)return;try{MediaItem item=player.getCurrentMediaItem();JSONObject s=new JSONObject().put("generation",generation).put("id",item==null?"":item.mediaId).put("index",player.getCurrentMediaItemIndex()).put("count",player.getMediaItemCount()).put("position",Math.max(0,player.getCurrentPosition())/1000.0).put("duration",Math.max(0,player.getDuration())/1000.0).put("paused",!player.getPlayWhenReady()).put("playing",player.isPlaying()).put("ready",player.getPlaybackState()==Player.STATE_READY).put("ended",player.getPlaybackState()==Player.STATE_ENDED).put("error",player.getPlayerError()==null?JSONObject.NULL:"This recording could not be played.");s.put("quality",quality(player.getCurrentTracks()));if(rejected>0)s.put("queueRejected",rejected);if(item!=null)s.put("title",String.valueOf(item.mediaMetadata.title)).put("artist",String.valueOf(item.mediaMetadata.artist)).put("image",item.mediaMetadata.artworkUri==null?"":item.mediaMetadata.artworkUri.toString());publish.accept(s);}catch(JSONException ignored){}}
  void connectPlayback(boolean value){connectPlayback=value;scheduleClock();}
  void foreground(boolean value){foreground=value;if(value){if(player==null||!player.isConnected()){player=null;connect();}else emit();}scheduleClock();}
  void close(){closed=true;handler.removeCallbacksAndMessages(null);pending.clear();MediaController.releaseFuture(future);}

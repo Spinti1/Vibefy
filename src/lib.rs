@@ -78,6 +78,7 @@ mod recommendations;
 
 pub mod peek;
 pub mod player;
+mod smart_queue;
 pub mod playlist_cover;
 pub mod playlist_outbox;
 mod playlist_recovery;

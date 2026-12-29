@@ -280,6 +280,8 @@ impl LocalTrack {
 
 #[derive(Clone, Debug, Default)]
 pub struct LocalState {
+    pub quality: Option<String>,
+    pub natural_end: bool,
     pub source: Option<PlaybackSource>,
     pub playback: Playback,
     pub track: Option<LocalTrack>,
@@ -741,7 +743,7 @@ pub(crate) fn set_radio_library(linked: bool) {
 pub(crate) static RADIO_LIBRARY_LINKED: AtomicBool = AtomicBool::new(false);
 
 // Unlike desktop, the standalone radio has no metadata enrichment callback.
-fn standalone_radio() -> bool {
+pub(crate) fn standalone_radio() -> bool {
     static RADIO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *RADIO.get_or_init(|| {
         cfg!(windows)
@@ -1254,12 +1256,97 @@ impl Resolution {
     }
 }
 
+// Keep the normal stereo path allocation-free and send the resampler
+// complete stereo frames, including for single-channel recordings.
+fn stereo_frames<'a>(input: &'a [f32], channels: usize, out: &'a mut Vec<f32>) -> &'a [f32] {
+    if channels == 2 {
+        return input;
+    }
+    out.clear();
+    for frame in input.chunks_exact(channels) {
+        let left = frame[0];
+        let right = frame.get(1).copied().unwrap_or(left);
+        if channels > 2 {
+            let center = frame[2] * std::f32::consts::FRAC_1_SQRT_2;
+            out.extend([(left + center) * 0.58, (right + center) * 0.58]);
+        } else {
+            out.extend([left, right]);
+        }
+    }
+    out
+}
+
+fn audio_label(
+    uri: &str,
+    codec: symphonia::core::codecs::CodecType,
+    rate: u32,
+    channels: usize,
+    sample: Option<(u64, u64)>,
+) -> String {
+    use symphonia::core::codecs::*;
+    let format = match codec {
+        CODEC_TYPE_AAC => "AAC",
+        CODEC_TYPE_MP3 => "MP3",
+        CODEC_TYPE_VORBIS => "Vorbis",
+        CODEC_TYPE_FLAC => "FLAC",
+        _ => "Audio",
+    };
+    let provider = if uri.starts_with("vibefy:soundcloud:") {
+        "SoundCloud"
+    } else if uri.starts_with("vibefy:juicevault:") {
+        "JuiceVault"
+    } else if uri.starts_with("spotify:local:") {
+        "Local"
+    } else {
+        "YouTube"
+    };
+    let mut text = format!("{provider} · {format} · {} kHz", rate as f32 / 1000.);
+    if channels == 1 {
+        text.push_str(" · Mono");
+    }
+    if let Some((bytes, frames)) = sample.filter(|(_, n)| *n > 0) {
+        let kbps = (bytes as f64 * 8. * rate as f64 / frames as f64 / 1000.).round() as u64;
+        if kbps > 0 {
+            text.push_str(&format!(" · ≈{kbps} kbps"));
+        }
+    }
+    text
+}
+
+#[test]
+fn mono_and_quality_use_original_frames() {
+    let mut out = Vec::new();
+    assert_eq!(
+        stereo_frames(&[0.1, 0.2], 1, &mut out),
+        &[0.1, 0.1, 0.2, 0.2]
+    );
+    assert_eq!(
+        audio_label(
+            "vibefy:soundcloud:test",
+            symphonia::core::codecs::CODEC_TYPE_MP3,
+            48000,
+            1,
+            Some((48000, 144000))
+        ),
+        "SoundCloud · MP3 · 48 kHz · Mono · ≈128 kbps"
+    );
+}
+
+struct ReadyAudio {
+    uri: String,
+    id: String,
+    bytes: Arc<Vec<u8>>,
+    at: Instant,
+}
+
 type QuickLookup = Arc<tokio::sync::OnceCell<Vec<Recording>>>;
 
 #[derive(Clone)]
 pub struct MatchCache {
     interrupted_stream: Arc<AtomicU64>,
     last_fetch_ms: Arc<AtomicU64>,
+    // One bounded handoff from the existing prefetch task to the next Play.
+    ready: Arc<Mutex<Option<ReadyAudio>>>,
     recent_lookups: Arc<Mutex<HashMap<String, (Instant, QuickLookup)>>>,
     json_path: PathBuf,
     audio_dir: PathBuf,
@@ -1294,6 +1381,7 @@ impl MatchCache {
             catalogue: Default::default(),
             interrupted_stream: Arc::new(AtomicU64::new(u64::MAX)),
             last_fetch_ms: Default::default(),
+            ready: Default::default(),
             recent_lookups: Default::default(),
             resolving: Default::default(),
             audio_writes: Default::default(),
@@ -1311,6 +1399,40 @@ impl MatchCache {
     pub fn get_match(&self, spotify_id: &str) -> Option<CachedMatch> {
         let entries = self.entries.lock().ok()?;
         entries.get(spotify_id).cloned()
+    }
+
+    fn stage_ready(&self, track: &LocalTrack, id: String, bytes: Arc<Vec<u8>>) {
+        if bytes.capacity() > 8 * 1024 * 1024 {
+            return;
+        }
+        let at = Instant::now();
+        *self.ready.lock().unwrap() = Some(ReadyAudio {
+            uri: track.uri.clone(),
+            id,
+            bytes,
+            at,
+        });
+        let slot = Arc::downgrade(&self.ready);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            if let Some(slot) = slot.upgrade()
+                && let Ok(mut item) = slot.lock()
+            {
+                item.take_if(|entry| entry.at == at);
+            }
+        });
+    }
+
+    fn take_ready(&self, track: &LocalTrack) -> Option<Arc<Vec<u8>>> {
+        let item = self.ready.lock().ok()?.take()?;
+        if item.uri != track.uri
+            || item.at.elapsed() > Duration::from_secs(600)
+            || self.reusable_match(track)?.youtube_id != item.id
+            || !self.has_cached_audio(&item.id)
+        {
+            return None;
+        }
+        Some(item.bytes)
     }
 
     fn reusable_match(&self, track: &LocalTrack) -> Option<CachedMatch> {
@@ -3003,6 +3125,8 @@ impl Engine {
         };
 
         let initial_state = LocalState {
+            quality: None,
+            natural_end: false,
             source: None,
             playback: Playback::Stopped,
             track: None,
@@ -3142,7 +3266,16 @@ impl Engine {
                             };
 
                         let track_id = track.id;
-                        let track_rate = track.codec_params.sample_rate.unwrap_or(SAMPLE_RATE);
+                        let track_rate = track
+                            .codec_params
+                            .sample_rate
+                            .filter(|r| *r > 0)
+                            .unwrap_or(SAMPLE_RATE);
+                        let codec = track.codec_params.codec;
+                        let mut frames_seen = 0u64;
+                        let mut bytes_seen = 0u64;
+                        let mut measured = false;
+                        let mut stereo = Vec::new();
 
                         if let Some(n_frames) = track.codec_params.n_frames {
                             let dur_ms = ((n_frames as f64 / track_rate as f64) * 1000.0) as u32;
@@ -3313,8 +3446,41 @@ impl Engine {
 
                             match decoder.decode(&packet) {
                                 Ok(decoded) => {
-                                    if sample_buf.is_none() {
-                                        let spec = *decoded.spec();
+                                    let spec = *decoded.spec();
+                                    let channels = spec.channels.count();
+                                    if channels == 0 {
+                                        continue;
+                                    }
+                                    if !measured && decoded.frames() > 0 {
+                                        let first = frames_seen == 0;
+                                        frames_seen += decoded.frames() as u64;
+                                        bytes_seen += packet.buf().len() as u64;
+                                        measured = frames_seen >= u64::from(track_rate) * 3;
+                                        if first || measured {
+                                            let mut s = worker_state.lock().unwrap();
+                                            if worker_generation.load(Ordering::SeqCst)
+                                                != generation
+                                            {
+                                                break 'decode_loop;
+                                            }
+                                            let uri = s
+                                                .track
+                                                .as_ref()
+                                                .map(|t| t.uri.as_str())
+                                                .unwrap_or_default();
+                                            s.quality = Some(audio_label(
+                                                uri,
+                                                codec,
+                                                track_rate,
+                                                channels,
+                                                measured.then_some((bytes_seen, frames_seen)),
+                                            ));
+                                            worker_notify(EngineEvent::State(s.clone()));
+                                        }
+                                    }
+                                    if sample_buf.as_ref().is_none_or(|b: &SampleBuffer<f32>| {
+                                        b.capacity() < decoded.capacity() * channels
+                                    }) {
                                         sample_buf = Some(SampleBuffer::<f32>::new(
                                             decoded.capacity() as u64,
                                             spec,
@@ -3323,7 +3489,8 @@ impl Engine {
 
                                     if let Some(buf) = &mut sample_buf {
                                         buf.copy_interleaved_ref(decoded);
-                                        let f32_samples = buf.samples();
+                                        let f32_samples =
+                                            stereo_frames(buf.samples(), channels, &mut stereo);
 
                                         let samples_44k: std::borrow::Cow<[f32]> =
                                             if let Some(r) = &mut resampler {
@@ -3343,7 +3510,7 @@ impl Engine {
                                             if quiet { generation } else { u64::MAX },
                                             Ordering::Relaxed,
                                         );
-                                        equalizer.process(&mut f64_samples);
+                                        equalizer.process_live(&mut f64_samples);
 
                                         // Decode the final packets in advance only when the scheduled
                                         // successor is already on disk. Manual transitions never reuse them.
@@ -3792,6 +3959,7 @@ impl Engine {
             generation = generation_atomic.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = cmd_tx.send(AudioWorkerCmd::Stop);
             s.source = None;
+            s.quality = None;
             if s.track.as_ref().is_some_and(|old| old.uri != track.uri) {
                 s.previous_track = s.track.clone();
             }
@@ -3909,6 +4077,12 @@ impl Engine {
             // If Next catches a prefetch, take its already signal-checked reader instead
             // of waiting for the whole download or launching a second resolver.
             let resolution = cache.resolution_lock(&track);
+            if retry.is_none()
+                && let Some(bytes) = cache.take_ready(&track)
+            {
+                publish(Box::new(Cursor::new(Arc::unwrap_or_clone(bytes))), None);
+                return;
+            }
             let mut retried = retry.is_some();
             let result = loop {
                 let mut last = resolution.incoming.load(Ordering::Relaxed);
@@ -4059,6 +4233,19 @@ impl Engine {
                 let needs_download = known
                     .as_ref()
                     .is_none_or(|matched| !cache.has_cached_audio(&matched.youtube_id));
+                if !needs_download
+                    && slot == 0
+                    && let Some(m) = known.as_ref()
+                    && crate::addons::valid_video_id(&m.youtube_id)
+                    && tokio::fs::metadata(cache.audio_dir.join(format!("{}.m4a", m.youtube_id)))
+                        .await
+                        .is_ok_and(|info| info.len() <= 8 * 1024 * 1024)
+                    && let Some(bytes) = cache.read_audio(std::slice::from_ref(&m.youtube_id)).await
+                    && let Ok(bytes) = crate::recording_signal::audible(Arc::new(bytes)).await
+                    && state.lock().unwrap().track_sequence == expected
+                {
+                    cache.stage_ready(&track, m.youtube_id.clone(), bytes);
+                }
                 if needs_download {
                     // A third slot may reuse a known source; never add a third cold search.
                     if slot >= count
@@ -4073,7 +4260,15 @@ impl Engine {
                     let resolution = cache.resolution_lock(&track);
                     let mut offer = |reader, source| resolution.offer(reader, source);
                     tokio::select! {
-                        _ = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut offer), None) => {},
+                        result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut offer), None) => {
+                            if slot == 0 && !resolution.claimed.load(Ordering::Acquire)
+                                && let Ok(bytes) = result
+                                && state.lock().unwrap().track_sequence == expected
+                                && let Some(m) = cache.reusable_match(&track)
+                            {
+                                cache.stage_ready(&track, m.youtube_id, bytes);
+                            }
+                        },
                         _ = resolution.cancel_prefetch.notified() => return,
                         _ = async {
                             loop {
@@ -4174,7 +4369,9 @@ impl Engine {
             s.position_ms = 0;
             s.position_at = None;
             s.track_sequence += 1;
-            notify(EngineEvent::State(s.clone()));
+            let mut snapshot = s.clone();
+            snapshot.natural_end = autoplay;
+            notify(EngineEvent::State(snapshot));
         }
     }
 
@@ -5190,6 +5387,42 @@ mod playback_regression_tests {
         assert!(rx.recv().await.unwrap().is_err());
         assert_eq!(rx.recv().await.unwrap().unwrap()[0].id, "abcdefghijk");
         assert!(read_search_batch(&b""[..], 1, &tx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn staged_audio_is_single_use_and_rechecks_the_match() {
+        let root = std::env::temp_dir().join(format!("vibefy-staged-{}", rand::random::<u64>()));
+        let cache = MatchCache::new(&root);
+        let id = "abcdefghijk";
+        let track = LocalTrack {
+            title: "Local fixture".into(),
+            uri: format!("vibefy:youtube:{id}"),
+            duration_ms: 120000,
+            ..Default::default()
+        };
+        let bytes = Arc::new(include_bytes!("../tests/fixtures/quiet-intro.flac").to_vec());
+        cache.save_audio(id, &bytes);
+        let key = extract_spotify_id(&track.uri);
+        cache.store_match(
+            &key,
+            CachedMatch {
+                youtube_id: id.into(),
+                title: track.title.clone(),
+                duration_secs: 120,
+                matcher_version: crate::audio_match::MATCHER_VERSION,
+                reference_key: recording_reference_key(&track),
+                source_kind: Some(SourceKind::MetadataMatch),
+                channel: String::new(),
+                channel_id: String::new(),
+            },
+        );
+        cache.stage_ready(&track, id.into(), bytes.clone());
+        assert!(Arc::ptr_eq(&cache.take_ready(&track).unwrap(), &bytes));
+        assert!(cache.take_ready(&track).is_none());
+        cache.stage_ready(&track, id.into(), bytes);
+        cache.remove_match(&key);
+        assert!(cache.take_ready(&track).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

@@ -43,8 +43,8 @@
   const target=changes.filter(change=>change.oldValue!==null).map(change=>change.target).find(el=>!el.hidden&&el.getClientRects().length);
   if(!target||reduced()||!target.animate)return;
   animation?.cancel();
-  animation=target.animate([{opacity:.55,transform:'translateY(8px)'},{opacity:1,transform:'none'}],
-   {duration:220,easing:'cubic-bezier(.2,.8,.2,1)'});
+  animation=target.animate([{opacity:.76,transform:'translateY(8px)'},{opacity:1,transform:'none'}],
+   {duration:260,easing:'cubic-bezier(.2,.8,.2,1)'});
  });
  for(const id of ['home-view','library-view','search-view','collection-detail','library-collections']){
   const page=byId(id);

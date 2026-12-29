@@ -1,8 +1,8 @@
 'use strict';
 (() => {
  const $=id=>document.getElementById(id),key='vibefy-web-preferences';
- const prefs={reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,compactRows:false,autoNext:true,rememberQueue:true,lyricsSize:24};
- try{const saved=JSON.parse(localStorage.getItem(key)||'{}');for(const k of ['reducedMotion','compactRows','autoNext','rememberQueue'])if(typeof saved[k]==='boolean')prefs[k]=saved[k];if(Number.isFinite(saved.lyricsSize))prefs.lyricsSize=Math.max(18,Math.min(40,saved.lyricsSize));}catch{}
+ const prefs={reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches,compactRows:false,autoNext:true,smartQueue:true,rememberQueue:true,lyricsSize:24};
+ try{const saved=JSON.parse(localStorage.getItem(key)||'{}');for(const k of ['reducedMotion','compactRows','autoNext','smartQueue','rememberQueue'])if(typeof saved[k]==='boolean')prefs[k]=saved[k];if(Number.isFinite(saved.lyricsSize))prefs.lyricsSize=Math.max(18,Math.min(40,saved.lyricsSize));}catch{}
  window.vibefyPreferences=prefs;
  const fade=$('pref-crossfade'),nativeFade=window.vibefyNativeInfo?.crossfade;
  if(fade&&(nativeFade||(!window.vibefyNativeInfo&&typeof Audio==='function'&&(()=>{const a=new Audio();a.volume=0;return a.volume===0})()))){
@@ -29,7 +29,7 @@
  }
  function apply(){document.body.classList.toggle('reduce-motion',prefs.reducedMotion);document.body.classList.toggle('compact-rows',prefs.compactRows);document.documentElement.style.setProperty('--web-lyrics-size',prefs.lyricsSize+'px');$('pref-lyricsSize-value').textContent=prefs.lyricsSize+' px';}
  function save(){try{localStorage.setItem(key,JSON.stringify(prefs));if(!prefs.rememberQueue){sessionStorage.removeItem('vibefy-resume');localStorage.removeItem('vibefy-mobile-resume-v1');}}catch{}apply();window.dispatchEvent(new Event('vibefy-preferences'));}
- for(const k of ['reducedMotion','compactRows','autoNext','rememberQueue']){const input=$('pref-'+k);input.checked=prefs[k];input.onchange=()=>{prefs[k]=input.checked;save();};}
+ for(const k of ['reducedMotion','compactRows','autoNext','smartQueue','rememberQueue']){const input=$('pref-'+k);input.checked=prefs[k];input.onchange=()=>{prefs[k]=input.checked;save();};}
  $('pref-lyricsSize').value=prefs.lyricsSize;$('pref-lyricsSize').oninput=()=>{prefs.lyricsSize=Number($('pref-lyricsSize').value);save();};apply();
  $('clear-data-export').onclick=()=>$('export-library').click();
  async function clearData(full){

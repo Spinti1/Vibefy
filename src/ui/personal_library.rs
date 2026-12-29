@@ -145,7 +145,7 @@ fn stats_card(app: &mut App, ui: &mut egui::Ui) {
     let key = ui.id().with("stats-range");
     let mut period = ui.data(|d| d.get_temp::<u8>(key)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        for (i, label) in [(0, "All time"), (1, "Month"), (2, "Year")] {
+        for (i, label) in [(0, "All time"), (1, "Month"), (2, "Year"), (3, "Wrapped")] {
             if ui.selectable_label(period == i, label).clicked() {
                 period = i;
                 ui.data_mut(|d| d.insert_temp(key, i));
@@ -176,9 +176,83 @@ fn stats_card(app: &mut App, ui: &mut egui::Ui) {
             });
         let total = crate::listening_stats::period(periods, &selected);
         if selected != latest {
-            ui.data_mut(|d| d.insert_temp(choice, selected));
+            ui.data_mut(|d| d.insert_temp(choice, selected.clone()));
         } else {
             ui.data_mut(|d| d.remove::<String>(choice));
+        }
+        if period == 3 {
+            theme::text(
+                ui,
+                format!("Vibefy Wrapped · {selected}"),
+                theme::bold(16.),
+                p.accent,
+            );
+            let months: [u64; 12] = std::array::from_fn(|i| {
+                periods
+                    .get(&format!("{selected}-{:02}", i + 1))
+                    .map_or(0, |m| m.milliseconds)
+            });
+            let (best, peak) = months
+                .iter()
+                .copied()
+                .enumerate()
+                .max_by_key(|(_, n)| *n)
+                .unwrap();
+            if peak > 0 {
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 40.),
+                    egui::Sense::hover(),
+                );
+                let step = rect.width() / 12.;
+                for (i, ms) in months.iter().enumerate() {
+                    let h = (38. * (*ms as f32 / peak as f32)).max(2.);
+                    let r = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + i as f32 * step, rect.bottom() - h),
+                        egui::vec2((step - 3.).max(1.), h),
+                    );
+                    ui.painter().rect_filled(
+                        r,
+                        3.,
+                        if i == best {
+                            p.accent
+                        } else if *ms == 0 {
+                            p.outline
+                        } else {
+                            p.accent.gamma_multiply(0.52)
+                        },
+                    );
+                }
+                let names = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                ui.small(format!(
+                    "Peak month · {}   /   {} active months",
+                    names[best],
+                    months.iter().filter(|m| **m > 0).count()
+                ));
+            }
+            if let Some(y) = stats.years.get(&selected) {
+                ui.small("Top picks on this device");
+                for entries in [&y.artists, &y.tracks] {
+                    theme::text(
+                        ui,
+                        crate::listening_stats::Stats::top(entries),
+                        theme::semibold(13.),
+                        p.text,
+                    );
+                }
+            }
         }
         let minutes = total.milliseconds / 60000;
         theme::text(

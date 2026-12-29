@@ -434,7 +434,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     let playback = gettext(locale, "Playback on this computer");
     let normalize_volume = gettext(locale, "Normalize volume");
-    let autoplay = gettext(locale, "Autoplay");
+    let autoplay = gettext(locale, "Smart Queue");
     let gapless = gettext(locale, "Gapless playback");
     let keep_playing = gettext(locale, "Keep music playing when the window closes");
     let update_checks = gettext(locale, "Automatic update checks");
@@ -474,7 +474,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         RowText::new(
             autoplay.clone(),
-            gettext(locale, "Keep playing similar songs when your music ends."),
+            gettext(locale, "Autoplay up to 12 related songs from your mixes and playlists."),
         ),
         RowText::new(
             gapless.clone(),

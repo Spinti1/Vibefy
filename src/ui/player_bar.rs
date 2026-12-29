@@ -520,7 +520,31 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         );
         title.size().x.max(subtitle.size().x).min(text_width)
     };
-    let info_rect = Rect::from_min_size(pos2(text_left, cy - 18.0), vec2(text_width, 36.0));
+    let quality = app.local.quality.as_deref().filter(|_| {
+        app.local.is_active() && app.local.track.as_ref().is_some_and(|t| t.uri == now.uri)
+    });
+    let offset = if quality.is_some() { 7. } else { 0. };
+    if let Some(label) = quality {
+        let rect = Rect::from_min_size(pos2(text_left, cy + 11.), vec2(text_width, 16.));
+        let short = if text_width < 195. {
+            label.split(" · ").take(2).collect::<Vec<_>>().join(" · ")
+        } else {
+            label.to_owned()
+        };
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                short,
+                theme::medium(10.5),
+                palette.accent,
+            );
+        ui.interact(rect, ui.id().with("audio-quality"), Sense::hover())
+            .on_hover_text(label);
+    }
+    let info_rect =
+        Rect::from_min_size(pos2(text_left, cy - 18.0 - offset), vec2(text_width, 36.0));
 
     let mut text_ui = ui.new_child(
         UiBuilder::new()

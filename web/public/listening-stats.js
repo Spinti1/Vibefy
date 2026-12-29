@@ -94,6 +94,23 @@
   summary.textContent=Math.floor(minutes/60)+' h  '+minutes%60+' min';
   metrics.replaceChildren();
   const rows=[['Plays',plays]];
+  if(range==='wrapped'){
+   const months=Array.from({length:12},(_,i)=>data.months?.[period.value+'-'+String(i+1).padStart(2,'0')]?.milliseconds||0);
+   const peak=Math.max(...months);
+   rows.push(['Active months',months.filter(Boolean).length]);
+   if(peak){
+    const labels='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+    rows.push(['Peak month',labels[months.indexOf(peak)]]);
+    const chart=document.createElement('div'),bars=document.createElement('dd'),caption=document.createElement('dt');
+    caption.textContent='Jan – Dec';bars.className='year-bars';
+    months.forEach((value,i)=>{
+     const bar=document.createElement('span');
+     bar.title=labels[i]+' · '+Math.round(value/60000)+' min';
+     bar.style.height=(100*value/peak)+'%';bars.append(bar);
+    });
+    chart.append(caption,bars);metrics.append(chart);
+   }
+  }
   if(range==='all')rows.push(['Songs',data.songs],['Playlists',data.playlists],['Song',data.track],['Artist',data.artist],['Playlist',data.playlist]);
   for(const [label,value] of rows){
    const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');

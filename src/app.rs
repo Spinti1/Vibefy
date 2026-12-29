@@ -3983,7 +3983,33 @@ impl App {
                 }
             }
         }
-        if let Some(seed) = autoplay_seed(
+        // Only the worker's one-shot natural-end snapshot can continue a list.
+        let ended = std::mem::take(&mut state.natural_end);
+        if ended
+            && self.settings.autoplay
+            && state.connected
+            && state.repeat == RepeatMode::Off
+            && !crate::player::standalone_radio()
+            && self.addons.jam.is_none()
+            && self.device_sync.as_ref().and_then(|d| d.snapshot()).is_none()
+            && self.addons.active_collection.as_deref() != Some("vibefy:smart-queue")
+            && state.track_sequence == self.local.track_sequence.wrapping_add(1)
+            && let Some(seed) = state.track.as_ref()
+            && self.local.track.as_ref().is_some_and(|t| t.uri == seed.uri)
+            && !seed.uri.starts_with("vibefy:juicevault:")
+        {
+            let picks = crate::smart_queue::pick(
+                &state.queue_tracks,
+                seed,
+                &self.personal.recommendations.playlists,
+                &self.addons.collections,
+            );
+            if !picks.is_empty() {
+                self.local_list = None;
+                self.load_addon_tracks(picks, 0, 0, true, Some("vibefy:smart-queue".into()));
+            }
+        }
+        if state.queue_tracks.is_empty() && let Some(seed) = autoplay_seed(
             self.local_list.as_deref(),
             self.settings.autoplay,
             &self.local,

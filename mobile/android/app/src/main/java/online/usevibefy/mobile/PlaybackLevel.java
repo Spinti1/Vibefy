@@ -11,6 +11,7 @@ final class PlaybackLevel extends BaseAudioProcessor {
     static volatile boolean visual;
     static volatile int[] spectrum;
     private final float[] wave = new float[1024];
+    private final PlaybackEq eq = new PlaybackEq();
     private int cursor, frames;
     private void analyse(ByteBuffer pcm) {
         int rate=inputAudioFormat.sampleRate;
@@ -75,6 +76,7 @@ final class PlaybackLevel extends BaseAudioProcessor {
     }
 
     @Override protected void onFlush() {
+        eq.reset();
         cursor=frames=0; if(!preview)spectrum=null; java.util.Arrays.fill(wave,0);
         gain = 1;
         power = measured = zeros = 0;
@@ -131,5 +133,6 @@ final class PlaybackLevel extends BaseAudioProcessor {
             gain = running;
         }
         output.flip();
+        eq.process(output, inputAudioFormat.sampleRate, inputAudioFormat.channelCount);
     }
 }

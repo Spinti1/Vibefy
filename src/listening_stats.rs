@@ -13,6 +13,8 @@ const ORIGIN: &str = "https://vibefy-neon.vercel.app";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stats {
     #[serde(default)]
+    pub(crate) years: BTreeMap<String, YearHighlights>,
+    #[serde(default)]
     pub(crate) months: BTreeMap<String, Period>,
     pub milliseconds: u64,
     pub plays: u64,
@@ -33,6 +35,12 @@ pub(crate) struct Period {
     pub milliseconds: u64,
     pub plays: u64,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct YearHighlights {
+    pub tracks: BTreeMap<String, Entry>,
+    pub artists: BTreeMap<String, Entry>,
+}
+
 pub(crate) fn month_key() -> String {
     jiff::Timestamp::now().strftime("%Y-%m").to_string()
 }
@@ -86,7 +94,19 @@ impl Stats {
     ) {
         self.milliseconds += elapsed;
         self.plays += u64::from(new_play);
-        let month = self.months.entry(month_key()).or_default();
+        let key = month_key();
+        let year = self.years.entry(key[..4].to_owned()).or_default();
+        year.tracks
+            .entry(now.uri.clone())
+            .or_default()
+            .note(&now.title, elapsed, new_play);
+        if let Some(artist) = now.artists.first().filter(|a| !a.name.is_empty()) {
+            year.artists
+                .entry(artist.name.to_lowercase())
+                .or_default()
+                .note(&artist.name, elapsed, new_play);
+        }
+        let month = self.months.entry(key).or_default();
         month.milliseconds += elapsed;
         month.plays += u64::from(new_play);
         self.tracks

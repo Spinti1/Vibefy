@@ -16,6 +16,78 @@ pub(super) const SIDEBAR_SHORTCUT: &str = platform_shortcut("Ctrl+B", "Cmd+B");
 pub(super) const QUIT_SHORTCUT: &str = platform_shortcut("Ctrl+Q", "Cmd+Q");
 pub(super) const WINAMP_SHORTCUT: &str = platform_shortcut("Ctrl+M", "Cmd+Shift+M");
 
+const BINDINGS: [(&str, Action); 10] = [
+    ("Play / pause", Action::TogglePlay),
+    ("Next track", Action::Next),
+    ("Previous track", Action::Previous),
+    ("Volume up", Action::VolumeBy(5)),
+    ("Volume down", Action::VolumeBy(-5)),
+    ("Mute", Action::ToggleMute),
+    ("Shuffle", Action::ToggleShuffle),
+    ("Repeat", Action::CycleRepeat),
+    ("Queue", Action::ToggleQueuePanel),
+    ("Lyrics", Action::ToggleLyricsPanel),
+];
+const EXTRA_KEYS: [Key; 12] = [
+    Key::F1,
+    Key::F2,
+    Key::F3,
+    Key::F4,
+    Key::F5,
+    Key::F6,
+    Key::F7,
+    Key::F8,
+    Key::F9,
+    Key::F10,
+    Key::F11,
+    Key::F12,
+];
+
+pub(super) fn customize(app: &mut App, ui: &mut egui::Ui) {
+    ui.collapsing("Custom playback keys", |ui| {
+        let keys = &mut app.settings.playback_keys;
+        let old = *keys;
+        egui::Grid::new("playback-keys")
+            .spacing([14., 6.])
+            .show(ui, |ui| {
+                for (i, (label, _)) in BINDINGS.iter().enumerate() {
+                    ui.label(*label);
+                    let mut selected = keys[i];
+                    let name = |n: u8| {
+                        if n == 0 || n > 12 {
+                            "Off".to_string()
+                        } else {
+                            format!("F{n}")
+                        }
+                    };
+                    egui::ComboBox::from_id_salt(("bind", i))
+                        .selected_text(name(selected))
+                        .width(75.)
+                        .show_ui(ui, |ui| {
+                            for n in 0..=12 {
+                                ui.selectable_value(&mut selected, n, name(n));
+                            }
+                        });
+                    if selected != keys[i] {
+                        if selected != 0
+                            && let Some(other) = keys.iter().position(|k| *k == selected)
+                        {
+                            keys[other] = keys[i];
+                        }
+                        keys[i] = selected;
+                    }
+                    ui.end_row();
+                }
+            });
+        if ui.button("Reset custom keys").clicked() {
+            *keys = [0; 10];
+        }
+        if old != *keys {
+            app.actions.push(Action::SettingsChanged);
+        }
+    });
+}
+
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused song row still takes Ctrl+arrow and plain shortcuts to
     // control playback; a text field uses those keys for typing and moving
@@ -113,6 +185,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             );
             key(Modifiers::SHIFT, Key::ArrowLeft, Action::SeekBy(-10_000));
             key(Modifiers::SHIFT, Key::ArrowRight, Action::SeekBy(10_000));
+            for (i, &binding) in app.settings.playback_keys.iter().enumerate() {
+                if let Some(&extra) = EXTRA_KEYS.get((binding as usize).wrapping_sub(1)) {
+                    key(Modifiers::NONE, extra, BINDINGS[i].1.clone());
+                }
+            }
             key(Modifiers::NONE, Key::M, Action::ToggleMute);
             key(Modifiers::NONE, Key::S, Action::ToggleShuffle);
             key(Modifiers::NONE, Key::R, Action::CycleRepeat);

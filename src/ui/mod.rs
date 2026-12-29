@@ -314,6 +314,9 @@ fn page_tint(app: &mut App) -> Option<Color32> {
 
 // Only repaint while the target changes. Reuse the image cache's accent.
 fn ambient_color(ui: &egui::Ui, key: Id, target: Color32) -> Color32 {
+    if ui.style().animation_time == 0. {
+        return target;
+    }
     let now = ui.input(|i| i.time);
     let (from, to, start) = ui
         .data(|d| d.get_temp::<(Color32, Color32, f64)>(key))
@@ -345,11 +348,11 @@ fn page_progress(ui: &egui::Ui, page: Id) -> f32 {
             start
         }
     };
-    let t = ((now - start) / 0.20).clamp(0., 1.) as f32;
+    let t = ((now - start) / 0.26).clamp(0., 1.) as f32;
     if t < 1. {
         ui.ctx().request_repaint();
     }
-    1. - (1. - t).powi(3)
+    1. - (1. - t).powi(4)
 }
 
 fn central(app: &mut App, ui: &mut egui::Ui) {
@@ -375,15 +378,40 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             // the previous frame's serves.
             let page_key = page.encode();
             let scrolled_id = Id::new(("page-scrolled", &page_key));
-            let progress = page_progress(ui, scrolled_id);
+            let progress = if app.motion.reduced() {
+                1.
+            } else {
+                page_progress(ui, scrolled_id)
+            };
             let surface = ambient_color(
                 ui,
                 Id::new("cover-ambient"),
-                app.now_playing_tint()
-                    .map_or(palette.window, |art| blend(palette.window, art, 0.12)),
+                app.now_playing_tint().map_or(palette.window, |art| {
+                    blend(palette.window, art, if palette.dark { 0.19 } else { 0.10 })
+                }),
             );
             if surface != palette.window {
-                widgets::paint_vertical_gradient(ui, rect, palette.window, surface);
+                let secondary = app
+                    .now_playing_palette()
+                    .and_then(|colors| colors.get(1))
+                    .map(|&[r, g, b]| Color32::from_rgb(r, g, b));
+                let side = ambient_color(
+                    ui,
+                    Id::new("cover-secondary"),
+                    secondary.map_or(surface, |color| blend(palette.window, color, 0.14)),
+                );
+                let mut mesh = egui::Mesh::default();
+                for (point, color) in [
+                    (rect.left_top(), palette.window),
+                    (rect.right_top(), palette.window),
+                    (rect.right_bottom(), side),
+                    (rect.left_bottom(), surface),
+                ] {
+                    mesh.colored_vertex(point, color);
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                ui.painter().add(mesh);
             }
             let scrolled = ui
                 .ctx()
@@ -427,7 +455,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             bottom: 48,
                         })
                         .show(ui, |ui| {
-                            ui.set_opacity(0.65 + 0.35 * progress);
+                            ui.set_opacity(0.78 + 0.22 * progress);
                             ui.set_min_width(ui.available_width());
                             match page {
                                 Page::Home => home::show(app, ui),

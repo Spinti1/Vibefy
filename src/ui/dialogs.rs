@@ -233,6 +233,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .auto_shrink([false, true]),
                         egui::Vec2b::new(false, true),
                         |ui| {
+                            super::keys::customize(app,ui);
+                            ui.add_space(8.);
                             egui::Grid::new("shortcuts")
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
