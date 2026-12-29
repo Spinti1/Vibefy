@@ -1,54 +1,26 @@
 # Vibefy
 
-A desktop music player with YouTube libraries, public Spotify playlist imports, lyrics and optional mods.
-Built in Rust, based on [Spotifast](https://github.com/crmne/spotifast).
+Bring your playlists together, pick a song and keep listening when you switch devices.
 
-[Download for Windows](https://github.com/Spinti1/Vibefy/releases/latest) · [Website](https://usevibefy.online) · [Report a bug](https://github.com/Spinti1/Vibefy/issues) · [Credits](CREDITS.md)
+**[Download for Windows & Android](https://github.com/Spinti1/Vibefy/releases/latest)** · **[Open the web player](https://vibefy-neon.vercel.app/web)** · [Report a bug](https://github.com/Spinti1/Vibefy/issues/new/choose)
 
-![Vibefy desktop with a demo account and sample playlists](web/public/assets/desktop-player.png)
+![Vibefy on Windows with a sample library](web/public/assets/desktop-player.png)
 
-*Demo library from an earlier build; the current layout may differ. Sample artwork: [Lorem Picsum](https://picsum.photos/).*
+*Earlier desktop build with demo artwork from [Lorem Picsum](https://picsum.photos/).*
 
-## Features
+## What you can do
 
-- **Library:** optional YouTube connection, local Vibefy playlists, public Spotify playlist imports without signing in and optional unlisted YouTube backups. Export/import guest and local playlist backups without storing audio.
-- **Playback:** search on Enter or the search button, artist pages, queue controls and a ten-band equalizer.
-- **Lyrics:** synchronized or plain lyrics from available providers, with background controls.
-- **Visualizers:** 16 built-in effects from Vivy, Backmusic and SoundVisualizer, selected directly in the player.
-- **Mods:** optional cats, Track Peek and additional music sources. Install from the in-app catalogue and reload.
-- **Listen Together:** desktop and mobile web sessions through Cloudflare, using an invitation link or code.
-- **Updates:** check GitHub releases from the profile menu, with size and SHA-256 verification.
+- Search YouTube and SoundCloud together. Bring in a public Spotify or SoundCloud playlist by pasting its link.
+- Pick up on another device with **Vibefy Connect**, or invite friends to a **Jam** and share the queue.
+- Follow synced lyrics, tune the sound and choose a visualizer that moves with the music.
+- Find a new mix in **Made For You** or look back at your listening year in **Wrapped**.
 
-## Mini player
+## Make a mod
 
-![Vibefy mini player showing a demo track](web/public/assets/mini-player.png)
+Start with a working effect, change it and preview it locally. When you're happy with it, send the source for review.
 
-The classic mini player comes from **Spotifast**, with Vibefy branding and redesigned colours.
+[Creator guide](docs/VIBEFY_MODS.md) · [Starter files](mods/starter) · [Submit a mod](https://github.com/Spinti1/Vibefy/issues/new?template=mod.yml) · [Community submissions](https://github.com/Spinti1/Vibefy/issues?q=is%3Aissue%20label%3Amod)
 
-## Install
+---
 
-Download the **Windows x64 Setup** from [Releases](https://github.com/Spinti1/Vibefy/releases/latest). Windows 10/11 and Microsoft Edge WebView2 Runtime are required for YouTube sign-in.
-
-**The installer is unsigned.** Windows SmartScreen may display a warning.
-
-Service limits still apply. Matching songs and lyric timing are not guaranteed for every recording. Optional mods can use more system resources. Playlist copies on YouTube are **unlisted**: anyone with the link can view them.
-
-The [mobile web player](https://usevibefy.online/app) is a separate beta with fewer features. [Details](web/README.md).
-
-## Build
-
-Use the repository's pinned Rust toolchain:
-
-```sh
-cargo build --release --locked -j 2
-```
-
-The internal build name remains `spotifast`; Windows releases ship as `vibefy.exe`. [Packaging](packaging/vibefy) · [Mod packages](mods/README.md)
-
-## Credits
-
-Vibefy by **Spinti**, based on **Spotifast by Carmine Paolino and contributors**. Lyrics and mods adapt community projects including Spicy Lyrics, More Lyrics and Spicetify extensions.
-
-[Full credits](CREDITS.md) · [Third-party notices](THIRD_PARTY_LICENSES.txt) · [MIT license](LICENSE) · [Support](https://buymeacoffee.com/spinti)
-
-Not affiliated with Spotify, YouTube or Spicetify. Third-party assets retain their original licenses.
+Built by Spinti on [Spotifast](https://github.com/crmne/spotifast). [Release history and source](https://github.com/Spinti1/Vibefy/releases) · [Credits](CREDITS.md) · [License](LICENSE) · [Support](https://buymeacoffee.com/spinti)

@@ -1,8 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Mod creator guide
+    url: https://github.com/Spinti1/Vibefy/blob/main/docs/VIBEFY_MODS.md
+    about: Build and preview a mod before submitting it for review.
   - name: Documentation and credits
     url: https://github.com/Spinti1/Vibefy#readme
     about: Read the Vibefy installation instructions, capabilities and third-party credits.
   - name: Website
-    url: https://usevibefy.online
-    about: Download the native app or open the mobile web beta.
+    url: https://vibefy-neon.vercel.app/web
+    about: Open the Vibefy web player.
