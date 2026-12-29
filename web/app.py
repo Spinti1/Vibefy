@@ -362,7 +362,7 @@ async def import_soundcloud(url: str = Query(max_length=512)):
 
 @app.get("/api/soundcloud/search")
 async def search_soundcloud(q: str = Query(min_length=2, max_length=160)):
-    return await worker(lambda: cached(("soundcloud", q.casefold()), 120, lambda: soundcloud_search(q)))
+    return await worker(lambda: cached(("soundcloud", q.casefold()), 120, lambda: soundcloud_search(q), cache_if=lambda result: bool(result["tracks"])))
 
 async def juice_request(operation, token="", body=None):
     """Compatibility endpoint; the browser calls the fixed Cloudflare adapter directly."""

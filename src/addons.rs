@@ -657,6 +657,25 @@ pub fn source_thumbnail(entry: &serde_json::Value, youtube: bool) -> Option<Stri
     Some(crate::music::artwork_url(url))
 }
 
+// Use the same public metadata service as mobile. Fall back to the local
+// helper when the service times out, is offline, or has no usable links.
+async fn cloud_search(query: &str, proxy: &crate::settings::ProxyConfig) -> Result<Collection> {
+    let response = crate::http::build_collection_client(proxy)
+        .map_err(anyhow::Error::msg)?
+        .get("https://vibefy-neon.vercel.app/api/soundcloud/search")
+        .query(&[("q", query)])
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?
+        .error_for_status()?;
+    let data: serde_json::Value = response.json().await?;
+    let mut list = soundcloud_collection(&data, format!("scsearch40:{query}"))?;
+    list.tracks.retain(|t| direct_url(&t.uri).is_some());
+    ensure!(!list.tracks.is_empty(), "No usable SoundCloud links");
+    list.title = "SoundCloud results".into();
+    Ok(list)
+}
+
 pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Result<Collection> {
     if let Request::JuiceVault(query) = &request {
         return crate::music_accounts::juice_search(
@@ -688,6 +707,13 @@ pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Res
         );
         return soundcloud_collection(&data, source);
     }
+    if let Request::SoundCloud(query) = &request
+        && (2..=160).contains(&query.trim().chars().count())
+        && !query.contains("://")
+        && let Ok(list) = cloud_search(query.trim(), &proxy).await
+    {
+        return Ok(list);
+    }
     let binary = crate::player::find_yt_dlp_binary().context("yt-dlp is not installed")?;
     let (target, youtube) = match request {
         Request::JuiceVault(_) => unreachable!(),
@@ -696,10 +722,10 @@ pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Res
         Request::SoundCloud(query) => {
             let query = query.trim();
             ensure!(
-                !query.is_empty() && query.len() <= 200,
+                !query.is_empty() && query.chars().count() <= 200,
                 "Enter a SoundCloud search (up to 200 characters)"
             );
-            (format!("scsearch20:{query}"), false)
+            (format!("scsearch40:{query}"), false)
         }
     };
     let mut command = tokio::process::Command::new(binary);
@@ -727,7 +753,7 @@ pub async fn fetch(request: Request, proxy: crate::settings::ProxyConfig) -> Res
         .await
         .context("The source took too long to respond")??;
     ensure!(
-        output.status.success(),
+        output.status.success() || (!youtube && !output.stdout.is_empty()),
         "The source could not be loaded. Check the URL, availability and connection."
     );
     ensure!(

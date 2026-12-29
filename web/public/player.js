@@ -331,9 +331,9 @@ async function search(q){
   if(seq!==searchSequence)return;
   results=[];
   let index=0;
-  main.forEach((track,i)=>{
+  main.forEach(track=>{
    results.push(track);
-   if(i%2===1&&index<extra.length)results.push(extra[index++]);
+   if(index<extra.length)results.push(extra[index++]);
   });
   results.push(...extra.slice(index));
   renderResults();$('results-heading').textContent='Songs';$('results').hidden=!results.length;

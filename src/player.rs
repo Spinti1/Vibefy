@@ -1094,6 +1094,15 @@ fn prefetch_order(
         .collect()
 }
 
+// Only explicit queue loads can be duplicates. Metadata completion and
+// manual reload also call start_track with an already selected track.
+fn loading_same_track(state: &LocalState, track: &LocalTrack, position: u32) -> bool {
+    state.playback == Playback::Loading
+        && state.loading
+        && state.position_ms == position
+        && state.track.as_ref() == Some(track)
+}
+
 /// Hydrate placeholders without reordering the queue or resuming a paused or
 /// superseded request. Returns a track only when the current load was waiting.
 pub fn receive_track_metadata(
@@ -1190,6 +1199,42 @@ struct Resolution {
     stream: Mutex<Option<PreparedStream>>,
     ready: tokio::sync::Notify,
     claimed: AtomicBool,
+    incoming: AtomicU64,
+    cancel_prefetch: tokio::sync::Notify,
+}
+
+#[derive(Debug, PartialEq)]
+enum StartupAction {
+    Wait,
+    Retry,
+    Fail,
+}
+
+// Watch the current selection, not the age of an already playing stream.
+fn startup_action(
+    elapsed: Duration,
+    idle: Duration,
+    retried: bool,
+    radio: bool,
+    began: bool,
+) -> StartupAction {
+    if began {
+        return StartupAction::Wait;
+    }
+    if radio {
+        return if elapsed >= Duration::from_secs(15) {
+            StartupAction::Fail
+        } else {
+            StartupAction::Wait
+        };
+    }
+    if elapsed >= Duration::from_secs(35) || (retried && idle >= Duration::from_secs(12)) {
+        return StartupAction::Fail;
+    }
+    if !retried && idle >= Duration::from_secs(6) {
+        return StartupAction::Retry;
+    }
+    StartupAction::Wait
 }
 
 impl Resolution {
@@ -1743,39 +1788,74 @@ async fn download_youtube_audio_by_url(
 /// Native AAC audio only. Never fall back to a combined audio/video file.
 pub const YOUTUBE_AUDIO_FORMAT: &str = "ba[ext=m4a][vcodec=none]/ba[acodec^=mp4a][vcodec=none]";
 
-async fn search_candidates_for_query(
-    yt_dlp: &Path,
-    query: &str,
+// -J emits one JSON line per search. Consume each result immediately so
+// inspections can overlap the next query, without starting a second helper.
+fn search_command(
+    binary: &Path,
+    queries: &[String],
     proxy: &crate::settings::ProxyConfig,
-) -> Result<Vec<Recording>> {
-    let mut cmd = tokio::process::Command::new(yt_dlp);
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(binary);
     apply_yt_proxy(&mut cmd, proxy);
     cmd.args([
         "--ignore-config",
         "--no-warnings",
-        "--default-search",
-        "ytsearch",
         "--flat-playlist",
+        "--ignore-errors",
         "-J",
-        &format!("ytsearch20:{query}"),
-    ]);
-    cmd.kill_on_drop(true);
+        "--",
+    ])
+    .args(queries.iter().map(|q| format!("ytsearch20:{q}")))
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
     #[cfg(windows)]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd.creation_flags(0x08000000);
+    cmd
+}
 
-    let output = tokio::time::timeout(Duration::from_secs(25), cmd.output())
-        .await
-        .context("YouTube search timed out")?
-        .context("Cannot start yt-dlp for YouTube search")?;
-    if !output.status.success() {
-        // Do not include stderr: proxy failures can contain credential URLs.
-        anyhow::bail!("YouTube search failed (yt-dlp {})", output.status);
+async fn read_search_batch(
+    reader: impl tokio::io::AsyncBufRead + Unpin,
+    count: usize,
+    tx: &tokio::sync::mpsc::Sender<Result<Vec<Recording>>>,
+) -> Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    let mut lines = reader.lines();
+    for _ in 0..count {
+        let line = lines
+            .next_line()
+            .await?
+            .context("YouTube search ended early")?;
+        let result = serde_json::from_str::<YtFlatPlaylist>(&line)
+            .context("Invalid YouTube search response")
+            .map(|p| p.entries.unwrap_or_default());
+        if tx.send(result).await.is_err() {
+            break;
+        }
     }
+    Ok(())
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let playlist: YtFlatPlaylist = serde_json::from_str(&stdout)
-        .context("yt-dlp returned an invalid YouTube search response")?;
-    Ok(playlist.entries.unwrap_or_default())
+async fn run_search_batch(
+    mut cmd: tokio::process::Command,
+    count: usize,
+    tx: tokio::sync::mpsc::Sender<Result<Vec<Recording>>>,
+) {
+    let run = async {
+        let mut child = cmd.spawn().context("Cannot start YouTube search")?;
+        let stdout = child.stdout.take().context("Missing search output")?;
+        read_search_batch(tokio::io::BufReader::new(stdout), count, &tx).await?;
+        child.wait().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    if let Err(error) = tokio::time::timeout(Duration::from_secs(25), run)
+        .await
+        .context("YouTube search timed out")
+        .and_then(|r| r)
+    {
+        let _ = tx.send(Err(error)).await;
+    }
 }
 
 async fn inspect_recording(
@@ -2191,6 +2271,8 @@ async fn prepare_track_audio(
                     "JuiceVault track exceeds the 128 MB cache limit"
                 );
                 bytes.extend_from_slice(&chunk);
+                lock.incoming
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
             }
             anyhow::ensure!(
                 !bytes.is_empty(),
@@ -2291,6 +2373,7 @@ async fn prepare_track_audio(
                 None,
                 cache,
                 id,
+                &lock,
                 &mut |reader| {
                     began = true;
                     start(reader, None);
@@ -2382,6 +2465,7 @@ async fn download_progressively(
     info: Option<&[u8]>,
     cache: &MatchCache,
     key: &str,
+    progress: &Resolution,
     start: StartAudio<'_>,
 ) -> Result<Arc<Vec<u8>>> {
     use std::process::Stdio;
@@ -2406,7 +2490,7 @@ async fn download_progressively(
         let mut chunk = [0; 32 * 1024];
         let mut size = 0;
         let mut started = false;
-        let mut next_probe = 64 * 1024;
+        let mut next_probe = crate::progressive_audio::FIRST_PROBE;
         let mut first_chunk = true;
         loop {
             let count = stdout.read(&mut chunk).await?;
@@ -2421,12 +2505,15 @@ async fn download_progressively(
                 first_chunk = false;
             }
             size = transfer.append(&chunk[..count])?;
+            if !started {
+                progress.incoming.fetch_add(count as u64, Ordering::Relaxed);
+            }
             if !started
                 && size >= next_probe
                 && size <= 2 * 1024 * 1024
                 && let Some(reader) = transfer.reader_if_ready()
             {
-                next_probe = size * 4;
+                next_probe = size * 2;
                 if crate::recording_signal::audible_prefix(transfer.prefix()).await {
                     log::info!(
                         "Audio playable prefix: {} ms",
@@ -2550,6 +2637,7 @@ async fn accept_verified_recording(
                 metadata,
                 playback.cache,
                 &recording.id,
+                &playback.cache.resolution_lock(playback.track),
                 &mut |reader| {
                     began = true;
                     publish(
@@ -2622,18 +2710,19 @@ async fn visit_verified_recordings(
     let queries = crate::recording_match::search_queries(reference);
     for (batch, pair) in queries.chunks(2).enumerate() {
         let final_batch = (batch + 1) * 2 >= queries.len();
+        let (tx, mut results) = tokio::sync::mpsc::channel(pair.len());
+        // Dropping the set also cancels a pending search when playback starts.
         let mut searches = tokio::task::JoinSet::new();
-        for query in pair {
-            let query = query.clone();
-            let binary = yt_dlp.to_owned();
-            let proxy = proxy.clone();
-            searches
-                .spawn(async move { search_candidates_for_query(&binary, &query, &proxy).await });
-        }
-        while let Some(result) = searches.join_next().await {
-            let result =
-                result.unwrap_or_else(|error| Err(anyhow::anyhow!("Search task failed: {error}")));
-
+        searches.spawn(run_search_batch(
+            search_command(yt_dlp, pair, proxy),
+            pair.len(),
+            tx,
+        ));
+        for index in 0..pair.len() {
+            let result = results
+                .recv()
+                .await
+                .unwrap_or_else(|| Err(anyhow::anyhow!("Search helper ended early")));
             match result {
                 Ok(entries) => {
                     completed_searches += 1;
@@ -2664,7 +2753,7 @@ async fn visit_verified_recordings(
                 .map(|(entry, _)| entry.id.clone())
                 .collect();
             shortlist.retain(|(entry, _)| !inspected.contains(&entry.id));
-            let final_results = final_batch && searches.is_empty();
+            let final_results = final_batch && index + 1 == pair.len();
             if !final_results {
                 // Speculate only on catalogue-like entries. Other uploads retain
                 // the full-query ordering and inspection budget.
@@ -3728,7 +3817,24 @@ impl Engine {
                 );
                 return true;
             }
-            log::info!("Waiting for Spotify metadata before resolving audio");
+            // MetadataFailed may never arrive when the provider disconnects.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    let mut s = state.lock().unwrap();
+                    if generation_atomic.load(Ordering::SeqCst) == generation
+                        && s.playback == Playback::Loading
+                        && s.track
+                            .as_ref()
+                            .is_some_and(|t| !t.has_recording_metadata())
+                    {
+                        s.loading = false;
+                        s.playback = Playback::Stopped;
+                        s.error = Some("Track details timed out. Try reloading this song.".into());
+                        notify(EngineEvent::State(s.clone()));
+                    }
+                });
+            }
             return true;
         }
 
@@ -3803,25 +3909,48 @@ impl Engine {
             // If Next catches a prefetch, take its already signal-checked reader instead
             // of waiting for the whole download or launching a second resolver.
             let resolution = cache.resolution_lock(&track);
-            let result = tokio::select! {
-                biased;
-                stream = resolution.take(), if retry.is_none() => {
-                    publish(stream.0, stream.1);
+            let mut retried = retry.is_some();
+            let result = loop {
+                let mut last = resolution.incoming.load(Ordering::Relaxed);
+                let mut changed = Instant::now();
+                let action = tokio::select! {
+                    biased;
+                    stream = resolution.take(), if retry.is_none() => {
+                        publish(stream.0, stream.1);
+                        return;
+                    }
+                    result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish), retry.as_ref().and_then(|v|v.2.as_deref())) => break result,
+                    action = async {
+                        loop {
+                            if current_gen.load(Ordering::SeqCst) != generation {return None;}
+                            let received = resolution.incoming.load(Ordering::Relaxed);
+                            if received != last {
+                                last = received;
+                                changed = Instant::now();
+                            }
+                            let action = startup_action(audio_started.elapsed(),changed.elapsed(),retried,standalone_radio(),began.load(Ordering::Acquire));
+                            if action != StartupAction::Wait {return Some(action);}
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    } => action,
+                };
+                if current_gen.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish), retry.as_ref().and_then(|v|v.2.as_deref())) => result,
-                _ = async {
-                    while current_gen.load(Ordering::SeqCst) == generation {
-                        // Only bound the initial wait. A live progressive stream must finish.
-                        if standalone_radio() && !began.load(Ordering::Acquire)
-                            && audio_started.elapsed() >= Duration::from_secs(15) {
-                            audio_failed(&state_clone, &notify_clone, &current_gen, generation,
-                                "Radio: recording start timed out");
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                match action {
+                    Some(StartupAction::Retry) => {
+                        // Dropping the first future stops its child process. Wake a blocked
+                        // speculative owner too, so retrying does not queue behind it.
+                        resolution.cancel_prefetch.notify_waiters();
+                        retried = true;
+                        log::warn!("Playback startup stalled; retrying the selected track once");
                     }
-                } => return,
+                    Some(StartupAction::Fail) => {
+                        resolution.cancel_prefetch.notify_waiters();
+                        break Err(anyhow::anyhow!("Recording start timed out"));
+                    }
+                    _ => return,
+                }
             };
             match result {
                 Ok(bytes) if !began.load(Ordering::Relaxed) => {
@@ -3945,6 +4074,7 @@ impl Engine {
                     let mut offer = |reader, source| resolution.offer(reader, source);
                     tokio::select! {
                         _ = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut offer), None) => {},
+                        _ = resolution.cancel_prefetch.notified() => return,
                         _ = async {
                             loop {
                                 {
@@ -4326,6 +4456,13 @@ impl Engine {
                 {
                     let mut s = self.state.lock().unwrap();
                     q.sync_local(&mut s);
+                    if loading_same_track(&s, &track, spec.position_ms) {
+                        drop(q);
+                        let snapshot = s.clone();
+                        drop(s);
+                        (self.notify)(EngineEvent::State(snapshot));
+                        return Ok(());
+                    }
                 }
                 drop(q);
 
@@ -4990,6 +5127,162 @@ mod playback_regression_tests {
         q.repeat = RepeatMode::Track;
         assert!(prefetch_order(&q, None, 2).is_empty());
     }
+    #[test]
+    fn playback_regression_startup_limits_respect_live_streams() {
+        let decide = |age, idle, retry, playing| {
+            startup_action(
+                Duration::from_secs(age),
+                Duration::from_secs(idle),
+                retry,
+                false,
+                playing,
+            )
+        };
+        assert_eq!(decide(6, 6, false, false), StartupAction::Retry);
+        assert_eq!(decide(8, 1, false, false), StartupAction::Wait);
+        assert_eq!(decide(12, 6, true, false), StartupAction::Wait);
+        assert_eq!(decide(18, 12, true, false), StartupAction::Fail);
+        assert_eq!(decide(35, 0, true, false), StartupAction::Fail);
+        assert_eq!(decide(90, 90, true, true), StartupAction::Wait);
+    }
+
+    #[test]
+    fn playback_regression_duplicate_load_keeps_worker() {
+        let track = LocalTrack {
+            title: "Fixture".into(),
+            uri: "vibefy:youtube:abcdefghijk".into(),
+            ..Default::default()
+        };
+        let mut state = LocalState {
+            playback: Playback::Loading,
+            loading: true,
+            track: Some(track.clone()),
+            ..Default::default()
+        };
+        assert!(loading_same_track(&state, &track, 0));
+        assert!(!loading_same_track(&state, &track, 3000));
+        assert!(!loading_same_track(&state, &LocalTrack::default(), 0));
+        state.playback = Playback::Paused;
+        assert!(!loading_same_track(&state, &track, 0));
+    }
+
+    #[tokio::test]
+    async fn playback_regression_search_batch() {
+        let queries = ["one".to_owned(), "two".to_owned()];
+        let cmd = search_command(
+            Path::new("fixture"),
+            &queries,
+            &crate::settings::ProxyConfig::Off,
+        );
+        assert_eq!(
+            cmd.as_std()
+                .get_args()
+                .filter_map(|a| a.to_str())
+                .filter(|a| a.starts_with("ytsearch20:"))
+                .collect::<Vec<_>>(),
+            ["ytsearch20:one", "ytsearch20:two"]
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let fixture = br#"null
+{"entries":[{"id":"abcdefghijk"}]}
+"#;
+        read_search_batch(&fixture[..], 2, &tx).await.unwrap();
+        assert!(rx.recv().await.unwrap().is_err());
+        assert_eq!(rx.recv().await.unwrap().unwrap()[0].id, "abcdefghijk");
+        assert!(read_search_batch(&b""[..], 1, &tx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn playback_regression_stalled_prefetch_releases_current_track() {
+        let root = std::env::temp_dir().join(format!("vibefy-start-{}", rand::random::<u64>()));
+        let cache = MatchCache::new(&root);
+        let id = "abcdefghijk";
+        let track = LocalTrack {
+            title: "Local fixture".into(),
+            uri: format!("vibefy:youtube:{id}"),
+            ..Default::default()
+        };
+        cache.save_audio(id, include_bytes!("../tests/fixtures/quiet-intro.flac"));
+        let pending = cache.resolution_lock(&track);
+        let guard = pending.lock.lock().await;
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(Mutex::new(LocalState::default()));
+        let generation = Arc::new(AtomicU64::new(0));
+        let began = Instant::now();
+        Engine::start_track(
+            state.clone(),
+            Arc::new(|_| {}),
+            tx,
+            Some(root.join("no-network")),
+            generation.clone(),
+            cache,
+            Arc::new(Mutex::new(crate::settings::ProxyConfig::Off)),
+            track,
+            0,
+        );
+        tokio::time::timeout(Duration::from_secs(8), pending.cancel_prefetch.notified())
+            .await
+            .unwrap();
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state.lock().unwrap().loading {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.lock().unwrap().playback, Playback::Playing);
+        assert_eq!(generation.load(Ordering::Acquire), 1);
+        assert_eq!(
+            rx.try_iter()
+                .filter(|cmd| matches!(cmd, AudioWorkerCmd::Play { .. }))
+                .count(),
+            1
+        );
+        println!("Blocked prefetch recovered once in {:?}", began.elapsed());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn playback_regression_local_signal_latency() {
+        let Some(dir) = std::env::var_os("VIBEFY_BENCH_LOCAL_CACHE") else {
+            return;
+        };
+        let mut elapsed = Vec::new();
+        let mut ready = [0; 4];
+        let mut failed = 0;
+        for file in std::fs::read_dir(dir).unwrap().flatten().take(50) {
+            if !file.file_type().unwrap().is_file()
+                || file.metadata().unwrap().len() > 64 * 1024 * 1024
+            {
+                continue;
+            }
+            let start = Instant::now();
+            let bytes = Arc::new(tokio::fs::read(file.path()).await.unwrap());
+            if crate::recording_signal::audible(bytes.clone())
+                .await
+                .is_ok()
+            {
+                elapsed.push(start.elapsed().as_micros());
+                for (i, kib) in [32, 64, 128, 256].into_iter().enumerate() {
+                    if let Some(prefix) = bytes.get(..kib * 1024)
+                        && prefix.get(4..8) == Some(b"ftyp")
+                        && crate::recording_signal::audible_prefix(prefix.to_vec()).await
+                    {
+                        ready[i] += 1;
+                        break;
+                    }
+                }
+            } else {
+                failed += 1
+            }
+        }
+        elapsed.sort_unstable();
+        println!(
+            "Local read and signal check (us) {elapsed:?}; rejected {failed}; prefix 32/64/128/256 {ready:?}"
+        );
+    }
+
     #[tokio::test]
     async fn playback_regression_take_prefetch_before_download_finishes() {
         let pending = Resolution::default();

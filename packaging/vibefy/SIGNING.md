@@ -6,6 +6,8 @@ The upstream Spotifast documentation describes Azure Artifact Signing under Plen
 
 Current status: Vibefy application and installer are unsigned. A SmartScreen reputation warning may appear. Do not disable Windows protection or advise users that a hash replaces code signing.
 
+To sign with an authorized certificate in the current user's Windows personal store, pass `-SigningThumbprint` to `build-setup.ps1` with the certificate's 40-character thumbprint. Install the Windows SDK SignTool on PATH first. This signs the staged application and final installer, verifies the signer and timestamp and stops on failure. Omitting the option produces an unsigned package.
+
 Before enabling signing:
 
 1. Obtain a signing account/certificate with the verified publisher's authorization (or have its administrator explicitly authorize the Vibefy repository).

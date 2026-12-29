@@ -2,6 +2,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
 use symphonia::core::io::MediaSource;
 
+// Probe earlier, but only publish after both a complete movie header and decoded signal.
+pub(crate) const FIRST_PROBE: usize = 32 * 1024;
+
 #[derive(Default)]
 struct Data {
     bytes: Arc<Vec<u8>>,
@@ -26,7 +29,7 @@ impl Transfer {
     pub fn reader_if_ready(&self) -> Option<Box<dyn MediaSource>> {
         let data = self.0.0.lock().unwrap();
         let bytes = data.bytes.as_slice();
-        if bytes.len() < 64 * 1024 || bytes.get(4..8)? != b"ftyp" {
+        if bytes.len() < FIRST_PROBE || bytes.get(4..8)? != b"ftyp" {
             return None;
         }
         // Files with the sample table at the end must use the fully buffered path.

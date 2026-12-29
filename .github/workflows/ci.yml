@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Audit locked dependencies and cover processing
+        run: python .github/scripts/audit-release.py
       - run: pip install -r web/requirements.lock
       - run: python -m unittest discover -s web/tests -v
       - name: Check all shipped JavaScript files

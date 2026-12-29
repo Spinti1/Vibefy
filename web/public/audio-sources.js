@@ -9,6 +9,7 @@ window.vibefySources={
   if(!response.ok)throw Error('SoundCloud is unavailable.');
   const data=await response.json();
   const tracks=(data.tracks||[]).filter(t=>/^sc:\d{1,20}$/.test(t?.id));
+  if(!tracks.length)return [];
   if(soundCloudMetadata.size>=8)soundCloudMetadata.delete(soundCloudMetadata.keys().next().value);
   soundCloudMetadata.set(key,{tracks,expires:Date.now()+120000});
   return tracks;

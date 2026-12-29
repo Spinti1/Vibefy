@@ -93,14 +93,17 @@ def soundcloud_metadata(entries, *, deduplicate=True):
         name = str(row.get("title") or "").strip()
         if not name:
             continue
-        user = str(row.get("uploader") or "SoundCloud").strip()
-        item = Track(client=client, obj={"id": identity, "title": name, "user": {"username": user}})
+        user = str(row.get("uploader") or "SoundCloud").strip() or "SoundCloud"
+        try:
+            item = Track(client=client, obj={"id": identity, "title": name, "user": {"username": user}})
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
         # Keep names such as Jay-Z intact even if the package splits the first hyphen.
         artist, separator, title = name.partition(" - ")
         if separator and "-" in artist:
             item.artist, item.title = artist, title
         permalink = row.get("webpage_url") or row.get("url") or ""
-        if not re.fullmatch(r"https://soundcloud[.]com/[a-zA-Z0-9_%-]+/[a-zA-Z0-9_%-]+", permalink):
+        if not isinstance(permalink, str) or not re.fullmatch(r"https://soundcloud[.]com/[a-zA-Z0-9_%-]+/[a-zA-Z0-9_%-]+", permalink):
             permalink = ""
         images = [row.get("thumbnail")] + [t.get("url") for t in (row.get("thumbnails") or []) if isinstance(t, dict)]
         images = [url for url in images if isinstance(url, str) and re.fullmatch(r"https://i[0-9]+[.]sndcdn[.]com/[a-zA-Z0-9._%/-]+", url)]
@@ -109,7 +112,7 @@ def soundcloud_metadata(entries, *, deduplicate=True):
             cover = get_large_artwork_url(images[-1])
         seen.add(identity)
         tracks.append({"permalink": permalink, "id": "sc:" + identity, "title": (item.title or name)[:300],
-                       "artist": (row.get("artist") or item.artist or user)[:300],
+                       "artist": (row.get("artist") if isinstance(row.get("artist"), str) and row["artist"].strip() else item.artist or user)[:300],
                        "duration": row.get("duration") or 0, "image": cover or "", "album": "SoundCloud"})
     return {"tracks": tracks}
 
@@ -179,9 +182,23 @@ def soundcloud_playlist(url):
 
 def soundcloud_search(query):
     options = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True, "socket_timeout": 8, "retries": 0, "cachedir": False}
+    query = " ".join(query.split())
+    if not query:
+        return {"tracks": []}
     with yt_dlp.YoutubeDL(options) as api:
-        data = api.extract_info("scsearch15:" + query, download=False)
-    return soundcloud_metadata((data or {}).get("entries") or [])
+        def lookup(text):
+            data = api.extract_info("scsearch40:" + text, download=False)
+            return soundcloud_metadata((data or {}).get("entries") or [])
+
+        results = lookup(query)
+        if not results["tracks"]:
+            # Retry a pasted video title without platform labels. Never strip
+            # musical versions such as live, remix or acoustic.
+            clean = re.sub(r"[\[(]\s*(?:official\s+)?(?:music video|video|audio|lyrics?)\s*[\])]", " ", query, flags=re.I)
+            clean = " ".join(re.sub(r"\s+[-–—]\s+", " ", clean).split())
+            if clean != query and len(clean) >= 2:
+                return lookup(clean)
+        return results
 
 
 def studio_title(value):

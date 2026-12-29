@@ -1,5 +1,18 @@
-param([string]$Version, [string]$Iscc = "$PSScriptRoot/../../.cache/inno/ISCC.exe", [string]$RuntimeDir)
+param([string]$Version, [string]$Iscc = "$PSScriptRoot/../../.cache/inno/ISCC.exe", [string]$RuntimeDir,
+      [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint)
 $ErrorActionPreference='Stop'
+function Protect-VibefyBinary([string]$Path) {
+    if (!$SigningThumbprint) { return }
+    $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
+    if (!$cert.HasPrivateKey -or !$cert.Verify()) { throw "A trusted code signing certificate is required" }
+    $tool = (Get-Command signtool.exe -CommandType Application -ErrorAction Stop).Source
+    & $tool sign /sha1 $SigningThumbprint /s My /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $Path | Out-Host
+    if ($LASTEXITCODE) { throw "Signing failed" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint -or !$signature.TimeStamperCertificate) {
+        throw "Signature, publisher or timestamp verification failed"
+    }
+}
 $source=(Resolve-Path "$PSScriptRoot/../..").Path
 if(!$Version){$Version=([regex]::Match((Get-Content "$source/Cargo.toml" -Raw),'(?m)^version = "([0-9.]+)"')).Groups[1].Value}
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
@@ -33,6 +46,7 @@ if($versionProcess.ExitCode -ne 0 -or $binaryVersion -notmatch ('(?:^|\s)'+[rege
 }
 New-Item -ItemType Directory -Force $distribution | Out-Null
 Copy-Item -LiteralPath $binary -Destination "$distribution/vibefy.exe" -Force
+Protect-VibefyBinary "$distribution/vibefy.exe"
 if($RuntimeDir){
     $runtime=(Resolve-Path -LiteralPath $RuntimeDir).Path
     foreach($name in @('vibefy.ico','yt-dlp.exe')){
@@ -65,6 +79,7 @@ New-Item -ItemType Directory -Force $output | Out-Null
 & $Iscc ('/DVersion='+$Version) ('/DAppDir='+$distribution) ('/DOutputDir='+$output) "$PSScriptRoot/vibefy.iss"
 if($LASTEXITCODE -ne 0){throw 'Installer build failed'}
 $setup=Join-Path $output "vibefy-v$Version-x86_64-pc-windows-msvc-setup.exe"
+Protect-VibefyBinary $setup
 $hash=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $output 'checksums.txt'),($hash+'  '+[IO.Path]::GetFileName($setup)+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
 @{version=$Version;path=$setup;bytes=(Get-Item -LiteralPath $setup).Length;sha256=$hash;signature=(Get-AuthenticodeSignature -LiteralPath $setup).Status.ToString()} | ConvertTo-Json

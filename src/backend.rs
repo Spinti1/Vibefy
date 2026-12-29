@@ -2335,10 +2335,10 @@ impl Worker {
                     self.music_task = Some(tokio::spawn(async move {
                         let more = continuation.is_some();
                         let primary = client.search(&query, filter, continuation.as_deref());
-                        let result=if !more && matches!(filter,crate::music::Filter::All|crate::music::Filter::Songs) && (2..=200).contains(&query.len()) {
+                        let result=if !more && matches!(filter,crate::music::Filter::All|crate::music::Filter::Songs) && (2..=200).contains(&query.chars().count()) {
                         let secondary=async {
                             let search=crate::addons::fetch(crate::addons::Request::SoundCloud(query.clone()),proxy);
-                            tokio::time::timeout(std::time::Duration::from_secs(8),search).await.ok()?.ok().map(|c|crate::music::soundcloud_results(c.tracks))
+                            tokio::time::timeout(std::time::Duration::from_secs(17),search).await.ok()?.ok().map(|c|crate::music::soundcloud_results(c.tracks))
                         };
                         tokio::pin!(primary,secondary);
                         let preview=|rows:&crate::music::Results|{

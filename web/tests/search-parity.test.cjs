@@ -110,7 +110,7 @@ test('All blends both sources and preserves the SoundCloud ID',async()=>{
  answer(p.requests[0],[{id:'abcdefghijk'},{id:'01234567890'},{id:'abcdefghijl'}]);
  await pending;
  assert.deepEqual(seen,['Artist One']);
- assert.deepEqual(Array.from(p.c.results,t=>t.id),['abcdefghijk','01234567890','sc:32','abcdefghijl']);
+ assert.deepEqual(Array.from(p.c.results,t=>t.id),['abcdefghijk','sc:32','01234567890','abcdefghijl']);
 });
 
 test('a late SoundCloud reply cannot replace a newer search', async()=>{

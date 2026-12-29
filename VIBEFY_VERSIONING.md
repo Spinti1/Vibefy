@@ -1,6 +1,8 @@
 # Vibefy releases
 
-Current source version: **0.4.138**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.139**. The imported Spotifast base was 0.14.2.
+
+0.4.139 — Faster fallback searches, improved SoundCloud coverage and desktop dependency fixes.
 
 0.4.138 — Combined search, source icons and public SoundCloud playlist import. Android 0.2.39.
 

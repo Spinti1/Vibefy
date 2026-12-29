@@ -130,6 +130,13 @@ impl State {
     }
     pub fn remember(&mut self, query: &str, filter: Filter, results: &Results) {
         self.cache.retain(|(q, f, _, _)| q != query || *f != filter);
+        // A provider timeout must not pin a partial search for two minutes.
+        if matches!(filter, Filter::All | Filter::Songs) && query.chars().count() >= 2 {
+            let cloud = |e: &Entry| e.id.starts_with("vibefy:soundcloud:");
+            if !results.entries.iter().any(cloud) || results.entries.iter().all(cloud) {
+                return;
+            }
+        }
         self.cache
             .push_back((query.into(), filter, Instant::now(), results.clone()));
         while self.cache.len() > 8 {
@@ -175,7 +182,7 @@ pub(crate) fn soundcloud_results(tracks: Vec<LocalTrack>) -> Results {
     }
 }
 
-/// Preserve the provider order and place a SoundCloud song after every two YouTube songs.
+/// Preserve the provider order and place a SoundCloud song after each YouTube song.
 pub(crate) fn blend(results: &mut Results) {
     if !results
         .entries
@@ -188,20 +195,37 @@ pub(crate) fn blend(results: &mut Results) {
         .into_iter()
         .partition(|e| e.id.starts_with("vibefy:soundcloud:"));
     let mut cloud = cloud.into_iter();
-    let mut songs = 0;
     for entry in main {
         let song = entry.kind == Kind::Song;
         results.entries.push(entry);
         if song {
-            songs += 1;
-            if songs % 2 == 0
-                && let Some(next) = cloud.next()
-            {
+            if let Some(next) = cloud.next() {
                 results.entries.push(next);
             }
         }
     }
     results.entries.extend(cloud);
+}
+
+#[test]
+fn mixed_search_preserves_both_sources_and_retries_partial_results() {
+    let mut state = State::default();
+    let mut rows = soundcloud_results(vec![LocalTrack {
+        uri: "vibefy:soundcloud:https://soundcloud.com/test/track".into(),
+        title: "Example".into(),
+        ..Default::default()
+    }]);
+    let mut yt = rows.entries[0].clone();
+    yt.id = "youtube".into();
+    rows.entries.extend([yt.clone(), yt]);
+    blend(&mut rows);
+    assert_eq!(rows.entries[0].id, "youtube");
+    assert_eq!(rows.entries[1].version, Some("SoundCloud"));
+    state.remember("artist", Filter::All, &rows);
+    assert!(state.cached("artist", Filter::All).is_some());
+    rows.entries.remove(1);
+    state.remember("artist", Filter::All, &rows);
+    assert!(state.cached("artist", Filter::All).is_none());
 }
 
 impl Client {

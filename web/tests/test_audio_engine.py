@@ -25,7 +25,7 @@ class EngineConfigTests(unittest.TestCase):
         self.assertIn("no-store", config.headers["cache-control"])
 
     @patch.dict(os.environ, {"VIBEFY_SOUNDCLOUD_AUTHORIZED": "1"})
-    def test_public_config_and_single_lookup(self):
+    def test_public_config_and_retry_empty_lookup(self):
         self.assertEqual(self.client.get("/api/engine/config").json(),
                          {"soundcloud": True})
         with patch.object(app, "soundcloud_search", return_value={"tracks": []}) as provider:
@@ -33,8 +33,24 @@ class EngineConfigTests(unittest.TestCase):
                 response = self.client.get("/api/engine/soundcloud", params={"q": query})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {"tracks": []})
+            self.assertEqual(provider.call_count, 2)  # empty replies must be retried
+
+
+    def test_cache_nonempty_cloud_results(self):
+        with patch.object(app, "soundcloud_search", return_value={"tracks": [{"id": "sc:1"}]}) as provider:
+            for query in ("Test", "test"):
+                response = self.client.get("/api/soundcloud/search", params={"q": query})
+                self.assertEqual(response.json()["tracks"][0]["id"], "sc:1")
             provider.assert_called_once()
 
+    def test_cloud_retry_preserves_music_version(self):
+        from services import soundcloud_search
+        with patch("services.yt_dlp.YoutubeDL") as client:
+            lookup = client.return_value.__enter__.return_value.extract_info
+            lookup.side_effect = [{"entries": []}, {"entries": [{"id": "1", "title": "Track"}]}]
+            self.assertEqual(len(soundcloud_search("Artist - Track (Live) [Official Video]")["tracks"]), 1)
+            self.assertEqual(lookup.call_args.args[0], "scsearch40:Artist Track (Live)")
+            self.assertFalse(lookup.call_args.kwargs["download"])
 
     def test_sc_results_are_metadata_only_and_deduplicated(self):
         from services import soundcloud_metadata
