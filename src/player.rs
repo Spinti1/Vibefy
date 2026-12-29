@@ -1245,6 +1245,29 @@ fn startup_action(
 impl Resolution {
     // All owners of this attempt (including prefetch and the watchdog retry)
     // share the exclusions. A later manual Play gets a fresh resolution.
+    // A cold helper or a slow connection can take more than three seconds.
+    // A timeout by itself is not evidence that the only match is wrong.
+    fn lone_import_source(&self, cache: &MatchCache, track: &LocalTrack) -> bool {
+        if !track.uri.starts_with("spotify:track:") {
+            return false;
+        }
+        let Some(id) = self.pending_id.lock().unwrap().clone() else {
+            return false;
+        };
+        let rejected = self.rejected.lock().unwrap();
+        if rejected.contains(&id) {
+            return false;
+        }
+        let slots = cache.recent_lookups.lock().unwrap_or_else(|e| e.into_inner());
+        !slots.get(&recording_reference_key(track))
+            .and_then(|(_, cell)| cell.get())
+            .is_some_and(|rows| rows.iter().any(|r| r.id != id && !rejected.contains(&r.id)))
+    }
+
+    fn defer_import_retry(&self, cache: &MatchCache, track: &LocalTrack, idle: Duration) -> bool {
+        idle < Duration::from_secs(6) && self.lone_import_source(cache, track)
+    }
+
     fn reject_stalled(&self) {
         if let Some(id) = self.pending_id.lock().unwrap().take() {
             self.reject(&id);
@@ -2256,6 +2279,27 @@ async fn quick_catalogue_lookup(
     track: &LocalTrack,
     proxy: &crate::settings::ProxyConfig,
 ) -> Vec<Recording> {
+    catalogue_excluding(cache, track, proxy, &std::collections::HashSet::new()).await
+}
+
+fn remaining_recordings(
+    mut rows: Vec<Recording>,
+    excluded: &std::collections::HashSet<String>,
+) -> Vec<Recording> {
+    rows.retain(|row| !excluded.contains(&row.id));
+    rows
+}
+
+fn catalogue_budget(track: &LocalTrack) -> Duration {
+    Duration::from_millis(if track.uri.starts_with("spotify:track:") { 2100 } else { 1100 })
+}
+
+async fn catalogue_excluding(
+    cache: &MatchCache,
+    track: &LocalTrack,
+    proxy: &crate::settings::ProxyConfig,
+    excluded: &std::collections::HashSet<String>,
+) -> Vec<Recording> {
     if track.duration_ms == 0
         || !(track.uri.starts_with("spotify:track:")
             || (track.uri.starts_with("vibefy:youtube:") && track.has_recording_metadata()))
@@ -2268,14 +2312,26 @@ async fn quick_catalogue_lookup(
         };
         let _ = cache.catalogue.set(crate::music::Client::new(http));
     }
-    let cell = cache.quick_slot(track);
+    // Never let an already tried ID win the race and cancel another query.
+    // A filtered result belongs to this attempt only, not future manual plays.
+    let cached = cache.quick_slot(track);
+    let cell = if excluded.is_empty() {
+        cached
+    } else {
+        if let Some(rows) = cached.get() {
+            let remaining = remaining_recordings(rows.clone(), excluded);
+            if !remaining.is_empty() {
+                return remaining;
+            }
+        }
+        QuickLookup::default()
+    };
     let result = cell
         .get_or_init(|| async {
             let Some(client) = cache.catalogue.get() else {
                 return vec![];
             };
-            // Give a shared hit a short head start. Neither a slow service nor a failed
-            // word order may monopolise the existing 1100 ms catalogue budget.
+            let available = |rows| remaining_recordings(rows, excluded);
             let shared = async {
                 if !track.uri.starts_with("spotify:track:") {
                     return vec![];
@@ -2283,7 +2339,7 @@ async fn quick_catalogue_lookup(
                 client
                     .matching_pool(track)
                     .await
-                    .map(|row| pool_recordings(track, &row))
+                    .map(|row| available(pool_recordings(track, &row)))
                     .unwrap_or_default()
             };
             let queries = crate::recording_match::catalogue_queries(&recording_reference(track));
@@ -2295,18 +2351,21 @@ async fn quick_catalogue_lookup(
                     let Ok(songs) = client.playback_songs(query).await else {
                         return vec![];
                     };
-                    quick_recordings(track, songs)
+                    available(quick_recordings(track, songs))
                 }
             };
-            tokio::time::timeout(Duration::from_millis(1100), async {
+            tokio::time::timeout(catalogue_budget(track), async {
                 first_catalogue_hit(shared, first_catalogue_hit(local(0, 100), local(1, 300))).await
             })
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|_| {
+                log::warn!("Playback catalogue timed out after {} ms", catalogue_budget(track).as_millis());
+                Vec::new()
+            })
         })
         .await
         .clone();
-    if result.is_empty() {
+    if result.is_empty() && excluded.is_empty() {
         let mut slots = cache
             .recent_lookups
             .lock()
@@ -2532,9 +2591,11 @@ async fn prepare_track_audio(
             );
             let result =
                 if !standalone_radio() && track.duration_ms > 0 && track.has_recording_metadata() {
+                    let mut excluded = failed.clone();
+                    excluded.insert(id.to_owned());
                     let (outcome, alternatives) = prepare_alternatives(
                         primary,
-                        quick_catalogue_lookup(cache, track, proxy),
+                        catalogue_excluding(cache, track, proxy, &excluded),
                         &lock,
                         id,
                         Duration::from_millis(450),
@@ -2590,7 +2651,7 @@ async fn prepare_track_audio(
     let lookup = Instant::now();
     let quick = match warmed {
         Some(rows) => rows,
-        None => quick_catalogue_lookup(cache, track, proxy).await,
+        None => catalogue_excluding(cache, track, proxy, &playback.failed).await,
     };
     log::info!(
         "Matching catalogue: {} ms, {} candidates",
@@ -2618,6 +2679,13 @@ async fn prepare_track_audio(
     }
     if !quick.is_empty() {
         cache.forget_quick(track);
+    }
+    if track.uri.starts_with("spotify:track:") {
+        // Give the full matcher its own idle window after the fast catalogue.
+        // The overall playback deadline still applies.
+        lock.attempts.fetch_add(1, Ordering::Relaxed);
+        log::info!("Imported track: full lookup after {} ms, {} excluded",
+            lookup.elapsed().as_millis(), playback.failed.len());
     }
     match visit_verified_recordings(yt_dlp, &reference, proxy, Some(playback), early).await? {
         Some(VerifiedRecording::Audio(bytes)) => Ok(bytes),
@@ -4242,6 +4310,12 @@ impl Engine {
                                 changed = Instant::now();
                             }
                             let action = startup_action(audio_started.elapsed(),changed.elapsed(),retried,standalone_radio(),began.load(Ordering::Acquire));
+                            if action == StartupAction::Retry
+                                && resolution.defer_import_retry(&cache, &track, changed.elapsed())
+                            {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                continue;
+                            }
                             if action != StartupAction::Wait {return Some(action);}
                             tokio::time::sleep(Duration::from_millis(100)).await;
                         }
@@ -4255,7 +4329,7 @@ impl Engine {
                         // Dropping the first future stops its child process. Wake a blocked
                         // speculative owner too, so retrying does not queue behind it.
                         resolution.cancel_prefetch.notify_waiters();
-                        if track.has_recording_metadata() {
+                        if track.has_recording_metadata() && !resolution.lone_import_source(&cache, &track) {
                             resolution.reject_stalled();
                         }
                         retried = true;
@@ -5308,6 +5382,53 @@ mod unavailable_recovery_tests {
 #[cfg(test)]
 mod playback_regression_tests {
     use super::*;
+    #[tokio::test]
+    async fn playback_regression_slow_import_and_excluded_first_result() {
+        let track = LocalTrack { uri: "spotify:track:fixture".into(), ..Default::default() };
+        let row = |id: &str| Recording { id: id.into(), ..Default::default() };
+        let excluded = std::collections::HashSet::from(["old".to_owned()]);
+        let first = async { remaining_recordings(vec![row("old")], &excluded) };
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(1250)).await;
+            remaining_recordings(vec![row("old"), row("new")], &excluded)
+        };
+        let rows = tokio::time::timeout(catalogue_budget(&track), first_catalogue_hit(first, second))
+            .await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "new");
+    }
+
+    #[tokio::test]
+    async fn playback_regression_lone_import_survives_slow_start() {
+        let root = std::env::temp_dir().join(format!("vibefy-lone-{}", rand::random::<u64>()));
+        let cache = MatchCache::new(&root);
+        let track = LocalTrack {
+            uri: "spotify:track:fixture".into(),
+            title: "Test".into(),
+            duration_ms: 90000,
+            ..Default::default()
+        };
+        let progress = cache.resolution_lock(&track);
+        assert!(!progress.lone_import_source(&cache, &track));
+        *progress.pending_id.lock().unwrap() = Some("old".into());
+        assert!(progress.defer_import_retry(&cache, &track, Duration::from_secs(3)));
+        assert!(!progress.defer_import_retry(&cache, &track, Duration::from_secs(6)));
+        let rows = vec!["old", "new"].into_iter().map(|id| Recording {
+            id: id.into(), ..Default::default()
+        }).collect();
+        cache.quick_slot(&track).set(rows).unwrap();
+        assert!(!progress.lone_import_source(&cache, &track));
+        progress.reject_stalled();
+        let other = catalogue_excluding(&cache, &track, &crate::settings::ProxyConfig::Off,
+            &progress.exclusions(None)).await;
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].id, "new");
+        *progress.pending_id.lock().unwrap() = Some("new".into());
+        assert!(progress.lone_import_source(&cache, &track));
+        assert_eq!(cache.quick_slot(&track).get().unwrap().len(), 2);
+        if root.exists() { std::fs::remove_dir_all(root).unwrap(); }
+    }
+
     fn state() -> LocalState {
         LocalState {
             connected: true,
