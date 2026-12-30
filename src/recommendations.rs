@@ -259,6 +259,10 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                     state.pending.retain(|entry| entry["cmd"] != "events");
                 }
                 state.data = data;
+                app.addons
+                    .artwork_checked
+                    .retain(|source| !source.starts_with(PREFIX));
+                fill_library_art(&mut state.data, &state.playlists);
                 fill_library_art(&mut state.data, &app.addons.collections);
                 state.rebuild_playlists();
                 let empty = state.data["mixes"].as_array().is_none_or(Vec::is_empty);
@@ -461,18 +465,35 @@ fn fill_library_art(data: &mut Value, library: &[crate::addons::Collection]) {
             }
         }
     }
+    let norm = crate::audio_match::normalized;
+    let key = |artist: &str, title: &str| {
+        let artist = artist
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(" - Topic");
+        (norm(artist), norm(title))
+    };
+    let mut by_name = std::collections::HashMap::new();
     for t in library.iter().flat_map(|list| &list.tracks) {
         if missing.is_empty() {
             break;
         }
-        let Some(id) = t.uri.strip_prefix("vibefy:youtube:") else {
+        let Some(url) = [&t.cover_url, &t.art_url, &t.art_small_url]
+            .into_iter()
+            .flatten()
+            .find(|url| crate::addons::safe_art_url(url) && crate::music::is_album_art(url))
+        else {
             continue;
         };
-        if missing.contains_key(id)
-            && let Some(url) = [&t.cover_url, &t.art_url, &t.art_small_url]
-                .into_iter()
-                .flatten()
-                .find(|url| crate::addons::safe_art_url(url))
+        if let Some(artist) = t.artists.first() {
+            let k = key(&artist.name, &t.title);
+            if !k.0.is_empty() && !k.1.is_empty() {
+                by_name.entry(k).or_insert((url, t.duration_ms));
+            }
+        }
+        if let Some(id) = t.uri.strip_prefix("vibefy:youtube:")
             && let Some(rows) = missing.remove(id)
         {
             for row in rows {
@@ -480,11 +501,51 @@ fn fill_library_art(data: &mut Value, library: &[crate::addons::Collection]) {
             }
         }
     }
+    for row in missing.into_values().flatten() {
+        let k = key(
+            row["artist"].as_str().unwrap_or_default(),
+            row["title"].as_str().unwrap_or_default(),
+        );
+        let duration = (row["duration"].as_f64().unwrap_or_default() * 1000.) as u32;
+        if let Some((url, ms)) = by_name.get(&k)
+            && (duration == 0 || *ms == 0 || duration.abs_diff(*ms) <= 10000)
+        {
+            row["image"] = json!(url);
+        }
+    }
 }
 
 pub(crate) const PREFIX: &str = "made-for-you:";
 
 impl State {
+    pub(crate) fn restore_art(&mut self, source: &str, uri: &str, image: &str) {
+        if self.playlist(source).is_none() || !crate::music::is_album_art(image) {
+            return;
+        }
+        let mut changed = false;
+        for list in &mut self.playlists {
+            for track in &mut list.tracks {
+                if track.uri == uri
+                    && !track
+                        .cover_url
+                        .as_deref()
+                        .is_some_and(crate::music::is_album_art)
+                {
+                    track.cover_url = Some(image.into());
+                    track.art_url = Some(image.into());
+                    track.art_small_url = Some(image.into());
+                    if list.image.is_none() {
+                        list.image = Some(image.into());
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     fn rebuild_playlists(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.playlists = self.data["mixes"]
@@ -542,15 +603,9 @@ impl State {
 }
 
 pub(crate) fn lookup(s: &State, uri: &str) -> Option<LocalTrack> {
-    let id = uri.strip_prefix("vibefy:youtube:")?;
-    let v = s.data["mixes"]
-        .as_array()?
-        .iter()
-        .flat_map(|m| m["tracks"].as_array().into_iter().flatten())
-        .find(|t| t["id"] == id)?;
-    serde_json::from_value::<crate::device_sync::Track>(v.clone())
-        .ok()?
-        .playback()
+    uri.strip_prefix("vibefy:youtube:")?;
+    s.playlists.iter().flat_map(|list| &list.tracks)
+        .find(|track| track.uri == uri).cloned()
 }
 
 #[cfg(test)]

@@ -4955,7 +4955,7 @@ pub fn source_playlist(app: &mut App, ui: &mut egui::Ui, source: &str) {
             items,
         )
     } else {
-        if !generated && !app.offline && !app.addons.artwork_checked.contains(source) {
+        if !app.offline && !app.addons.artwork_checked.contains(source) {
             app.actions.push(Action::SourceArtwork(source.into()));
         }
         let Some(saved) = app

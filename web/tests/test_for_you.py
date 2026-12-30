@@ -25,7 +25,7 @@ class Recommendations(unittest.TestCase):
     def test_new_account(self):
         new = Profile({"prefs":{"artists":["Band"]}})
         mixes = build(new, POOL, DAY, "account")
-        self.assertIn("Band Mix", [m["name"] for m in mixes])
+        self.assertNotIn("Band Mix", [m["name"] for m in mixes])
         self.assertNotIn("Daily Mix", [m["name"] for m in mixes])
         self.assertEqual(len(mixes),len({frozenset(m["ids"]) for m in mixes}))
 
@@ -49,6 +49,7 @@ class Recommendations(unittest.TestCase):
         self.assertEqual(next(for_you.heard_recordings(profile))["image"], url)
         rows = [dict(TRACK, image=""), dict(POOL[3], image=url)]
         mixes = [dict(name=f"Daily Mix {n}", ids=[TRACK["id"]]) for n in (1, 2)]
+        mixes.extend(dict(name=name, ids=["stale"]) for name in ("Band Mix", "Metal Mix"))
         result = for_you.response(dict(rev=1), rows, mixes)["mixes"]
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["name"], "Daily Mix")
@@ -80,7 +81,7 @@ class Recommendations(unittest.TestCase):
         self.assertEqual(mixes["Release Radar"]["ids"], ["bbbbbbbbbbb"])
         self.assertEqual(mixes["Release Radar"]["period"], "2026-12-11")
         self.assertEqual(mixes["Discover Weekly"]["period"], "2026-12-07")
-        self.assertIn("Daily Mix",mixes)
+        self.assertEqual(set(mixes), {"Daily Mix", "On Repeat", "Discover Weekly", "Release Radar"})
         self.assertNotIn(SOURCE["song"],mixes["Discover Weekly"]["ids"])
         for m in mixes.values():
             self.assertNotIn("ddddddddddd",m["ids"])

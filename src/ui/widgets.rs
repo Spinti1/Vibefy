@@ -1758,19 +1758,28 @@ fn track_row_contents(
             pos2(x + size / 2.0 + 2.0, rect.center().y),
             Vec2::splat(size),
         );
-        paint_cover(
-            ui,
-            &palette,
-            app.item_image(row.item, app.art_px(size)).as_deref(),
-            cover_rect,
-            4.0,
-            if row.item.is_track() {
-                Icon::Music
-            } else {
-                Icon::Mic
-            },
-            Some(app.backend.art()),
-        );
+        let artwork = app.item_image(row.item, app.art_px(size));
+        if artwork.is_none()
+            && row.item.is_track()
+            && !matches!(row.context, RowContext::Queue)
+            && matches!(app.page(), crate::model::Page::LocalCollection(id) if id.starts_with(crate::recommendations::PREFIX))
+        {
+            crate::recommendations::paint_mix(ui, cover_rect, row.item.name());
+        } else {
+            paint_cover(
+                ui,
+                &palette,
+                artwork.as_deref(),
+                cover_rect,
+                4.0,
+                if row.item.is_track() {
+                    Icon::Music
+                } else {
+                    Icon::Mic
+                },
+                Some(app.backend.art()),
+            );
+        }
         // Without a number column the cover carries the play control:
         // hover shows it, a click uses it, and what plays shows there.
         if cols.number == 0.0 {

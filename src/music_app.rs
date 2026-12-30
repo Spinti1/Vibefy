@@ -374,7 +374,12 @@ impl App {
         if self.offline || self.addons.artwork_checked.contains(source) {
             return;
         }
-        let Some(collection) = self.addons.collections.iter().find(|c| c.source == source) else {
+        let Some(collection) = self
+            .personal
+            .recommendations
+            .playlist(source)
+            .or_else(|| self.addons.collections.iter().find(|c| c.source == source))
+        else {
             return;
         };
         let tracks = collection
@@ -390,6 +395,7 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         if tracks.is_empty() {
+            self.addons.artwork_checked.insert(source.into());
             return;
         }
         if let Some(previous) = self.addons.artwork_active.replace(source.into()) {
@@ -403,6 +409,12 @@ impl App {
     }
     pub(super) fn receive_music_artwork(&mut self, source: String, uri: String, image: String) {
         if !crate::addons::safe_art_url(&image) {
+            return;
+        }
+        if source.starts_with(crate::recommendations::PREFIX) {
+            self.personal
+                .recommendations
+                .restore_art(&source, &uri, &image);
             return;
         }
         let Some(collection) = self

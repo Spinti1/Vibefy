@@ -317,6 +317,10 @@ def response(data, pool, mixes, delay=0):
             ids = dict.fromkeys(i for m in numbered for i in m["ids"])
             mixes.append({**numbered[0], "name": "Daily Mix", "ids": list(ids)[:50],
                           "description": "Your favourites and new discoveries · Daily"})
+    # Old snapshots can still contain per-artist and per-genre shelves.
+    # This endpoint serves generated mixes only, never the saved library.
+    mixes = [m for m in mixes if m["name"] in
+             {"Daily Mix", "On Repeat", "Discover Weekly", "Release Radar"}]
     midnight = 86400 - int(datetime.now(timezone.utc).timestamp()) % 86400
     return dict(revision=data["rev"], refreshAfter=min(midnight, 21600), retryAfter=delay, prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
                 mixes=[dict(**m, tracks=[songs[i] for i in m["ids"]]) for m in mixes])

@@ -1678,6 +1678,8 @@ pub fn artwork_reference(track: &LocalTrack) -> (String, String) {
         }
     }
     for suffix in [
+        " (music video)",
+        " [music video]",
         " (video)",
         " [video]",
         " (hd)",

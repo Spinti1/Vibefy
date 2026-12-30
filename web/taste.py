@@ -153,9 +153,4 @@ def build(profile, candidates, today, account, previous=None):
     add("On Repeat", "Most played in the last 30 days", [t for t in pool if profile.plays[t["id"]] > 1], repeat=True)
     if any(known(t) for t in pool):
         add("Daily Mix", "Your favourites and new discoveries · Daily", pool, 50, split=True)
-    for kind, name in profile.sources():
-        exact = [t for t in pool if key(t.get(kind)) == key(name)]
-        related = [t for t in pool if key(t.get("related")) == key(name) and t not in exact]
-        if exact:
-            add(name + " Mix", kind.title() + " favourites & discoveries", exact + related[:min(5, len(related)//2)])
     return mixes
