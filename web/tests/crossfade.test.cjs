@@ -44,3 +44,21 @@ test('a stalled overlap restores the full outgoing level without resuming mid-fa
  assert.equal(ctx.audio.volume,.8);assert.ok(next.paused);
  next.readyState=4;ctx.blendNext();assert.equal(ctx.audio.volume,.8);assert.ok(next.paused);
 });
+test('handoff keeps the decoded element, clock and handlers without a reload',()=>{
+ const {ctx,created}=player();ctx.blendNext();
+ const old=ctx.audio, incoming=created[0];
+ incoming.currentTime=1.5;ctx.blendNext();
+ let installed,attached;
+ Object.assign(old,{id:'audio',addEventListener(){},removeEventListener(){},removeAttribute(){},load(){},replaceWith(el){installed=el}});
+ incoming.addEventListener=type=>{attached=type};
+ incoming.load=()=>assert.fail('reloaded incoming audio');
+ ctx.onAudio('playing',()=>{});
+ assert.equal(ctx.keepOverlap(ctx.queue[1]),false);
+ assert.equal(ctx.keepOverlap(ctx.queue[2]),true);
+ assert.equal(ctx.audio,incoming);
+ assert.equal(installed,incoming);
+ assert.equal(attached,'playing');
+ assert.equal(ctx.audio.currentTime,1.5);
+ assert.equal(ctx.audio.volume,.8);
+ assert.equal(ctx.audio.paused,false);
+});

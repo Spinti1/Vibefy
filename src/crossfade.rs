@@ -35,6 +35,10 @@ impl Tail {
         self.deadline = Some(Instant::now() + Duration::from_secs(2));
     }
 
+    pub fn waiting(&self) -> bool {
+        self.deadline.is_some() && self.offset == 0
+    }
+
     pub fn matches(&self, generation: u64, uri: &str) -> bool {
         self.generation == generation
             && self.destination == uri
@@ -100,12 +104,15 @@ mod tests {
         let mut tail = Tail::default();
         tail.capture("B".into(), 5);
         tail.append(&[1., -1., 1., -1., 1., -1.]);
+        assert!(!tail.waiting());
         tail.finish();
+        assert!(tail.waiting());
         assert!(!tail.matches(7, "B"));
         assert!(!tail.matches(6, "C"));
         assert!(tail.matches(6, "B"));
         let mut a = [0., 0., 0., 0.];
         tail.mix(&mut a);
+        assert!(!tail.waiting());
         assert_eq!(a, [1., -1., 0.5_f64.sqrt(), -0.5_f64.sqrt()]);
         let mut b = [0.1, 0.2, 0.3, 0.4];
         tail.mix(&mut b);

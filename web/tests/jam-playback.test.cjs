@@ -8,7 +8,7 @@ function player(){
  c.scheduleResumeSave=()=>{}; c.prepareNextAudio=()=>{};
  const load=source.slice(source.indexOf("let overlap=null;"),source.indexOf("function blendNext()"))+'\n'+source.match(/function beginJuiceAudio\([^\n]+/)[0]+'\n'+source.slice(source.indexOf('function loadCurrent('),source.indexOf('function audioPlayFailed(')),bridge=source.match(/window\.vibefyPlayerBridge=(\{[\s\S]*?\n\});/)[0];
  const seek=source.slice(source.indexOf('function seekTo('),source.indexOf("for(const id of ['seek','mini-seek'])",source.indexOf('function seekTo(')));
- vm.createContext(c);vm.runInContext(source.match(/function shownPosition\([^\n]+/)[0]+'\n'+source.match(/(?:async )?function playPause\([^\n]+/)[0]+'\n'+load+'\n'+seek+'\n'+source.match(/audio\.addEventListener\('playing'[^\n]+/)[0]+'\n'+bridge,c);
+ vm.createContext(c);vm.runInContext(source.match(/function shownPosition\([^\n]+/)[0]+'\n'+source.match(/(?:async )?function playPause\([^\n]+/)[0]+'\n'+load+'\n'+seek+'\n'+source.match(/onAudio\('playing'[^\n]+/)[0]+'\n'+bridge,c);
  c.revealPlayback=()=>{};
  return c;
 }
@@ -73,7 +73,7 @@ test('an asynchronous YouTube seek never snaps the visible slider back to its ol
  const p=player();p.queue=[jv];p.index=0;p.audio.duration=200;p.audio.currentTime=110;p.audio.paused=true;
  let destination;Object.defineProperty(p.media,'currentTime',{get:()=>p.audio.currentTime,set:value=>{destination=value;}});
  p.window.vibefyJam={following:true,seek:()=>true};p.window.vibefyPlayerBridge.seek(67);
- vm.runInContext(source.slice(source.indexOf('function lyricIndex('),source.indexOf("audio.addEventListener('timeupdate'"))+'\nupdatePosition();',p);
+ vm.runInContext(source.slice(source.indexOf('function lyricIndex('),source.indexOf("onAudio('timeupdate'"))+'\nupdatePosition();',p);
  assert.equal(destination,67);assert.equal(p.audio.currentTime,110);assert.equal(p.$('seek').value,67);assert.equal(p.$('mini-seek').value,67);
  vm.runInContext('updatePosition();',p);assert.equal(p.$('seek').value,67);
  p.audio.currentTime=67;vm.runInContext('updatePosition();',p);assert.equal(p.$('seek').value,67);assert.equal(p.optimisticSeek,null);
@@ -99,7 +99,7 @@ test('late source responses and failures never start a hidden video or replace a
 test('background JuiceVault completion starts the next source before UI work without emptying or pausing audio',()=>{
  const p=player();p.document.hidden=true;p.shuffle=false;p.repeat=false;
  p.queue=[jv,{...jv,id:'jv:abcdefab-1234-1234-1234-123456789abc'}];p.index=0;
- vm.runInContext(source.match(/function advance\([^\n]+/)[0],p);vm.runInContext('loadCurrent()',p);
+ vm.runInContext(source.slice(source.indexOf('function advance(delta='),source.indexOf('function addQueue(')),p);vm.runInContext('loadCurrent()',p);
  p.playOrder=()=>p.queue.map((_,i)=>i);
  p.calls.length=0;p.audio.pause=()=>p.calls.push('pause');p.audio.load=()=>p.calls.push('load');p.audio.removeAttribute=()=>p.calls.push('empty');p.updateNow=()=>p.calls.push('ui');
  p.events.ended();assert.equal(p.index,1);assert.equal(p.audio.src,'https://api.juicevault.xyz/music/stream/'+p.queue[1].id.slice(3));

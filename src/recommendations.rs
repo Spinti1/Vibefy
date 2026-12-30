@@ -139,6 +139,21 @@ impl State {
         if let Some(video) = recording.filter(|v| crate::addons::valid_video_id(v)) {
             e["recording"] = json!(video);
         }
+        if e.get("image").is_none()
+            && let Some(url) = now.art_url.iter().chain(&now.art_small).find(|u| {
+                u.len() <= 384
+                    && crate::addons::safe_art_url(u)
+                    && !u.contains(['?', '#'])
+                    && [
+                        "https://lh3.googleusercontent.com/",
+                        "https://i.scdn.co/image/",
+                    ]
+                    .iter()
+                    .any(|prefix| u.starts_with(prefix))
+            })
+        {
+            e["image"] = json!(url);
+        }
         let before = *ms;
         *ms += elapsed;
         e["seconds"] = json!(*ms / 1000);
@@ -244,9 +259,14 @@ pub(crate) fn tick(app: &mut App, focused: bool) {
                     state.pending.retain(|entry| entry["cmd"] != "events");
                 }
                 state.data = data;
+                fill_library_art(&mut state.data, &app.addons.collections);
                 state.rebuild_playlists();
                 let empty = state.data["mixes"].as_array().is_none_or(Vec::is_empty);
-                state.refresh = Some(now + Duration::from_secs(if empty { 300 } else { 21600 }))
+                let refresh = state.data["refreshAfter"]
+                    .as_u64()
+                    .unwrap_or(21600)
+                    .clamp(1, 21600);
+                state.refresh = Some(now + Duration::from_secs(if empty { 300 } else { refresh }))
                     .max(state.allowed_at);
             }
             state.warning = false;
@@ -421,6 +441,45 @@ pub(crate) fn paint_mix(ui: &egui::Ui, rect: egui::Rect, name: &str) {
         egui::FontId::proportional(w * 0.32),
         egui::Color32::WHITE,
     );
+}
+
+fn fill_library_art(data: &mut Value, library: &[crate::addons::Collection]) {
+    let Some(mixes) = data.get_mut("mixes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut missing = std::collections::HashMap::<String, Vec<&mut Value>>::new();
+    for mix in mixes {
+        if let Some(tracks) = mix["tracks"].as_array_mut() {
+            for track in tracks {
+                if !track["image"]
+                    .as_str()
+                    .is_some_and(crate::addons::safe_art_url)
+                    && let Some(id) = track["id"].as_str()
+                {
+                    missing.entry(id.to_owned()).or_default().push(track);
+                }
+            }
+        }
+    }
+    for t in library.iter().flat_map(|list| &list.tracks) {
+        if missing.is_empty() {
+            break;
+        }
+        let Some(id) = t.uri.strip_prefix("vibefy:youtube:") else {
+            continue;
+        };
+        if missing.contains_key(id)
+            && let Some(url) = [&t.cover_url, &t.art_url, &t.art_small_url]
+                .into_iter()
+                .flatten()
+                .find(|url| crate::addons::safe_art_url(url))
+            && let Some(rows) = missing.remove(id)
+        {
+            for row in rows {
+                row["image"] = json!(url);
+            }
+        }
+    }
 }
 
 pub(crate) const PREFIX: &str = "made-for-you:";

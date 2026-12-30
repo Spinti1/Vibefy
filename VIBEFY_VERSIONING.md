@@ -1,6 +1,10 @@
 # Vibefy releases
 
-Current source version: **0.4.142**. The imported Spotifast base was 0.14.2.
+Current source version: **0.4.144**. The imported Spotifast base was 0.14.2.
+
+0.4.144 — One Daily Mix, cover recovery, crossfade handoff and playback diagnostics. Android 0.2.41.
+
+0.4.143 — Playback recovery for imported playlists.
 
 0.4.142 — Mod creator guide, local preview and community review on GitHub.
 

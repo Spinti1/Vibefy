@@ -108,8 +108,11 @@
     pool.delete(url);
     return activeUrl;
   }
-  document.getElementById('audio').addEventListener('loadstart',()=>{
-    if(activeUrl && document.getElementById('audio').getAttribute('src')!==activeUrl){URL.revokeObjectURL(activeUrl);activeUrl=null;}
-  });
-  window.vibefyMobileMedia={ios,cover,warm,prepared};
+  function bindAudio(element){
+    element.addEventListener('loadstart',()=>{
+      if(activeUrl && element.getAttribute('src')!==activeUrl){URL.revokeObjectURL(activeUrl);activeUrl=null;}
+    });
+  }
+  bindAudio(document.getElementById('audio'));
+  window.vibefyMobileMedia={bindAudio,ios,cover,warm,prepared};
 })();

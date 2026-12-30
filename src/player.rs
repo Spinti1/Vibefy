@@ -1193,6 +1193,8 @@ pub fn recording_reference_key(track: &LocalTrack) -> String {
     hex(&Sha1::digest(&bytes))
 }
 
+use crate::playback_report::{self, Event as Diagnostic};
+
 type PreparedStream = (Box<dyn MediaSource>, Option<PlaybackSource>);
 
 #[derive(Default)]
@@ -2420,9 +2422,11 @@ async fn prepare_track_audio(
     {
         let bytes = Arc::new(bytes);
         if !is_catalogue {
+            playback_report::mark(Diagnostic::Offline);
             return Ok(bytes);
         }
         if let Ok(bytes) = crate::recording_signal::audible(bytes).await {
+            playback_report::mark(Diagnostic::Offline);
             return Ok(bytes);
         }
     }
@@ -2571,6 +2575,7 @@ async fn prepare_track_audio(
         if let Some(bytes) = cache.read_audio(&keys).await
             && let Ok(audio) = crate::recording_signal::audible(Arc::new(bytes)).await
         {
+            playback_report::mark(Diagnostic::Cache);
             return Ok(audio);
         }
         // A damaged local copy may still be healthy at the original source.
@@ -2653,6 +2658,7 @@ async fn prepare_track_audio(
         Some(rows) => rows,
         None => catalogue_excluding(cache, track, proxy, &playback.failed).await,
     };
+    playback_report::mark(Diagnostic::Lookup);
     log::info!(
         "Matching catalogue: {} ms, {} candidates",
         lookup.elapsed().as_millis(),
@@ -2687,6 +2693,7 @@ async fn prepare_track_audio(
         log::info!("Imported track: full lookup after {} ms, {} excluded",
             lookup.elapsed().as_millis(), playback.failed.len());
     }
+    playback_report::mark(Diagnostic::FullSearch);
     match visit_verified_recordings(yt_dlp, &reference, proxy, Some(playback), early).await? {
         Some(VerifiedRecording::Audio(bytes)) => Ok(bytes),
         Some(VerifiedRecording::VideoId(_)) => unreachable!("playback requests audio"),
@@ -2777,6 +2784,7 @@ async fn download_progressively(
     start: StartAudio<'_>,
 ) -> Result<Arc<Vec<u8>>> {
     use std::process::Stdio;
+    playback_report::mark(Diagnostic::Fetch);
     *progress.pending_id.lock().unwrap() = Some(key.to_owned());
     progress.attempts.fetch_add(1, Ordering::Relaxed);
     let mut child = command
@@ -2808,6 +2816,7 @@ async fn download_progressively(
                 break;
             }
             if first_chunk {
+                playback_report::mark(Diagnostic::Bytes);
                 log::info!(
                     "Audio first bytes: {} ms",
                     fetch_started.elapsed().as_millis()
@@ -2854,6 +2863,7 @@ async fn download_progressively(
         .await
         .context("Source audio download timed out")??;
     if !status.success() || size == 0 {
+        playback_report::mark(Diagnostic::Source(source_failure_kind(&message)));
         log::warn!(
             "Audio source failure: category={} elapsed_ms={} bytes={} exit={:?}",
             source_failure_kind(&message),
@@ -3403,7 +3413,14 @@ impl Engine {
             let mut tail = crate::crossfade::Tail::default();
             let mut pending = None;
             loop {
-                let Some(cmd) = pending.take().or_else(|| cmd_rx.recv().ok()) else {
+                // A prepared overlap keeps the output running only until the successor arrives.
+                let Some(cmd) = pending.take().or_else(|| {
+                    if tail.waiting() {
+                        return cmd_rx.recv_timeout(Duration::from_secs(2)).ok()
+                            .or(Some(AudioWorkerCmd::Stop));
+                    }
+                    cmd_rx.recv().ok()
+                }) else {
                     break;
                 };
                 match cmd {
@@ -3423,6 +3440,9 @@ impl Engine {
                                 .as_ref()
                                 .is_some_and(|t| tail.matches(generation, &t.uri))
                         {
+                            if tail.waiting() {
+                                let _ = sink.stop();
+                            }
                             tail = Default::default();
                         }
                         equalizer.reset();
@@ -3521,7 +3541,9 @@ impl Engine {
                             0
                         };
 
-                        let _ = sink.start();
+                        if !tail.waiting() {
+                            let _ = sink.start();
+                        }
 
                         let mut level = crate::audio_health::Level::default();
                         let mut sample_buf = None;
@@ -3819,8 +3841,8 @@ impl Engine {
                             tail.finish();
                         } else {
                             tail = Default::default();
+                            let _ = sink.stop();
                         }
-                        let _ = sink.stop();
                         if f64_samples.capacity() > 65536 {
                             f64_samples = Vec::new();
                         }
@@ -3836,6 +3858,7 @@ impl Engine {
                         let _ = sink.start();
                     }
                     AudioWorkerCmd::Seek(_) | AudioWorkerCmd::Stop => {
+                        tail = Default::default();
                         let _ = sink.stop();
                     }
                 }
@@ -3878,7 +3901,7 @@ impl Engine {
                         if let Some((track,position,seek,failed)) = retry {
                             log::warn!("Playback watchdog: retrying the active recording once");
                             if Engine::start_track_checked(state_ev.clone(),notify_ev.clone(),cmd_tx_ev.clone(),
-                                yt_dlp_ev.clone(),gen_ev.clone(),cache_ev.clone(),proxy_ev.clone(),track,position,true,
+                                yt_dlp_ev.clone(),gen_ev.clone(),cache_ev.clone(),proxy_ev.clone(),track,position,true,false,
                                 Some((generation,seek,failed))) {
                                 recovered_generation = Some(generation.wrapping_add(1));
                             }
@@ -4047,6 +4070,7 @@ impl Engine {
             track,
             position,
             true,
+            false,
             None,
         );
     }
@@ -4119,6 +4143,7 @@ impl Engine {
             track,
             start_pos_ms,
             false,
+            false,
             None,
         );
     }
@@ -4134,6 +4159,7 @@ impl Engine {
         track: LocalTrack,
         start_pos_ms: u32,
         reload: bool,
+        automatic: bool,
         retry: Option<(u64, u64, Option<String>)>,
     ) -> bool {
         let generation;
@@ -4158,7 +4184,11 @@ impl Engine {
                 return false;
             }
             generation = generation_atomic.fetch_add(1, Ordering::SeqCst) + 1;
-            let _ = cmd_tx.send(AudioWorkerCmd::Stop);
+            // The decoder already stopped ordinary transitions at EOF.
+            // Draining a prepared overlap here creates an audible second fade.
+            if !automatic {
+                let _ = cmd_tx.send(AudioWorkerCmd::Stop);
+            }
             s.source = None;
             s.quality = None;
             if s.track.as_ref().is_some_and(|old| old.uri != track.uri) {
@@ -4199,6 +4229,8 @@ impl Engine {
                     {
                         s.loading = false;
                         s.playback = Playback::Stopped;
+                        playback_report::Attempt::begin(track.uri.starts_with("spotify:track:"))
+                            .mark(Diagnostic::MissingMetadata);
                         s.error = Some("Track details timed out. Try reloading this song.".into());
                         notify(EngineEvent::State(s.clone()));
                     }
@@ -4218,9 +4250,14 @@ impl Engine {
                 return;
             }
 
+            let report = playback_report::Attempt::begin(track.uri.starts_with("spotify:track:"));
+            if retry.is_some() {
+                report.mark(Diagnostic::Retry);
+            }
             let yt_dlp = match yt_dlp_path {
                 Some(path) => path,
                 None => {
+                    report.mark(Diagnostic::MissingHelper);
                     audio_failed(
                         &state_clone,
                         &notify_clone,
@@ -4251,6 +4288,7 @@ impl Engine {
                 {
                     let mut s = state_clone.lock().unwrap();
                     if current_gen.load(Ordering::SeqCst) != generation {
+                        report.mark(Diagnostic::Cancelled);
                         return;
                     }
                     s.source = source;
@@ -4271,6 +4309,9 @@ impl Engine {
                         s.position_at = None;
                         s.source = None;
                         s.error = Some("The audio worker stopped. Restart local playback.".into());
+                        report.mark(Diagnostic::Failed);
+                    } else {
+                        report.mark(Diagnostic::Ready);
                     }
                     notify_clone(EngineEvent::State(s.clone()));
                 }
@@ -4281,6 +4322,7 @@ impl Engine {
             if retry.is_none()
                 && let Some(bytes) = cache.take_ready(&track)
             {
+                report.mark(Diagnostic::Prefetch);
                 publish(Box::new(Cursor::new(Arc::unwrap_or_clone(bytes))), None);
                 return;
             }
@@ -4297,10 +4339,14 @@ impl Engine {
                 let action = tokio::select! {
                     biased;
                     stream = resolution.take(), if retry.is_none() => {
+                        report.mark(Diagnostic::Prefetch);
                         publish(stream.0, stream.1);
                         return;
                     }
-                    result = prepare_track_audio(&yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish), retry.as_ref().and_then(|v|v.2.as_deref())) => break result,
+                    result = report.observe(prepare_track_audio(
+                        &yt_dlp, &cache, &track, &proxy_cfg, Some(&mut publish),
+                        retry.as_ref().and_then(|v|v.2.as_deref()),
+                    )) => break result,
                     action = async {
                         loop {
                             if current_gen.load(Ordering::SeqCst) != generation {return None;}
@@ -4322,6 +4368,9 @@ impl Engine {
                     } => action,
                 };
                 if current_gen.load(Ordering::SeqCst) != generation {
+                    if !began.load(Ordering::Acquire) {
+                        report.mark(Diagnostic::Cancelled);
+                    }
                     return;
                 }
                 match action {
@@ -4333,6 +4382,7 @@ impl Engine {
                             resolution.reject_stalled();
                         }
                         retried = true;
+                        report.mark(Diagnostic::Retry);
                         log::warn!(
                             "Playback startup stalled; retrying once with {} unavailable sources excluded",
                             resolution.exclusions(None).len()
@@ -4340,6 +4390,7 @@ impl Engine {
                     }
                     Some(StartupAction::Fail) => {
                         resolution.cancel_prefetch.notify_waiters();
+                        report.mark(Diagnostic::Timeout);
                         break Err(anyhow::anyhow!("Recording start timed out"));
                     }
                     _ => return,
@@ -4351,6 +4402,11 @@ impl Engine {
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    if began.load(Ordering::Relaxed) {
+                        report.mark(Diagnostic::Interrupted);
+                    } else {
+                        report.mark(Diagnostic::Failed);
+                    }
                     if retry.is_none() && began.load(Ordering::Relaxed) {
                         // Defer recovery to the generation-checked watchdog. A user pause
                         // or a device handoff takes precedence over this failed transfer.
@@ -4555,7 +4611,7 @@ impl Engine {
                 let mut s = state.lock().unwrap();
                 q.sync_local(&mut s);
             }
-            Self::start_track(
+            Self::start_track_checked(
                 Arc::clone(state),
                 Arc::clone(notify),
                 cmd_tx.clone(),
@@ -4565,6 +4621,9 @@ impl Engine {
                 Arc::clone(proxy),
                 track,
                 0,
+                false,
+                autoplay,
+                None,
             );
 
             // Proactively prefetch next 2 tracks in background

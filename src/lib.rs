@@ -77,6 +77,7 @@ pub mod radio_tablet;
 mod recommendations;
 
 pub mod peek;
+pub(crate) mod playback_report;
 pub mod player;
 mod smart_queue;
 pub mod playlist_cover;

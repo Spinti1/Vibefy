@@ -11,5 +11,6 @@
     } catch { /* Unsupported session settings must never interrupt playback. */ }
   };
   configurePlayback();
-  audio.addEventListener('play', configurePlayback);
+  window.vibefyBindAudioSession = element => element.addEventListener('play', configurePlayback);
+  window.vibefyBindAudioSession(audio);
 })();

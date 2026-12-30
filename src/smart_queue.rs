@@ -72,7 +72,32 @@ pub(crate) fn pick(
             }
             ids.insert(t.uri.as_str());
             *count += 1;
-            picks.push((*t).clone());
+            // A mix may win on relevance while its library duplicate has the artwork.
+            let mut pick = (*t).clone();
+            let art = |song: &LocalTrack| {
+                [&song.cover_url, &song.art_url, &song.art_small_url]
+                    .into_iter()
+                    .flatten()
+                    .find(|url| crate::addons::safe_art_url(url))
+                    .cloned()
+            };
+            let image = art(t).or_else(|| {
+                pool.iter().find_map(|(_, _, other)| {
+                    (other.uri == pick.uri
+                        || (!pick.title.is_empty()
+                            && !artist.is_empty()
+                            && other.artist_names() == *artist
+                            && other.title.eq_ignore_ascii_case(&pick.title)))
+                    .then(|| art(other))
+                    .flatten()
+                })
+            });
+            if let Some(url) = image {
+                pick.cover_url = Some(url.clone());
+                pick.art_small_url = Some(url.clone());
+                pick.art_url = Some(url);
+            }
+            picks.push(pick);
             if picks.len() == 12 {
                 return picks;
             }
@@ -114,5 +139,14 @@ fn respects_queue_and_artist_affinity() {
         pick(&[], &seed, &[], &library),
         vec![next.clone(), other.clone()]
     );
+    let mut saved = next.clone();
+    saved.cover_url = Some("https://lh3.googleusercontent.com/album".into());
+    let enriched = pick(
+        &[],
+        &seed,
+        &[collection(vec![next.clone()])],
+        &[collection(vec![saved.clone()])],
+    );
+    assert_eq!(enriched[0].art_url, saved.cover_url);
     assert!(pick(&[next, other], &seed, &[], &library).is_empty());
 }

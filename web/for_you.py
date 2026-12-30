@@ -10,7 +10,7 @@ from ytmusicapi import YTMusic
 from listening_stats import bearer, verified_account, stats_store, taste_revision
 from search_quality import rank_tracks
 from math import log10
-from taste import Profile, build, key
+from taste import Profile, build, key, recording
 
 checks = ThreadPoolExecutor(max_workers=4)
 GENRES = ("Alternative Rock", "Hard Rock", "Heavy Metal", "Hip Hop", "Trap", "Rap", "R&B",
@@ -32,6 +32,7 @@ class Play(BaseModel):
     value: bool = True
     skip: bool = False
     search: bool = False
+    image: str = ""
     recording: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{11}$")
 
 
@@ -50,6 +51,21 @@ class Query(BaseModel):
     known: int | None = Field(None, ge=0)
 
 
+def cover(url):
+    # Store only public album artwork. Never persist signed URLs or local paths.
+    if isinstance(url, str) and len(url) <= 384 and re.fullmatch(
+            r"https://(?:lh3\.googleusercontent\.com/|i\.scdn\.co/image/)[\w=./-]+", url, re.ASCII):
+        return url
+    return ""
+
+
+def repair_art(pool):
+    artwork = {recording(t): t["image"] for t in pool if t.get("image")}
+    for t in pool:
+        if not t.get("image"):
+            t["image"] = artwork.get(recording(t), "")
+
+
 def heard_recordings(profile):
     # A real playback checkpoint is stronger evidence than a failed server lookup.
     # Only use the current account's recent, non-skipped, playable recordings.
@@ -60,7 +76,7 @@ def heard_recordings(profile):
         video = t.get("recording") if sid.startswith("spotify:") else sid
         if not video or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video):
             continue
-        yield dict(id=video, title=t["title"], artist=t["artist"], image="",
+        yield dict(id=video, title=t["title"], artist=t["artist"], image=cover(t.get("image")),
                    album=t.get("album",""), genre=t.get("genre",""), duration=t.get("duration",0))
 
 
@@ -155,6 +171,33 @@ def catalog(profile, prior, cached, track, step):
         except Exception:
             pass
         break
+    for sid, t in candidates.items():
+        if sid in existing and not existing[sid].get("image") and t.get("image"):
+            existing[sid]["image"] = t["image"]
+
+    # Older plays have no artwork. Backfill a bounded batch per refresh,
+    # matching the recording ID or exact artist/title, never a video still.
+    missing = {**existing, **{k: v for k, v in candidates.items() if k not in existing}}
+    def lookup(t):
+        try:
+            q = t["artist"] + " " + t["title"]
+            rows = cached(("taste-cover", q), 86400,
+                          lambda: music().search(q, filter="songs", limit=8))
+            hits = [s for row in rows if (s := track(row)) and s.get("image")]
+            for s in sorted(hits, key=lambda s: s["id"] != t["id"]):
+                if s["id"] == t["id"] or recording(s) == recording(t):
+                    return s["image"]
+        except Exception:
+            pass
+        return ""
+
+    gaps = [t for t in missing.values() if not t.get("image") and profile.plays[t["id"]]]
+    if gaps:
+        offset = step * 4 % len(gaps)
+        gaps = (gaps[offset:] + gaps[:offset])[:4]
+    for t, url in zip(gaps, checks.map(lookup, gaps)):
+        if url:
+            t["image"] = url
     new = [t for sid, t in candidates.items() if sid not in existing]
     new.sort(key=lambda t: profile.plays[t["id"]] == 0)
     batch = new[:12]
@@ -197,7 +240,13 @@ def register(app, worker, cached, track):
                 return await stats_store(client, "rpc/vibefy_taste_sync",
                                          dict(account=owner, cmd=cmd, payload=payload))
             if query.cmd == "events":
-                return await store("events", [e.model_dump(mode="json") for e in query.events])
+                events = []
+                for e in query.events:
+                    item = e.model_dump(mode="json", exclude={"image"})
+                    if url := cover(e.image):
+                        item["image"] = url
+                    events.append(item)
+                return await store("events", events)
             if query.cmd == "reset":
                 return await store("reset", {})
             if query.cmd == "exclude" and query.id:
@@ -219,6 +268,7 @@ def register(app, worker, cached, track):
             step = cache.get("step", 0)
             pool = cache.get("pool", [])
             heard = list(heard_recordings(profile))
+            original_art = {t["id"]: t.get("image") for t in pool}
             interval = 21600 if cache.get("mixes") and cache.get("step") else 300
             if profile.sources() and (now.timestamp() - cache.get("at", 0) >= interval or not pool):
                 if now.timestamp() - cache.get("start", 0) >= 7*86400:
@@ -241,18 +291,32 @@ def register(app, worker, cached, track):
             # Never discard actual listens when the catalogue is offline or stale.
             by_id = {t["id"]: t for t in pool}
             for t in reversed(heard):
-                by_id.setdefault(t["id"], t)
+                saved = by_id.setdefault(t["id"], t)
+                if not saved.get("image") and t["image"]:
+                    saved["image"] = t["image"]
             pool = list(by_id.values())[-240:]
+            repair_art(pool)
             cache["pool"] = pool
             profile.resolve(pool)
             mixes = build(profile, pool, now.date(), owner, cache.get("mixes"))
-            if mixes and (cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]):
+            artwork_changed = any(t.get("image") and t["image"] != original_art.get(t["id"]) for t in pool)
+            if mixes and (artwork_changed or cache.get("mixes") != mixes or step != cache.get("step") or cache.get("rev") != data["rev"]):
                 cache.update(mixes=mixes, rev=data["rev"])
                 await store("cache", cache)
             return response(data, pool, mixes, delay)
 
 
 def response(data, pool, mixes, delay=0):
+    repair_art(pool)
     songs = {t["id"]: t for t in pool}
-    return dict(revision=data["rev"], retryAfter=delay, prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
+    # Migrate still-valid six-hour snapshots without another database read.
+    numbered = [m for m in mixes if re.fullmatch(r"Daily Mix [0-9]+", m["name"])]
+    if numbered:
+        mixes = [m for m in mixes if m not in numbered]
+        if not any(m["name"] == "Daily Mix" for m in mixes):
+            ids = dict.fromkeys(i for m in numbered for i in m["ids"])
+            mixes.append({**numbered[0], "name": "Daily Mix", "ids": list(ids)[:50],
+                          "description": "Your favourites and new discoveries · Daily"})
+    midnight = 86400 - int(datetime.now(timezone.utc).timestamp()) % 86400
+    return dict(revision=data["rev"], refreshAfter=min(midnight, 21600), retryAfter=delay, prefs=data.get("prefs", {}), recent=(data.get("events") or [])[:12],
                 mixes=[dict(**m, tracks=[songs[i] for i in m["ids"]]) for m in mixes])

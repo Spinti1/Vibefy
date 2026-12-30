@@ -89,7 +89,7 @@ test('lock-screen Previous selects the previous queue entry while in-page Previo
         loadCurrent: (...args) => calls.push(args), seekTo: value => calls.push(value)
     };
     vm.createContext(context);
-    vm.runInContext(playerSource.match(/function advance\([^\n]+/)[0], context);
+    vm.runInContext(playerSource.slice(playerSource.indexOf('function advance(delta='), playerSource.indexOf('function addQueue(')), context);
     context.advance(-1);
     assert.equal(context.index, 1);
     context.advance(-1, true);

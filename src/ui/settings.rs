@@ -1554,6 +1554,52 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let diagnostics = "Playback diagnostics";
+    let diagnostic_rows = [RowText::new(
+        "Generate report",
+        "audio slow loading playback diagnostics logs issues errors GitHub",
+    )];
+    if section_matches(&needle, diagnostics, &diagnostic_rows) {
+        any_visible = true;
+        section(ui, &palette, diagnostics, |ui| {
+            use crate::playback_report::{self, Report};
+            let id = ui.id().with("playback-report");
+            let mut preview = ui.data(|d| d.get_temp::<Option<Report>>(id));
+            ui.label("Last 7 playback attempts on this device. Cleared when Vibefy exits.");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let label = if preview.is_some() { "Refresh report" } else { "Generate report" };
+                if theme::soft_button(ui, &palette, Some(Icon::AudioLines), label, false).clicked() {
+                    preview = Some(Report::snapshot());
+                    ui.data_mut(|d| d.insert_temp(id, preview.clone()));
+                }
+                if preview.is_some() && theme::soft_button(ui, &palette, None, "Clear diagnostics", false).clicked() {
+                    playback_report::clear();
+                    preview = None;
+                    ui.data_mut(|d| d.remove::<Option<Report>>(id));
+                }
+            });
+            match preview {
+                Some(Some(report)) => {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(report.text()).monospace().size(12.0));
+                    ui.label("Only timing, status and technical codes are included. GitHub opens a draft. Your GitHub username and report will be public if you submit it.");
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::soft_button(ui, &palette, None, "Review on GitHub ↗", false).clicked() {
+                            app.actions.push(Action::OpenUrl(report.github_url()));
+                        }
+                        if theme::soft_button(ui, &palette, None, "Copy report", false).clicked() {
+                            ui.ctx().copy_text(report.text().to_owned());
+                        }
+                    });
+                }
+                Some(None) => { ui.label("Play a track on this device, then refresh the report."); }
+                None => {}
+            }
+        });
+    }
+
     let storage = gettext(locale, "Storage");
     let storage_rows = [RowText::new(
         "Cache and disk space",

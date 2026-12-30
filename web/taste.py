@@ -47,6 +47,8 @@ class Profile:
             sid = e["song"]
             if sid not in self.tracks or (e.get("recording") and not self.tracks[sid].get("recording")):
                 self.tracks[sid] = e
+            if e.get("image"):
+                self.tracks[sid] = {**self.tracks[sid], "image": e["image"]}
             age = e.get("age", 0)
             weight = 2 ** (-age / 21)
             ratio = e["seconds"] / (e["duration"] or 240)
@@ -140,7 +142,7 @@ def build(profile, candidates, today, account, previous=None):
             order = {sid: i for i, sid in enumerate(prior["ids"])}
             ranked.sort(key=lambda t: order.get(t["id"], 1000))
         ids = [t["id"] for t in ranked[:limit]]
-        if ids and not any(set(ids) == set(m["ids"]) for m in mixes):
+        if ids and (split or not any(set(ids) == set(m["ids"]) for m in mixes)):
             used.update(ids)
             mixes.append(dict(name=name, description=desc, period=str(period), ids=ids,
                               updated=prior["updated"] if prior and prior["ids"] == ids else str(today)))
@@ -149,13 +151,11 @@ def build(profile, candidates, today, account, previous=None):
     add("Release Radar", "Recent releases · Fridays", [t for t in pool if t.get("released") and
         str(today-timedelta(days=28)) <= t["released"] <= str(today)], period=friday)
     add("On Repeat", "Most played in the last 30 days", [t for t in pool if profile.plays[t["id"]] > 1], repeat=True)
-    number = 0
+    if any(known(t) for t in pool):
+        add("Daily Mix", "Your favourites and new discoveries · Daily", pool, 50, split=True)
     for kind, name in profile.sources():
         exact = [t for t in pool if key(t.get(kind)) == key(name)]
         related = [t for t in pool if key(t.get("related")) == key(name) and t not in exact]
-        if number < 6 and exact and any(known(t) for t in exact+related):
-            number += 1
-            add(f"Daily Mix {number}", name + " & related sounds", exact + related, 50, split=True)
         if exact:
             add(name + " Mix", kind.title() + " favourites & discoveries", exact + related[:min(5, len(related)//2)])
     return mixes

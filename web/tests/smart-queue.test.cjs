@@ -23,7 +23,7 @@ test('manual stop, disabled setting, Jam, Connect and already extended lists nev
  const env={window:{vibefyPreferences:{},vibefyJam:{},vibefyDeviceSync:{command:()=>false,active:()=>false}},
   queue:[seed],index:0,repeat:false,playOrder:()=>[0],current:()=>seed,playingCollection:null,
   state:{likes:[second],collections:[]},start:()=>plays++,normalizeTrack:t=>t,media:{pause(){}},embedded:{},updatePlay(){}};
- vm.runInNewContext(picks+source.split('\n').find(line=>line.startsWith('function advance(delta=')),env);
+ vm.runInNewContext(picks+source.slice(source.indexOf('function advance(delta='),source.indexOf('function addQueue(')),env);
  const end=()=>env.advance(1,true,false,false,null,true);
  env.advance();
  env.window.vibefyPreferences.smartQueue=false;end();
@@ -32,4 +32,14 @@ test('manual stop, disabled setting, Jam, Connect and already extended lists nev
  env.window.vibefyDeviceSync.active=()=>false;env.playingCollection={id:'vibefy:smart-queue'};end();
  assert.equal(plays,0);
  env.playingCollection=null;end();assert.equal(plays,1);
+});
+test('smart picks recover library artwork without changing the mix recording',()=>{
+ const image='https://lh3.googleusercontent.com/cover';
+ const {smartPicks}=vm.runInNewContext(picks+';({smartPicks})',{artwork:url=>url||'/assets/icon.png'});
+ const original={...second,image:''};
+ const list=smartPicks([seed],[{tracks:[{...second,id:'other',image}]}],[{mix:true,tracks:[original]}],[]);
+ assert.equal(list.length,1);
+ assert.equal(list[0].id,second.id);
+ assert.equal(list[0].image,image);
+ assert.equal(original.image,'');
 });

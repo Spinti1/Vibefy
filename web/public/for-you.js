@@ -29,7 +29,7 @@
  const number=n=>Math.min(86400,Math.max(0,Math.floor(Number(n)||0)));
  function entry(t,kind,value=true){
   if(!t?.title||!/^(?:[\w-]{11}|spotify:[a-zA-Z0-9]{22})$/.test(t.id))return;
-  return {id:crypto.randomUUID(),kind,song:t.id,title:t.title.slice(0,300),
+  return {id:crypto.randomUUID(),kind,song:t.id,image:/^https:\/\/(?:lh3\.googleusercontent\.com\/|i\.scdn\.co\/image\/)[\w=./-]+$/.test(t.image)&&t.image.length<=384?t.image:undefined,title:t.title.slice(0,300),
    artist:String(t.artist||'').slice(0,300),album:String(t.album||'').slice(0,300),
    genre:String(t.genre||'').slice(0,80),duration:number(t.duration),value};
  }
@@ -123,7 +123,14 @@
   const bar=el(home,'div','','taste-bar');el(bar,'h2','Made For You');
   if(!data){library.refreshMixes?.();el(home,'small','Reconnecting…');return}
   if(data.prefs?.disabled){library.refreshMixes?.();return;}
+  const tracks=(data.mixes||[]).flatMap(m=>m.tracks||[]);
+  const enriched=library.fillMixArt?.(tracks)||tracks;
+  let offset=0;
   for(const m of data.mixes||[]){
+   if(m.tracks?.length){
+    m.tracks=enriched.slice(offset,offset+m.tracks.length);
+    offset+=m.tracks.length;
+   }
    if(!m.tracks?.length)continue;
    const id=previous.get(m.name)||'mix:'+crypto.randomUUID();
    const urls=[...new Set(m.tracks.map(t=>library.art(t.image)).filter(u=>u&&u!=='/assets/icon.png'))];
@@ -159,7 +166,7 @@
     if(body.cmd==='reset')pending=[];
     current=null;dialog.close();window.vibefyDeviceSync?.notifyTaste?.();
    }
-   data=next;due=Date.now()+Math.max((next.retryAfter||0)*1000,next.mixes?.length?21600000:300000);render();
+   data=next;due=Date.now()+Math.max((next.retryAfter||0)*1000,next.mixes?.length?Math.min(next.refreshAfter||21600,21600)*1000:300000);render();
   }catch{
    if(rev===revision){
     allowedAt=Date.now()+300000;

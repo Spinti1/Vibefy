@@ -26,8 +26,46 @@ class Recommendations(unittest.TestCase):
         new = Profile({"prefs":{"artists":["Band"]}})
         mixes = build(new, POOL, DAY, "account")
         self.assertIn("Band Mix", [m["name"] for m in mixes])
-        self.assertNotIn("Daily Mix 1", [m["name"] for m in mixes])
+        self.assertNotIn("Daily Mix", [m["name"] for m in mixes])
         self.assertEqual(len(mixes),len({frozenset(m["ids"]) for m in mixes}))
+
+    def test_daily_mix_combines_artists_and_refreshes(self):
+        other = dict(SOURCE, song="bbbbbbbbbbb", title="B", artist="Other")
+        profile = Profile({"events": [SOURCE, other]})
+        pool = [TRACK, dict(POOL[1], artist="Other"), POOL[2]]
+        previous = []
+        for day in (DAY, DAY, date(2026, 12, 13)):
+            mixes = build(profile, pool, day, "one", previous)
+            daily = [m for m in mixes if m["name"].startswith("Daily Mix")]
+            self.assertEqual([m["name"] for m in daily], ["Daily Mix"])
+            self.assertEqual(daily[0]["period"], str(day))
+            self.assertTrue({TRACK["id"], other["song"]}.issubset(daily[0]["ids"]))
+            previous = mixes
+
+    def test_legacy_mixes_and_covers(self):
+        url = "https://lh3.googleusercontent.com/cover"
+        self.assertEqual(for_you.cover(url + "?token=private"), "")
+        profile = Profile({"events": [dict(SOURCE, image=url)]})
+        self.assertEqual(next(for_you.heard_recordings(profile))["image"], url)
+        rows = [dict(TRACK, image=""), dict(POOL[3], image=url)]
+        mixes = [dict(name=f"Daily Mix {n}", ids=[TRACK["id"]]) for n in (1, 2)]
+        result = for_you.response(dict(rev=1), rows, mixes)["mixes"]
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["name"], "Daily Mix")
+        self.assertEqual(result[0]["tracks"], [dict(TRACK, image=url)])
+
+    def test_backfill_for_old_repeat_never_uses_another_artist(self):
+        p = Profile({"events": [SOURCE, SOURCE]})
+        with patch.object(for_you, "YTMusic") as music:
+            client = music.return_value
+            good = "https://lh3.googleusercontent.com/correct"
+            client.search.side_effect = lambda text, **kw: [
+                dict(TRACK, artist="Other", id="ccccccccccc", image="wrong"),
+                dict(TRACK, id="bbbbbbbbbbb", image=good)
+            ] if text == "Band A" else []
+            pool = for_you.catalog(p, [dict(TRACK, image="")], lambda k,t,f:f(), lambda row:row, 0)
+            self.assertEqual(pool[0]["image"], good)
+            self.assertEqual(pool[0]["id"], TRACK["id"])
 
     def test_skip(self):
         skip = dict(SOURCE, seconds=8, position=8, skip=True)
@@ -42,7 +80,7 @@ class Recommendations(unittest.TestCase):
         self.assertEqual(mixes["Release Radar"]["ids"], ["bbbbbbbbbbb"])
         self.assertEqual(mixes["Release Radar"]["period"], "2026-12-11")
         self.assertEqual(mixes["Discover Weekly"]["period"], "2026-12-07")
-        self.assertIn("Daily Mix 1",mixes)
+        self.assertIn("Daily Mix",mixes)
         self.assertNotIn(SOURCE["song"],mixes["Discover Weekly"]["ids"])
         for m in mixes.values():
             self.assertNotIn("ddddddddddd",m["ids"])
@@ -72,7 +110,7 @@ class Recommendations(unittest.TestCase):
         with patch.object(for_you, "verified_account", AsyncMock(return_value="real")), patch.object(
                 for_you, "stats_store", AsyncMock(return_value=snapshot)) as db:
             result = client.post("/api/for-you", json={}, headers={"Authorization":"Bearer test1234"}).json()
-            self.assertEqual(result["mixes"][0]["name"], "Daily Mix 1")
+            self.assertEqual(result["mixes"][0]["name"], "Daily Mix")
             self.assertEqual(result["mixes"][0]["ids"], ["abcdefghijk"])
             self.assertEqual(db.await_args.args[2]["cmd"], "cache")
             self.assertEqual(db.await_args.args[2]["account"], "real")
@@ -92,7 +130,7 @@ class Recommendations(unittest.TestCase):
             pool = for_you.catalog(p, [], lambda k,t,f:f(), lambda row:row, 0)
             p.resolve(pool)
             self.assertEqual(p.plays[TRACK["id"]], 1)
-            self.assertEqual(build(p,pool,DAY,"test")[0]["name"], "Daily Mix 1")
+            self.assertEqual(build(p,pool,DAY,"test")[0]["name"], "Daily Mix")
             client.get_song.assert_called_once_with(TRACK["id"])
 
     def test_identity(self):

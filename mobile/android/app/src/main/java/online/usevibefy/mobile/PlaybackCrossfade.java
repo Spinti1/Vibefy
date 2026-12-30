@@ -21,7 +21,9 @@ final class PlaybackCrossfade implements Player.Listener {
     private ExoPlayer incoming;
     private MediaItem target;
     private int seconds;
-    private boolean failed;
+    private boolean failed, bridging;
+    private long bridgeDeadline, readyAt;
+    private final Runnable handoff = this::finishHandoff;
     private float base, applied;
 
     PlaybackCrossfade(Context app, Handler handler, ExoPlayer main, DataSource.Factory sources, PlaybackLevel level) {
@@ -45,7 +47,38 @@ final class PlaybackCrossfade implements Player.Listener {
         if (seconds > 0 && main.isPlaying() && !failed) handler.postDelayed(tick, ms);
     }
 
+    // The main player buffers after seeking past the already audible intro.
+    // Keep that intro running until the main audio clock actually moves.
+    private void finishHandoff() {
+        if (!bridging) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now >= bridgeDeadline || !main.getPlayWhenReady()
+                || main.getPlayerError() != null || !incoming.isPlaying()
+                || !target.equals(main.getCurrentMediaItem())) {
+            cancel();
+            schedule(0);
+            return;
+        }
+        if (main.isPlaying() && main.getCurrentPosition() > bridgePosition) {
+            if (readyAt == 0) readyAt = now;
+            float fraction = Math.min(1f, (now - readyAt) / 64f);
+            if (main.getVolume() != applied) base = main.getVolume();
+            main.setVolume(applied = base * fraction);
+            incoming.setVolume(base * (1 - fraction));
+            if (fraction >= 1) {
+                cancel();
+                schedule(0);
+                return;
+            }
+        }
+        handler.postDelayed(handoff, 16);
+    }
+
+    private long bridgePosition;
+
     private void cancel() {
+        bridging = false;
+        handler.removeCallbacks(handoff);
         handler.removeCallbacks(tick);
         if (incoming == null) return;
         ExoPlayer other = incoming;
@@ -64,6 +97,7 @@ final class PlaybackCrossfade implements Player.Listener {
     }
 
     private void update() {
+        if (bridging) return;
         int next = main.getNextMediaItemIndex();
         long length = main.getDuration();
         long window = Math.min(seconds * 1000L, length / 3);
@@ -115,19 +149,29 @@ final class PlaybackCrossfade implements Player.Listener {
     }
 
     @Override public void onMediaItemTransition(MediaItem item, int reason) {
-        long offset = incoming != null && target.equals(item)
+        long offset = !bridging && incoming != null && incoming.isPlaying() && target.equals(item)
                 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ? incoming.getCurrentPosition() : 0;
-        PlaybackLevel completed = incomingLevel;
-        cancel();
         failed = false;
-        if (offset > 0) {
+        if (offset > 0 && main.getPlayWhenReady()) {
+            handler.removeCallbacks(tick);
+            bridging = true;
+            readyAt = 0;
+            bridgePosition = offset;
+            bridgeDeadline = android.os.SystemClock.elapsedRealtime() + 1200;
+            main.setVolume(applied = 0);
+            incoming.setVolume(base);
+            level.continueFrom(incomingLevel);
             main.seekTo(offset);
-            level.continueFrom(completed);
+            handler.postDelayed(handoff, 16);
+            return;
         }
+        cancel();
         schedule(0);
     }
 
     @Override public void onPositionDiscontinuity(Player.PositionInfo from, Player.PositionInfo to, int reason) {
+        if (bridging && reason == Player.DISCONTINUITY_REASON_SEEK
+                && to.positionMs == bridgePosition) return;
         if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
             cancel();
             failed = false;
@@ -136,6 +180,8 @@ final class PlaybackCrossfade implements Player.Listener {
     }
 
     @Override public void onEvents(Player p, Player.Events events) {
+        if (bridging && p.getPlayWhenReady() && p.getPlayerError() == null
+                && p.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE) return;
         if (!p.isPlaying()) cancel();
         else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) schedule(0);
