@@ -245,7 +245,7 @@ impl Preferences {
             _ => self.vivy.unwrap_or(fallback),
         };
         if id == Id::SoundVisualizer
-            && !matches!(config.style, 0 | 1 | 5 | 6 | 8 | 9)
+            && !matches!(config.style, 0 | 1 | 5 | 6 | 8 | 9 | 16..=39)
             && !(matches!(config.style, 12..=15) && self.active(Id::JuiceVault))
         {
             config.style = 0;

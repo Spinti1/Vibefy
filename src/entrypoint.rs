@@ -917,6 +917,7 @@ fn native_options(
                 // the top edge and the traffic lights float over it, the way
                 // every other music player on the platform looks; the interface
                 // leaves room for them with `theme::titlebar_inset`.
+                .with_transparent(cfg!(windows))
                 .with_fullsize_content_view(true)
                 .with_titlebar_shown(false)
                 .with_title_shown(false)
@@ -1583,7 +1584,7 @@ impl eframe::App for Shell {
     /// The mini player's window is see-through where the skin leaves it
     /// out; the big window paints itself over eframe's own ground.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.app.settings.winamp_window {
+        if self.app.settings.winamp_window || (cfg!(windows) && self.app.settings.button_finish == spotifast::theme::studio::Finish::Glass) {
             [0.0; 4]
         } else {
             egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()

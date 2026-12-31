@@ -1,6 +1,6 @@
 //! The now-playing bar along the bottom of the window.
 
-use egui::{Align, Color32, Frame, Layout, Margin, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, Color32, Layout, Margin, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::app::{App, NowPlaying};
 use crate::i18n::gettext;
@@ -47,20 +47,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
     egui::Panel::bottom("player-bar")
-        .exact_size(theme::PLAYER_BAR_HEIGHT)
+        .exact_size(theme::PLAYER_BAR_HEIGHT + if app.settings.button_finish == theme::studio::Finish::Glass { 12. } else { 0. })
         .resizable(false)
         .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(fill)
-                .inner_margin(Margin::symmetric(16, 0)),
-        )
+        .frame(super::studio_panel(app, fill).inner_margin(Margin::symmetric(16, 0)))
         .show(ui, |ui| {
             let rect = ui.max_rect();
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
-            if visualizer(app, ui, behind, now.as_ref()) {
+            super::glass_surface(app,ui,behind);
+            let glass = app.settings.button_finish == theme::studio::Finish::Glass;
+            let spectrum = if glass { behind.shrink(10.) } else { behind };
+            if visualizer(app, ui, spectrum, now.as_ref()) {
                 theme::visualiser_frame(ui.ctx(), app.visualiser_fps());
             }
             // Its empty space is the visualizer's control, as Winamp's
@@ -87,11 +86,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::CyclePlayerBarVis);
                 }
             }
-            ui.painter().hline(
-                rect.x_range(),
-                rect.top() + 0.5,
-                egui::Stroke::new(1.0, palette.outline),
-            );
+            if !glass {
+                ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, palette.outline));
+            }
             let width = rect.width();
             let preferred_side = if app.settings.addons.active(crate::addons::Id::TrackPeek) {
                 (width * 0.24).clamp(225.0, 300.0)
@@ -802,11 +799,12 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 
     let disc = slot(widths[2]);
+    let (play, ink) =
+        theme::studio::control_colors(ui).map_or((palette.text, palette.window), |c| (c[2], c[3]));
     if loading || app.any_play_pending() {
-        ui.painter()
-            .circle_filled(disc.center(), 18.0, palette.text);
+        ui.painter().circle_filled(disc.center(), 18.0, play);
         let mut cell = centered(ui, disc);
-        theme::spinner(&mut cell, 22.0, palette.window);
+        theme::spinner(&mut cell, 22.0, ink);
     } else {
         let icon = if playing {
             Icon::PauseFilled
@@ -823,9 +821,13 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
             &mut cell,
             icon,
             36.0,
-            palette.text,
-            hover,
-            palette.window,
+            play,
+            if play == palette.text {
+                hover
+            } else {
+                play.lerp_to_gamma(ink, 0.07)
+            },
+            ink,
             &if playing {
                 gettext(app.locale, "Pause")
             } else {

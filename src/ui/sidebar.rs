@@ -371,7 +371,9 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
         .find(|(sort, _)| *sort == selected)
         .expect("sort label")
         .1;
-    let response = ui.add(
+    let response = if app.settings.button_finish == theme::studio::Finish::Glass {
+        theme::soft_button(ui, &app.palette, Some(Icon::ChevronDown), label.as_ref(), false)
+    } else { ui.add(
         egui::Button::image_and_text(
             Icon::ChevronDown.image(app.palette.text, 15.0),
             egui::RichText::new(label.as_ref()).font(theme::medium(13.0)),
@@ -380,7 +382,7 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
         .fill(app.palette.surface)
         .corner_radius(12)
         .min_size(vec2(0.0, 28.0)),
-    );
+    ) };
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&app.palette))
         .show(|ui| {
@@ -560,18 +562,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.settings.sidebar_width,
         ui.available_width() - super::topbar::least_width(ui.ctx()) - beside,
     );
+    let glass = app.settings.button_finish == theme::studio::Finish::Glass;
+    let bottom = if glass { 10 } else if expanded_art { 0 } else { 8 };
+    let right = if glass { 10 } else { 8 };
+    let top = if glass { top.max(10) } else { top };
     let panel = egui::Panel::left("sidebar")
         .resizable(true)
         .default_size(app.settings.sidebar_width)
         .size_range(fit.range.clone())
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.panel).inner_margin(Margin {
+        .frame(super::studio_panel(app,palette.panel).inner_margin(Margin {
             left: 12,
-            right: 8,
+            right,
             top,
-            bottom: if expanded_art { 0 } else { 8 },
+            bottom,
         }));
     let response = panel.show(ui, |ui| {
+        let rect=ui.max_rect();
+        super::glass_surface(app,ui,egui::Rect::from_min_max(rect.min-egui::vec2(12.,top as f32),rect.max+egui::vec2(right as f32, bottom as f32)));
         let art_rect = expanded_art.then(|| expanded_art_rect(ui));
         if let Some(rect) = art_rect.filter(|_| !floating_art) {
             reserve_expanded_art(ui, rect);

@@ -58,11 +58,11 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         .size_range(fit.range.clone())
         .show_separator_line(false)
         .frame(
-            Frame::new()
-                .fill(palette.panel)
+            super::studio_panel(app,palette.panel)
                 .inner_margin(Margin::symmetric(12, 12)),
         );
     let response = panel.show(ui, |ui| {
+        super::glass_surface(app,ui,ui.max_rect().expand(12.));
         let window_controls = super::window_controls_reservation(
             ui.ctx(),
             app.show_queue_panel,

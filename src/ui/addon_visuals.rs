@@ -192,7 +192,7 @@ fn effect_selector(
         .height(420.)
         .show_ui(ui, |ui| {
             for effect in crate::visualizers::available(preferences) {
-                if effect.style == 12 {
+                if matches!(effect.style, 12 | 16) {
                     ui.separator();
                 }
                 if ui

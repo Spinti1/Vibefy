@@ -133,7 +133,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 }));
             }
         }
-        let radius = if hero.round { cover_size / 2.0 } else { 6.0 };
+        let radius = if hero.round { cover_size / 2.0 } else { app.settings.button_finish.layout().cover_radius };
         widgets::paint_shadow(ui, &palette, rect, radius);
         if hero.liked {
             super::sidebar::liked_cover(ui, rect, radius);
@@ -791,7 +791,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let row_height = if thin {
         theme::THIN_ROW_HEIGHT
     } else {
-        theme::ROW_HEIGHT
+        theme::studio::Finish::current(ui).layout().row_height
     };
 
     let finite = table

@@ -359,9 +359,7 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
                 });
                 let palette = &app.palette;
                 let accent = palette.accent;
-                ui.painter().rect_filled(
-                    rect,
-                    10.0,
+                theme::studio::tile(ui, rect, 10.0, app.palette.accent,
                     if click.hovered() {
                         palette.surface_hover
                     } else if key == "all" {
@@ -475,9 +473,7 @@ fn juice_playlists(app: &mut App, ui: &mut egui::Ui, all: &[Tile]) {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &p.title)
                 });
                 if ui.is_rect_visible(rect) {
-                    ui.painter().rect_filled(
-                        rect,
-                        8.0,
+                    theme::studio::tile(ui, rect, 8.0, app.palette.accent,
                         if response.hovered() {
                             app.palette.surface_hover
                         } else {
@@ -735,8 +731,15 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &mut [Tile], group: &'s
                     } else {
                         palette.surface
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-                    let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
+                    let glass = app.settings.button_finish == theme::studio::Finish::Glass;
+                    let cover_radius = if glass { 10. } else { 6. };
+                    let inset = if glass { 6. } else { 0. };
+                    if glass {
+                        theme::studio::lens(ui, rect, 16., fill, fill.lerp_to_gamma(palette.accent, if hovered { 0.18 } else { 0.06 }));
+                    } else {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    }
+                    let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT)).shrink(inset);
                     if image.is_none()
                         && uri
                             .as_deref()
@@ -744,14 +747,14 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui, tiles: &mut [Tile], group: &'s
                     {
                         crate::recommendations::paint_mix(ui, cover, name);
                     } else if *liked {
-                        super::sidebar::liked_cover(ui, cover, 6.0);
+                        super::sidebar::liked_cover(ui, cover, cover_radius);
                     } else {
                         widgets::paint_cover(
                             ui,
                             &palette,
                             image.as_deref(),
                             cover,
-                            6.0,
+                            cover_radius,
                             Icon::Music,
                             Some(app.backend.art()),
                         );

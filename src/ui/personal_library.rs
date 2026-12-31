@@ -66,9 +66,11 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn home_row(app: &mut App, ui: &mut egui::Ui, cards: &[(u8, f32)], order: [u8; 3]) {
+    let glass = app.settings.button_finish == theme::studio::Finish::Glass;
+    let panel = app.palette.panel;
     let frame = egui::Frame::new()
-        .fill(app.palette.panel)
-        .stroke(egui::Stroke::new(1.0, app.palette.outline))
+        .fill(if glass { panel.gamma_multiply(0.61) } else { panel })
+        .stroke(egui::Stroke::new(1.0, if glass { app.palette.text.gamma_multiply(0.22) } else { app.palette.outline }))
         .corner_radius(16)
         .inner_margin(16);
     let width =
@@ -368,6 +370,17 @@ fn service_button(
     width: f32,
 ) -> egui::Response {
     let tint = menu_icon_color(p, icon);
+    if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+        let text = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(13.), p.text);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width.max(text.size().x + 46.), 30.), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+        let base = if response.hovered() { p.surface_hover } else { p.surface };
+        theme::studio::lens(ui, rect, 15., base, base.lerp_to_gamma(tint, 0.12));
+        let left = rect.center().x - (text.size().x + 22.) * 0.5;
+        icon.image(tint, 16.).paint_at(ui, egui::Rect::from_center_size(egui::pos2(left+8.,rect.center().y), egui::Vec2::splat(16.)));
+        ui.painter().galley(egui::pos2(left+22.,rect.center().y-text.size().y*0.5), text, p.text);
+        return response;
+    }
     ui.add(
         egui::Button::image_and_text(
             icon.image(tint, 16.0),
@@ -1181,7 +1194,11 @@ fn dialog_button(
         } else {
             p.surface
         };
-        ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, fill);
+        if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+            theme::studio::lens(ui, rect, MENU_CONTROL_RADIUS as f32, fill, fill.lerp_to_gamma(p.accent, 0.08));
+        } else {
+            ui.painter().rect_filled(rect, MENU_CONTROL_RADIUS, fill);
+        }
         if !primary || !enabled {
             ui.painter().rect_stroke(
                 rect,

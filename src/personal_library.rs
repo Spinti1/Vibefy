@@ -952,6 +952,46 @@ fn forget_deleted_copy(journal: &mut Journal, manual: bool) -> Result<()> {
     // Retain matches so recreation does not search for every song again.
     Ok(())
 }
+// Only retry read-only searches. Never repeat a YouTube mutation blindly.
+async fn retry_lookup<T, F: FnMut() -> Fut, Fut: std::future::Future<Output = Result<T>>>(
+    mut lookup: F,
+) -> Result<T> {
+    use std::time::Duration;
+    let attempt = || Duration::from_secs(12);
+    match tokio::time::timeout(attempt(), lookup()).await {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(err))
+            if matches!(
+                err.downcast_ref::<crate::music_session::Failure>(),
+                Some(crate::music_session::Failure::RateLimited(_))
+            ) =>
+        {
+            return Err(err);
+        }
+        _ => {}
+    }
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    tokio::time::timeout(attempt(), lookup()).await?
+}
+
+fn keep_lookup(
+    journal: &mut Journal,
+    result: Result<(String, Option<LocalTrack>)>,
+    failed: &mut usize,
+) -> bool {
+    match result {
+        Ok((uri, Some(track))) => {
+            journal.matches.insert(uri, track);
+            true
+        }
+        Ok((_, None)) => false,
+        Err(_) => {
+            *failed += 1;
+            false
+        }
+    }
+}
+
 async fn sync(
     session: &Session,
     context: &ContextData,
@@ -1119,6 +1159,8 @@ async fn sync(
     let mut desired = Vec::new();
     let mut missing = 0;
     let mut checked = HashSet::new();
+    let mut failed = 0usize;
+    let mut failed_batches = 0usize;
     let mut imported = Vec::new();
     for (batch, tracks) in collection.tracks.chunks(3).enumerate() {
         (context.progress)(format!(
@@ -1128,6 +1170,7 @@ async fn sync(
             collection.tracks.len()
         ));
         let mut jobs = tokio::task::JoinSet::new();
+        let mut changed = false;
         for track in tracks {
             if track.uri.starts_with("vibefy:youtube:")
                 || journal.matches.contains_key(&track.uri)
@@ -1135,65 +1178,95 @@ async fn sync(
             {
                 continue;
             }
+            if let Some(key) = track.uri.strip_prefix("spotify:track:")
+                && let Some(m) = context
+                    .recording_cache
+                    .as_ref()
+                    .and_then(|cache| cache.get_match(key))
+                && crate::addons::valid_video_id(&m.youtube_id)
+                && m.matches_track(track)
+            {
+                let mut matched = track.clone();
+                matched.uri = format!("vibefy:youtube:{}", m.youtube_id);
+                journal.matches.insert(track.uri.clone(), matched);
+                changed = true;
+                continue;
+            }
+            if failed_batches >= 3 {
+                failed += 1;
+                continue;
+            }
             let track = track.clone();
             let http = context.http.clone();
             jobs.spawn(async move {
-                let search = crate::music::Client::new(http);
-                let query = format!("{} {}", track.title, track.artist_names());
-                let orders = crate::recording_match::catalogue_queries(
-                    &crate::player::recording_reference(&track),
-                );
-                // The normal Search page also fetches clips and artwork.
-                // Only pay that cost if the songs shelf cannot identify the track.
-                for words in &orders {
-                    let Ok(songs) = search.playback_songs(words).await else {
-                        break;
-                    };
-                    if let Some(found) = crate::playlist_tools::choose_recording(&track, &songs) {
-                        return Ok((track.uri, Some(found)));
-                    }
-                }
-                let primary_query = orders.last().unwrap_or(&query);
-                let mut matched = None;
-                let mut failure = None;
-                let mut succeeded = false;
-                let mut queries = vec![(&query, crate::music::Filter::All)];
-                if primary_query != &query {
-                    queries.push((&query, crate::music::Filter::Songs));
-                    queries.push((primary_query, crate::music::Filter::All));
-                }
-                for (words, filter) in queries {
-                    let results = match search.search(words, filter, None).await {
-                        Ok(results) => results,
-                        Err(error) => {
-                            failure = Some(error);
-                            continue;
+                retry_lookup(|| async {
+                    let search = crate::music::Client::new(http.clone());
+                    let query = format!("{} {}", track.title, track.artist_names());
+                    let orders = crate::recording_match::catalogue_queries(
+                        &crate::player::recording_reference(&track),
+                    );
+                    // The normal Search page also fetches clips and artwork.
+                    // Only pay that cost if the songs shelf cannot identify the track.
+                    for words in &orders {
+                        let Ok(songs) = search.playback_songs(words).await else {
+                            break;
+                        };
+                        if let Some(found) = crate::playlist_tools::choose_recording(&track, &songs)
+                        {
+                            return Ok((track.uri.clone(), Some(found)));
                         }
-                    };
-                    succeeded = true;
-                    let candidates = results
-                        .entries
-                        .into_iter()
-                        .filter_map(|e| e.track)
-                        .collect::<Vec<_>>();
-                    matched = crate::playlist_tools::choose_recording(&track, &candidates);
-                    if matched.is_some() {
-                        break;
                     }
-                }
-                if !succeeded && let Some(error) = failure {
-                    return Err(error);
-                }
-                Ok::<_, anyhow::Error>((track.uri, matched))
+                    let primary_query = orders.last().unwrap_or(&query);
+                    let mut matched = None;
+                    let mut failure = None;
+                    let mut succeeded = false;
+                    let mut queries = vec![(&query, crate::music::Filter::All)];
+                    if primary_query != &query {
+                        queries.push((&query, crate::music::Filter::Songs));
+                        queries.push((primary_query, crate::music::Filter::All));
+                    }
+                    for (words, filter) in queries {
+                        let results = match search.search(words, filter, None).await {
+                            Ok(results) => results,
+                            Err(error) => {
+                                failure = Some(error);
+                                continue;
+                            }
+                        };
+                        succeeded = true;
+                        let candidates = results
+                            .entries
+                            .into_iter()
+                            .filter_map(|e| e.track)
+                            .collect::<Vec<_>>();
+                        matched = crate::playlist_tools::choose_recording(&track, &candidates);
+                        if matched.is_some() {
+                            break;
+                        }
+                    }
+                    if !succeeded && let Some(error) = failure {
+                        return Err(error);
+                    }
+                    Ok::<_, anyhow::Error>((track.uri.clone(), matched))
+                })
+                .await
             });
         }
-        let mut changed = false;
+        let started = jobs.len();
+        let before = failed;
         while let Some(result) = jobs.join_next().await {
-            let (uri, matched) = result??;
-            if let Some(track) = matched {
-                journal.matches.insert(uri, track);
-                changed = true;
-            }
+            changed |= keep_lookup(
+                journal,
+                result.unwrap_or_else(|e| Err(e.into())),
+                &mut failed,
+            );
+        }
+        if started > 0 {
+            failed_batches = if failed - before == started {
+                failed_batches + 1
+            } else {
+                0
+            };
         }
         if changed {
             write(path, journal).await?;
@@ -1229,15 +1302,19 @@ async fn sync(
         "Updating YouTube copy · {} matched songs",
         desired.len()
     ));
+    ensure!(
+        !desired.is_empty() || collection.tracks.is_empty(),
+        "No confirmed recordings yet. Your YouTube copy was left unchanged. Retry Save to YouTube."
+    );
     session
         .sync_managed(&context.proxy, &journal.remote, &marker, &desired)
         .await?;
     journal.report = Report {
         retry_at: 0,
         remote: journal.remote.clone(),
-        fingerprint: fingerprint(collection),
+        fingerprint: if failed==0 {fingerprint(collection)}else{String::new()},
         missing,
-        message: None,
+        message: (failed>0).then(||format!("{} unique songs confirmed on YouTube. {missing} entries pending, including {failed} interrupted searches. Save again to resume.",desired.len())),
     };
     write(path, journal).await
 }
@@ -1249,6 +1326,36 @@ pub fn decode_backup(bytes: &[u8]) -> Result<Vec<Collection>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn interrupted_lookup_keeps_sibling_matches_and_retries_reads_only() {
+        let mut calls = 0;
+        let found = retry_lookup(|| {
+            calls += 1;
+            std::future::ready(if calls == 1 {
+                Err(anyhow::anyhow!("connection failed"))
+            } else {
+                Ok(("a".to_owned(), Some(LocalTrack::default())))
+            })
+        })
+        .await;
+        assert_eq!(calls, 2);
+        let mut journal = Journal::default();
+        let mut failed = 0;
+        assert!(!keep_lookup(
+            &mut journal,
+            Err(anyhow::anyhow!("connection failed")),
+            &mut failed
+        ));
+        assert!(keep_lookup(&mut journal, found, &mut failed));
+        assert!(!keep_lookup(
+            &mut journal,
+            Ok(("b".into(), None)),
+            &mut failed
+        ));
+        assert_eq!(failed, 1);
+        assert!(journal.matches.contains_key("a"));
+    }
+
     #[tokio::test]
     async fn import_match_restores_an_existing_backup_without_network() {
         let base = std::env::temp_dir().join(format!("vibefy-journal-{}", rand::random::<u64>()));

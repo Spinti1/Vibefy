@@ -10,6 +10,7 @@ use std::borrow::Cow;
 
 /// A palette file from the themes directory.
 pub type CustomTheme = fastframe_theme::CustomTheme<Palette>;
+pub mod studio;
 /// The palette files, and the Omarchy palette where the desktop has one.
 pub type Catalog = fastframe_theme::Catalog<Palette>;
 
@@ -184,6 +185,9 @@ pub fn catalog_detail(
     locale: Locale,
     selected: Option<&str>,
 ) -> Cow<'static, str> {
+    if selected.and_then(studio::find).is_some() {
+        return Cow::Borrowed("Vibefy Studio");
+    }
     status_detail(catalog.status(selected), locale)
 }
 
@@ -603,6 +607,12 @@ pub fn icon_button(
         } else {
             1.0
         };
+        if studio::Finish::current(ui) == studio::Finish::Glass {
+            let base = ui.visuals().widgets.inactive.bg_fill.to_opaque();
+            let fill = base.lerp_to_gamma(tint, if response.hovered() { 0.21 } else { 0.055 });
+            let face = rect.shrink(if scale < 1. { 2. } else { 0.5 });
+            studio::lens(ui, face, face.height() * 0.5, fill, base);
+        }
         paint_icon(ui, icon, rect, size * scale, tint);
     }
     focus_ring(ui, &response);
@@ -791,10 +801,10 @@ pub fn circle_button(
                 )
             };
             let inflated_rect = rect.expand((grow - 1.0) * diameter * 0.5);
-            paint_pill_gradient(ui.painter(), inflated_rect, left, right);
+            studio::Finish::current(ui).paint(ui, inflated_rect, left, right);
         } else {
             let fill = if hovered { fill_hover } else { fill };
-            ui.painter().circle_filled(rect.center(), radius, fill);
+            studio::disc(ui, rect.center(), radius, fill);
         }
         let icon_size = diameter * 0.46;
         let offset = play_glyph_offset(icon, icon_size);
@@ -856,8 +866,9 @@ pub fn circle_spinner(
 /// A pill-shaped text button: filled for the primary action, outlined otherwise.
 pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: bool) -> Response {
     let font = semibold(13.0);
+    let active_colors = studio::control_colors(ui);
     let color = if primary {
-        Color32::from_rgb(9, 27, 30)
+        active_colors.map_or(palette.on_accent, |c| c[1])
     } else {
         palette.text
     };
@@ -870,21 +881,23 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
     });
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
-        let radius = rect.height() / 2.0;
+        let finish = studio::Finish::current(ui);
+        let radius = finish.radius(rect);
         if primary {
-            let (left, right) = if hovered {
-                (
-                    Color32::from_rgb(105, 255, 195),
-                    Color32::from_rgb(50, 235, 255),
-                )
+            let base = active_colors.map_or(palette.accent, |c| c[0]);
+            let fill = if hovered {
+                active_colors.map_or(palette.accent_hover, |_| {
+                    base.lerp_to_gamma(palette.text, 0.1)
+                })
             } else {
-                (
-                    Color32::from_rgb(65, 248, 170),
-                    Color32::from_rgb(0, 210, 245),
-                )
+                base
             };
-            paint_pill_gradient(ui.painter(), rect, left, right);
+            finish.paint(ui, rect, fill, fill.lerp_to_gamma(palette.text, 0.09));
         } else {
+            if finish == studio::Finish::Glass {
+                let fill = if hovered { palette.surface_hover } else { palette.surface };
+                finish.paint(ui, rect, fill, fill.lerp_to_gamma(palette.accent, 0.08));
+            }
             let stroke_color = if hovered { palette.text } else { palette.dim };
             ui.painter().rect_stroke(
                 rect,
@@ -938,8 +951,9 @@ fn soft_button_inner(
     dismissible: bool,
 ) -> (Response, bool) {
     let font = medium(13.0);
+    let active_colors = studio::control_colors(ui);
     let color = if active {
-        Color32::from_rgb(9, 27, 30)
+        active_colors.map_or(palette.on_accent, |c| c[1])
     } else {
         palette.text
     };
@@ -978,30 +992,28 @@ fn soft_button_inner(
         .is_some_and(|dismiss| dismiss.hovered() || dismiss.has_focus());
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() || over_dismiss;
-        let fill = if active {
-            palette.text
-        } else if hovered {
+        let lift = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("edge"), hovered, 0.13);
+        let fill = if hovered {
             palette.surface_hover
         } else {
             palette.surface
         };
+        let finish = studio::Finish::current(ui);
         if active {
-            paint_pill_gradient(
-                ui.painter(),
-                rect,
-                Color32::from_rgb(65, 248, 170),
-                Color32::from_rgb(0, 210, 245),
-            );
+            let bg = active_colors.map_or(palette.accent, |c| c[0]);
+            finish.paint(ui, rect, bg, bg.lerp_to_gamma(palette.text, lift * 0.1));
         } else {
-            paint_pill_gradient(
-                ui.painter(),
+            finish.paint(
+                ui,
                 rect,
                 fill,
-                fill.lerp_to_gamma(palette.accent, if hovered { 0.12 } else { 0.04 }),
+                fill.lerp_to_gamma(palette.accent, 0.04 + lift * 0.14),
             );
             ui.painter().rect_stroke(
                 rect,
-                rect.height() / 2.0,
+                finish.radius(rect),
                 Stroke::new(
                     1.0,
                     if hovered {

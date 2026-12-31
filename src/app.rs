@@ -5070,6 +5070,7 @@ impl App {
                 Palette::light()
             }
         });
+        let palette=self.settings.studio_colors.map(theme::studio::palette).unwrap_or(palette);
         if self.applied_dark != Some(dark) || self.palette != palette {
             // The first colours need no reveal, and the mini player's window
             // is drawn by its skin.
@@ -13452,6 +13453,7 @@ impl App {
             }
             Action::SetTheme(choice) => {
                 self.settings.theme = choice;
+                self.settings.studio_colors=None;
                 self.settings.custom_theme = None;
                 self.settings.custom_theme_cache = None;
                 self.mark_settings_dirty();
@@ -13465,8 +13467,14 @@ impl App {
                 ctx.request_repaint();
             }
             Action::SetCustomTheme(filename) => {
-                if let Some(theme) = self.custom_themes.find(&filename) {
-                    self.settings.custom_theme_cache = Some(theme.clone());
+                if let Some(theme) = self.custom_themes.find(&filename).cloned()
+                    .or_else(|| theme::studio::find(&filename))
+                {
+                    if filename == "Vibefy - From the song.json" {
+                        self.settings.accent_from_art = true;
+                    }
+                    self.settings.studio_colors=None;
+                    self.settings.custom_theme_cache = Some(theme);
                     self.settings.custom_theme = Some(filename);
                     self.mark_settings_dirty();
                     ctx.set_theme(self.theme_preference());
@@ -14556,6 +14564,8 @@ impl App {
         self.pixels_per_point = ctx.pixels_per_point();
         self.refresh_frame_now();
         self.apply_theme(ctx);
+        self.settings.button_finish.install(ctx);
+        theme::studio::controls(ctx,self.settings.studio_colors.as_ref().or_else(||theme::studio::tokens(self.settings.custom_theme.as_deref())));
         let autoscroll_on = crate::autoscroll::enabled(self.settings.middle_click_autoscroll);
         self.autoscroll.begin(ctx, autoscroll_on);
         if self.autoscroll.active() {

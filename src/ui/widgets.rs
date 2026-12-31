@@ -400,9 +400,11 @@ pub fn virtual_wrapped_cards(
     if count == 0 {
         return;
     }
-    let spacing = CARD_GAP / 2.0;
-    let row_width = ui.available_width().max(CARD_WIDTH);
-    let cards_per_row = ((row_width + spacing) / (CARD_WIDTH + spacing))
+    let layout = theme::studio::Finish::current(ui).layout();
+    let spacing = layout.cover_space / 2.0;
+    let card_width = layout.cover_size + 24.;
+    let row_width = ui.available_width().max(card_width);
+    let cards_per_row = ((row_width + spacing) / (card_width + spacing))
         .floor()
         .max(1.0) as usize;
     let row_count = count.div_ceil(cards_per_row);
@@ -1596,7 +1598,7 @@ fn track_row_contents(
     } else if row.compact {
         theme::COMPACT_ROW_HEIGHT
     } else {
-        theme::ROW_HEIGHT
+        theme::studio::Finish::current(ui).layout().row_height
     };
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, row_height), Sense::click_and_drag());
@@ -1771,7 +1773,7 @@ fn track_row_contents(
                 &palette,
                 artwork.as_deref(),
                 cover_rect,
-                4.0,
+                app.settings.button_finish.layout().cover_radius,
                 if row.item.is_track() {
                     Icon::Music
                 } else {
@@ -2723,7 +2725,7 @@ pub fn card_row_height(ui: &mut Ui) -> f32 {
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let image_size = theme::studio::Finish::current(ui).layout().cover_size;
     let title_font = theme::semibold(14.0);
     let subtitle_font = theme::regular(12.5);
     let (title_row, subtitle_row) = ui.fonts_mut(|fonts| {
@@ -2754,7 +2756,7 @@ pub fn card(
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let image_size = theme::studio::Finish::current(ui).layout().cover_size;
     let text_width = image_size;
     let title_font = theme::semibold(14.0);
     let subtitle_font = theme::regular(12.5);
@@ -2770,7 +2772,8 @@ pub fn card(
     });
     let height =
         PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
-    let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(image_size + PAD * 2., height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -2794,7 +2797,11 @@ pub fn card(
             );
         }
         let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
-        let radius = if circular { image_size / 2.0 } else { 6.0 };
+        let radius = if circular {
+            image_size / 2.0
+        } else {
+            app.settings.button_finish.layout().cover_radius
+        };
         paint_shadow(ui, &palette, image_rect, radius);
         paint_cover(
             ui,
@@ -2908,7 +2915,8 @@ fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
         egui::Vec2b::new(true, false),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CARD_GAP / 2.0;
+                ui.spacing_mut().item_spacing.x =
+                    theme::studio::Finish::current(ui).layout().cover_space / 2.0;
                 add_contents(ui);
             });
         },
@@ -2919,7 +2927,10 @@ fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
 /// A wrapping grid of cards.
 pub fn grid(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(CARD_GAP / 2.0, CARD_GAP);
+        ui.spacing_mut().item_spacing = vec2(
+            theme::studio::Finish::current(ui).layout().cover_space / 2.0,
+            CARD_GAP,
+        );
         add_contents(ui);
     });
 }
@@ -2981,9 +2992,11 @@ pub fn skeleton_rows(ui: &mut Ui, palette: &Palette, locale: Locale, count: usiz
 pub fn skeleton_cards(ui: &mut Ui, palette: &Palette, locale: Locale, count: usize, round: bool) {
     let fill = skeleton_fill(palette);
     const PAD: f32 = 12.0;
-    let height = PAD + CARD_ART + 10.0 + 14.0 + 6.0 + 10.0 + PAD;
+    let layout = theme::studio::Finish::current(ui).layout();
+    let height = PAD + layout.cover_size + 10.0 + 14.0 + 6.0 + 10.0 + PAD;
     for index in 0..count {
-        let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(layout.cover_size + 24., height), Sense::hover());
         if index == 0 {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -2997,17 +3010,21 @@ pub fn skeleton_cards(ui: &mut Ui, palette: &Palette, locale: Locale, count: usi
             continue;
         }
         let painter = ui.painter();
-        let art = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(CARD_ART));
-        let radius = if round { CARD_ART / 2.0 } else { 6.0 };
+        let art = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(layout.cover_size));
+        let radius = if round {
+            layout.cover_size / 2.0
+        } else {
+            layout.cover_radius
+        };
         painter.rect_filled(art, CornerRadius::same(radius as u8), fill);
         let title = Rect::from_min_size(
             pos2(art.left(), art.bottom() + 12.0),
-            vec2(CARD_ART * skeleton_share(index, 0), 12.0),
+            vec2(layout.cover_size * skeleton_share(index, 0), 12.0),
         );
         painter.rect_filled(title, CornerRadius::same(4), fill);
         let subtitle = Rect::from_min_size(
             pos2(art.left(), title.bottom() + 8.0),
-            vec2(CARD_ART * skeleton_share(index, 1), 9.0),
+            vec2(layout.cover_size * skeleton_share(index, 1), 9.0),
         );
         painter.rect_filled(subtitle, CornerRadius::same(4), fill);
     }
@@ -3348,7 +3365,11 @@ pub fn search_field(
     } else {
         palette.surface
     };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+        theme::studio::lens(ui, rect, height * 0.5, fill, fill.lerp_to_gamma(palette.accent, 0.075));
+    } else {
+        ui.painter().rect_filled(rect, height / 2.0, fill);
+    }
     if has_focus {
         ui.painter().rect_stroke(
             rect,

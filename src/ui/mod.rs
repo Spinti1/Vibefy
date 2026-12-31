@@ -76,7 +76,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
-    let original = music_background::tint(app, ctx);
+    let mut original = music_background::tint(app, ctx);
+    if app.settings.custom_theme.as_deref() == Some("Vibefy - From the song.json")
+        && let Some(color) = app.now_playing_tint()
+    {
+        original.get_or_insert(app.palette);
+        let shade = ambient_color(ui, Id::new("studio-song-hue"), color);
+        app.palette.window = app.palette.window.lerp_to_gamma(shade, 0.19);
+        app.palette.panel = app.palette.panel.lerp_to_gamma(shade, 0.23);
+        app.palette.surface = app.palette.surface.lerp_to_gamma(shade, 0.28);
+        app.palette.accent = shade.lerp_to_gamma(app.palette.text, 0.4);
+    }
+    if !app.addons.fullscreen && !app.spicy.open && app.lyrics_fullscreen.is_none() {
+        studio_backdrop(app, ui);
+    }
     player_bar::show(app, ui);
     if app.show_queue_panel && (app.addons.fullscreen || app.spicy.open) {
         queue::side_panel(app, ui);
@@ -355,13 +368,244 @@ fn page_progress(ui: &egui::Ui, page: Id) -> f32 {
     1. - (1. - t).powi(4)
 }
 
+// The only transparent pixels are outside the restored window's rounded edges.
+// Sample the same blurred artwork through the curved lip of every pane.
+fn glass_path(rect: Rect, radius: f32, mut point: impl FnMut(egui::Pos2, egui::Vec2)) {
+    let radius = radius.min(rect.width().min(rect.height()) * 0.5).max(0.);
+    let inner = rect.shrink(radius);
+    for (corner, center) in [
+        inner.right_bottom(),
+        inner.left_bottom(),
+        inner.left_top(),
+        inner.right_top(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for step in 0..=10 {
+            let a = (corner as f32 + step as f32 / 10.) * std::f32::consts::FRAC_PI_2;
+            let n = vec2(a.cos(), a.sin());
+            point(center + radius * n, n);
+        }
+    }
+}
+
+fn studio_backdrop(app: &mut App, ui: &egui::Ui) {
+    let layout = app.settings.button_finish.layout();
+    if layout.gap == 0. {
+        return;
+    }
+    let rect = ui.max_rect();
+    if !rect.is_positive() {
+        return;
+    }
+    let restored = cfg!(windows)
+        && !ui.ctx().input(|i| {
+            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+        });
+    let radius = if restored {
+        layout.radius + layout.gap * 0.5
+    } else {
+        0.
+    };
+    let p = ui.painter();
+    let base = app.palette.window.to_opaque();
+    p.rect_filled(rect, radius, base);
+    // Fetch once, even with lyrics and queue visible at the same time.
+    let uri = app.now_playing().and_then(|n| n.art_url.or(n.art_small));
+    let texture = app
+        .lyrics_backdrop
+        .texture_with_blur(ui.ctx(), app.backend.art(), uri.as_deref(), layout.blur)
+        .map(|texture| (texture.id(), texture.aspect_ratio()));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(Id::new("studio-cover-sample"), texture));
+    // A continuous field beneath all panels, including when artwork is absent.
+    let palette = &app.palette;
+    let art = app.now_playing_tint().unwrap_or(palette.accent);
+    let tint = palette.accent.lerp_to_gamma(art, 0.32);
+    let glow = if palette.tint.a() > 0 {
+        palette.tint.to_opaque()
+    } else {
+        palette.secondary
+    };
+    let body = rect.shrink(1.);
+    let r = (radius - 1.).max(0.);
+    let mut mesh = egui::Mesh::default();
+    for row in 0..=36 {
+        let v = (1. - (row as f32 * std::f32::consts::PI / 36.).cos()) * 0.5;
+        let y = v * body.height();
+        let dy = (r - y.min(body.height() - y)).max(0.);
+        let edge = r - (r * r - dy * dy).max(0.).sqrt();
+        for col in 0..=48 {
+            let u = col as f32 / 48.;
+            let pos = egui::pos2(
+                body.left() + edge + u * (body.width() - edge * 2.),
+                body.top() + y,
+            );
+            let pool = |x: f32, y: f32, scale: f32| {
+                1. / (1. + scale * ((u - x).powi(2) + (v - y).powi(2)))
+            };
+            let intensity = if palette.dark { 0.54 } else { 0.48 };
+            let color = base
+                .lerp_to_gamma(tint.to_opaque(), intensity * pool(0.13, 0.11, 18.))
+                .lerp_to_gamma(glow, intensity * pool(0.86, 0.27, 17.))
+                .lerp_to_gamma(
+                    palette.surface_active.to_opaque(),
+                    0.53 * pool(0.58, 0.99, 23.),
+                );
+            mesh.colored_vertex(pos, color);
+            if col > 0 && row > 0 {
+                let k = mesh.vertices.len() as u32 - 1;
+                mesh.add_triangle(k - 50, k - 49, k);
+                mesh.add_triangle(k - 50, k, k - 1);
+            }
+        }
+    }
+    p.add(mesh);
+}
+
+// Keep scrolled content and rectangular artwork inside the rounded lip.
+fn glass_inset(radius: f32) -> f32 {
+    (radius * (1. - std::f32::consts::FRAC_1_SQRT_2)).ceil() + 1.
+}
+
+fn glass_surface(app: &App, ui: &mut egui::Ui, rect: Rect) {
+    if app.settings.button_finish != theme::studio::Finish::Glass
+        || app.addons.fullscreen
+        || app.spicy.open
+        || app.lyrics_fullscreen.is_some()
+        || rect.width().min(rect.height()) < 32.
+    {
+        return;
+    }
+    let glass = app.settings.glass();
+    let radius = (app.settings.button_finish.layout().radius - 1.)
+        .min(rect.width().min(rect.height()) * 0.5);
+    let view = ui.ctx().content_rect();
+    let tex = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<(egui::TextureId, f32)>>(Id::new("studio-cover-sample")))
+        .flatten();
+    let mut image = egui::Mesh::default();
+    let mut shine = egui::Mesh::default();
+    let cursor = ui.ctx().pointer_hover_pos().unwrap_or(rect.left_top());
+    let highlight = app.palette.accent.lerp_to_gamma(Color32::WHITE, 0.73);
+    let mut stride = 0;
+    for (ring, (depth, bend, opacity)) in [
+        (0., 12., 0.38),
+        (1.2, 8., 0.15),
+        (4., 2., 0.035),
+        (11., 0., 0.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        glass_path(rect.shrink(depth), radius - depth, |pos, n| {
+            let intensity = (0.5 + 0.5 * n.dot(vec2(0.55, 0.83))).clamp(0., 1.);
+            let specular = (1. - intensity).powi(3) + 0.48 * intensity.powi(5);
+            let alpha = opacity * glass.light * (0.14 + specular);
+            let proximity = 1. / (1. + pos.distance_sq(cursor) / 48000.);
+            shine.colored_vertex(
+                pos,
+                highlight.gamma_multiply((alpha + opacity * proximity * 0.7).min(1.)),
+            );
+            if let Some(texture) = tex {
+                image.texture_id = texture.0;
+                let aspect = view.aspect_ratio() / texture.1;
+                let scale = vec2(aspect.min(1.), (1. / aspect).min(1.));
+                let offset = (pos - view.center() - n * bend * glass.refraction) / view.size();
+                image.vertices.push(egui::epaint::Vertex {
+                    pos,
+                    uv: egui::pos2(0.5, 0.5) + offset * scale,
+                    color: Color32::from_white_alpha(if ring < 2 {
+                        85
+                    } else if app.palette.dark {
+                        30
+                    } else {
+                        22
+                    }),
+                });
+            }
+        });
+        if ring == 0 {
+            stride = shine.vertices.len() as u32;
+            continue;
+        }
+        let start = ring as u32 * stride;
+        for i in 0..stride {
+            let a = start + i;
+            let b = start + (i + 1) % stride;
+            shine.add_triangle(a - stride, b - stride, a);
+            shine.add_triangle(a, b - stride, b);
+        }
+    }
+    let p = ui.painter().with_clip_rect(rect);
+    // The scroller may over-report its content size. Draw the base at the
+    // same bounds as the lens instead of expanding a frame to that size.
+    let alpha = glass.tint + if app.palette.dark { 0.35 } else { 0.47 };
+    p.rect_filled(rect, radius, app.palette.panel.gamma_multiply(alpha));
+    if tex.is_some() {
+        image.indices.clone_from(&shine.indices);
+        let start = image.vertices.len() as u32 - stride;
+        for i in 1..stride - 1 {
+            image.add_triangle(start, start + i, start + i + 1);
+        }
+        p.add(image);
+    }
+    p.add(shine);
+    p.rect_stroke(rect, radius, Stroke::new(1., highlight.gamma_multiply(0.22)), egui::StrokeKind::Inside);
+    ui.shrink_clip_rect(rect.shrink(glass_inset(radius)));
+}
+
+#[test]
+fn studio_rounded_edges_are_symmetric_and_bounded() {
+    for size in [vec2(320., 64.), vec2(800., 620.), vec2(36., 36.)] {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut points = Vec::new();
+        glass_path(rect, 26., |p, _| points.push(p));
+        let radius = 26_f32.min(size.x.min(size.y) * 0.5);
+        let safe = rect.shrink(glass_inset(radius));
+        assert!(safe.left_top().distance(rect.left_top() + egui::Vec2::splat(radius)) < radius);
+        assert_eq!(points.len(), 44);
+        for i in 0..22 {
+            assert!(rect.expand(0.001).contains(points[i]));
+            assert!(
+                (points[i] - rect.center() + (points[i + 22] - rect.center())).length() < 0.001
+            );
+        }
+    }
+}
+
+fn studio_panel(app: &App, fill: egui::Color32) -> Frame {
+    let l = app.settings.button_finish.layout();
+    if l.gap == 0. {
+        return Frame::new().fill(fill);
+    }
+    let g = app.settings.glass();
+    let opaque =
+        app.addons.fullscreen || app.spicy.open || app.lyrics_fullscreen.is_some() || l.blur == 0.;
+    if !opaque {
+        return Frame::new().outer_margin(l.gap * 0.5).inner_margin(0.).stroke(Stroke::new(1., Color32::TRANSPARENT));
+    }
+    Frame::new()
+        .fill(fill)
+        .outer_margin(l.gap * 0.5)
+        .corner_radius(l.radius)
+        .stroke(egui::Stroke::new(
+            1.,
+            app.palette.outline.blend(egui::Color32::from_white_alpha(
+                (g.light.clamp(0., 2.) * 26.) as u8,
+            )),
+        ))
+}
 fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tint = page_tint(app);
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(studio_panel(app, palette.window).inner_margin(if app.settings.button_finish == theme::studio::Finish::Glass { 9 } else { 0 }))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            glass_surface(app, ui, rect.expand(9.));
             let page = app.page().clone();
             let overview = matches!(
                 page,
@@ -390,7 +634,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                     blend(palette.window, art, if palette.dark { 0.19 } else { 0.10 })
                 }),
             );
-            if surface != palette.window {
+            if surface != palette.window && app.settings.button_finish.layout().blur == 0. {
                 let secondary = app
                     .now_playing_palette()
                     .and_then(|colors| colors.get(1))
@@ -417,7 +661,9 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 .ctx()
                 .data(|data| data.get_temp::<f32>(scrolled_id))
                 .unwrap_or(0.0);
-            if let Some((top, bottom)) = header_wash(&palette, overview, tint) {
+            if app.settings.button_finish.layout().blur == 0.
+                && let Some((top, bottom)) = header_wash(&palette, overview, tint)
+            {
                 let top = if tint.is_some() {
                     ambient_color(ui, Id::new("cover-header"), top)
                 } else {
@@ -774,7 +1020,106 @@ fn caption_buttons(ui: &mut egui::Ui, palette: &theme::Palette, locale: crate::i
         restore: &restore,
         close: &close,
     };
-    fastframe_titlebar::controls(ui, &style, &labels);
+    if !cfg!(windows) || !fastframe_titlebar::visible(ui.ctx()) {
+        fastframe_titlebar::controls(ui, &style, &labels);
+        return;
+    }
+    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+    egui::Area::new(Id::new("vibefy-caption"))
+        .anchor(Align2::RIGHT_TOP, vec2(-10., 10.))
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.horizontal(|ui| {
+                for (i, (name, command)) in [
+                    (labels.minimize, egui::ViewportCommand::Minimized(true)),
+                    (
+                        if maximized {
+                            labels.restore
+                        } else {
+                            labels.maximize
+                        },
+                        egui::ViewportCommand::Maximized(!maximized),
+                    ),
+                    (labels.close, egui::ViewportCommand::Close),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(32., 32.), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+                    });
+                    let active = response.hovered() || response.has_focus();
+                    let p = ui.painter();
+                    let c = rect.center();
+                    let close = i == 2 && active;
+                    let fill = if close {
+                        Color32::from_rgb(204, 45, 64)
+                    } else if active {
+                        palette.surface_hover
+                    } else {
+                        palette.surface.gamma_multiply(0.52)
+                    };
+                    theme::studio::disc(ui,
+                        c,
+                        if response.is_pointer_button_down_on() {
+                            13.
+                        } else {
+                            15.
+                        },
+                        fill,
+                    );
+                    let stroke =
+                        Stroke::new(1.5, if close { Color32::WHITE } else { palette.text });
+                    match i {
+                        0 => {
+                            p.line_segment([c - vec2(5., 0.), c + vec2(5., 0.)], stroke);
+                        }
+                        1 => {
+                            let frame = Rect::from_center_size(
+                                c,
+                                egui::Vec2::splat(if maximized { 9. } else { 11. }),
+                            );
+                            if maximized {
+                                p.rect_stroke(
+                                    frame.translate(vec2(1.5, -1.5)),
+                                    2.,
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            p.rect(
+                                frame.translate(if maximized {
+                                    vec2(-1.5, 1.5)
+                                } else {
+                                    egui::Vec2::ZERO
+                                }),
+                                2.,
+                                if maximized {
+                                    palette.surface
+                                } else {
+                                    Color32::TRANSPARENT
+                                },
+                                stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        _ => {
+                            for y in [-4.5, 4.5] {
+                                let d = vec2(4.5, y);
+                                p.line_segment([c - d, c + d], stroke);
+                            }
+                        }
+                    }
+                    if response.on_hover_text(name).clicked() {
+                        ui.ctx().send_viewport_cmd(command);
+                    }
+                }
+            });
+        });
 }
 
 pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {

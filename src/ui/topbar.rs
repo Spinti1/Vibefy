@@ -130,11 +130,11 @@ fn badge(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), galley.text())
     });
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(14),
-        palette.accent.gamma_multiply(0.16),
-    );
+    if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+        theme::studio::lens(ui, rect, 14., palette.surface, palette.surface.lerp_to_gamma(palette.accent, 0.15));
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same(14), palette.accent.gamma_multiply(0.16));
+    }
     let icon_center = if labels {
         pos2(rect.left() + 14.0, rect.center().y)
     } else {
@@ -175,7 +175,7 @@ fn nav_button(
         } else {
             egui::Color32::from_black_alpha(20)
         };
-        ui.painter().circle_filled(rect.center(), 16.0, fill);
+        theme::studio::disc(ui, rect.center(), 16.0, fill);
         let color = if !enabled {
             palette.dim
         } else if response.hovered() {
@@ -398,7 +398,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         palette.surface
                     };
-                    ui.painter().circle_filled(rect.center(), 18.0, fill);
+                    theme::studio::disc(ui, rect.center(), 18.0, fill);
                     let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
                     match avatar.as_deref() {
                         Some(url) => super::widgets::paint_cover(
@@ -528,7 +528,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         } else {
                             egui::Color32::from_rgb(41, 121, 255)
                         };
-                        ui.painter().circle_filled(rect.center(), 14.5, fill);
+                        theme::studio::disc(ui, rect.center(), 14.5, fill);
                         theme::paint_icon(
                             ui,
                             Icon::WifiOff,

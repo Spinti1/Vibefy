@@ -53,7 +53,7 @@ mod release_update_tests {
 
     #[test]
     fn builtin_visualizers_render_all_available_effects_without_mod_packages() {
-        assert_eq!(EFFECTS.len(), 8);
+        assert_eq!(EFFECTS.len(), 32);
         for (width, height) in [(1200., 760.), (320., 240.)] {
             for effect in EFFECTS {
                 let mut input = input(width, height);
@@ -69,6 +69,27 @@ mod release_update_tests {
                 input[6] = 0.;
                 assert!(render(effect.id, &input).iter().all(|c| c.kind != 8));
             }
+        }
+    }
+    #[test]
+    fn studio_effects_persist_and_follow_audio() {
+        for effect in &EFFECTS[8..] {
+            let mut p = Preferences::default();
+            assert!(select(&mut p, effect.id, effect.style));
+            assert_eq!(selected(&p), *effect);
+            let mut a = input(820., 460.);
+            a[13] = effect.style as f32;
+            a[12] = 1.;
+            a[18] = 128.;
+            a[64..192].fill(0.8);
+            let loud = render(effect.id, &a);
+            a[64..192].fill(0.);
+            let quiet = render(effect.id, &a);
+            assert!(
+                loud.iter().zip(quiet).any(|(a, b)| a.values != b.values),
+                "{}",
+                effect.label
+            );
         }
     }
     #[test]
@@ -222,7 +243,7 @@ pub struct Effect {
     pub style: u8,
     pub label: &'static str,
 }
-pub const EFFECTS: [Effect; 8] = [
+pub const EFFECTS: [Effect; 32] = [
     Effect {
         id: Id::Vivy,
         style: 0,
@@ -263,6 +284,126 @@ pub const EFFECTS: [Effect; 8] = [
         style: 9,
         label: "SoundVisualizer · Strings",
     },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 16,
+        label: "Studio · Silk",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 17,
+        label: "Studio · Night Sea",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 18,
+        label: "Studio · Rain",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 19,
+        label: "Studio · Fireflies",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 20,
+        label: "Studio · Honeycomb",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 21,
+        label: "Studio · Kaleidoscope",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 22,
+        label: "Studio · Light Ring",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 23,
+        label: "Studio · Northern Lights",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 24,
+        label: "Studio · Vinyl",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 25,
+        label: "Studio · Rings on water",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 26,
+        label: "Studio · Galaxy",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 27,
+        label: "Studio · Black hole",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 28,
+        label: "Studio · Peaks",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 29,
+        label: "Studio · Mountains",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 30,
+        label: "Studio · Fire",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 31,
+        label: "Studio · Smoke",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 32,
+        label: "Studio · Tunnel",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 33,
+        label: "Studio · Highway",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 34,
+        label: "Studio · Ringed planet",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 35,
+        label: "Studio · Lens flare",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 36,
+        label: "Studio · Hologram",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 37,
+        label: "Studio · Lava",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 38,
+        label: "Studio · Deep water",
+    },
+    Effect {
+        id: Id::SoundVisualizer,
+        style: 39,
+        label: "Studio · Neon",
+    },
 ];
 pub const JUICE_EFFECTS: [Effect; 4] = [
     Effect {
@@ -289,9 +430,11 @@ pub const JUICE_EFFECTS: [Effect; 4] = [
 
 pub fn available(p: &Preferences) -> impl Iterator<Item = Effect> {
     let extra = p.active(Id::JuiceVault);
-    EFFECTS
-        .into_iter()
+    let (main, studio) = EFFECTS.split_at(8);
+    main.iter()
+        .copied()
         .chain(JUICE_EFFECTS.into_iter().filter(move |_| extra))
+        .chain(studio.iter().copied())
 }
 
 pub fn selected(preferences: &Preferences) -> Effect {
@@ -540,14 +683,276 @@ impl Frame<'_> {
         }
     }
 
+    // Only the playback clock and live bands drive these scenes. No timers or particles persist.
+    fn studio(&mut self, mode: u8, x: f32, y: f32, w: f32, h: f32, t: f32) {
+        let n = self.detail();
+        let d = w.min(h);
+        let bass = (self.band(0, 24) + self.band(1, 24) + self.band(2, 24)) / 3.;
+        let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+        match mode {
+            16 | 17 => {
+                for layer in 0..8 {
+                    let z = layer as f32 / 7.;
+                    self.line(1. + z + bass, 0.17 + 0.58 * z);
+                    for i in 0..=n {
+                        let f = i as f32 / n as f32;
+                        let v = self.band(i.min(n - 1), n);
+                        let a = f * TAU;
+                        let dy = if mode == 16 {
+                            0.5 + (a * 1.3 + t * 0.7 + z * 2.).sin() * (0.13 + 0.09 * bass)
+                                + (a * 2.7 - t + z * 0.9).cos() * 0.06
+                                + (v - 0.5) * 0.18
+                        } else {
+                            0.37 + 0.5 * z + (a * 1.75 - t * 0.8 - z * 3.).sin() * 0.06
+                                - v * (0.14 + 0.12 * z)
+                        };
+                        self.point(x + f * w, y + dy * h);
+                    }
+                    self.end();
+                }
+            }
+            18 | 19 => {
+                for i in 0..n * 2 {
+                    let v = self.band(i % n, n);
+                    let f = i as f32;
+                    let u = (f * 0.618034).fract();
+                    let phase = (f * 0.3721 + t * (0.12 + 0.07 * (f * 0.8).cos())).fract();
+                    if mode == 18 {
+                        let top = y + phase * h;
+                        let len = h * (0.018 + 0.12 * v);
+                        self.segment(
+                            x + u * w,
+                            top,
+                            x + u * w,
+                            (top + len).min(y + h),
+                            1. + v,
+                            0.18 + v * 0.74,
+                        );
+                    } else {
+                        let px = x + w * (0.06 + u * 0.88 + 0.045 * (t + f).sin());
+                        let py = y + h * (1. - phase);
+                        let r = (d * 0.004).max(0.9) * (0.6 + v);
+                        let a = (phase * PI).sin() * (0.22 + v * 0.76);
+                        self.dot(px, py, r * 3., a * 0.12);
+                        self.dot(px, py, r, a);
+                    }
+                }
+            }
+            20 => {
+                let r = (w / (n as f32).sqrt() / 2.).max(h / 18.);
+                for col in 0..((w / (1.5 * r)) as usize + 1) {
+                    for row in 0..((h / (1.733 * r)) as usize + 1) {
+                        let px = x + col as f32 * r * 1.5;
+                        let py = y + (row as f32 + (col % 2) as f32 * 0.5) * r * 1.733;
+                        let v = self.band((col + row * 3) % 16, 16);
+                        let radius = r * (0.45 + 0.47 * v);
+                        self.line(1. + v * 1.7, 0.14 + v * 0.79);
+                        for j in 0..=6 {
+                            let a = TAU * j as f32 / 6.;
+                            self.point(px + radius * a.cos(), py + radius * a.sin());
+                        }
+                        self.end();
+                    }
+                }
+            }
+            21 | 22 => {
+                for j in 0..6 {
+                    let z = j as f32 / 6.;
+                    self.line(1. + bass * 2., 0.22 + z * 0.64);
+                    for i in 0..=n {
+                        let a = TAU * i as f32 / n as f32;
+                        let v = self.band(((a * 3.).sin().abs() * 23.).round() as usize, 24);
+                        let radius = if mode == 21 {
+                            0.08 + z * 0.18 + (a * 6. + t * 0.55 + z).cos() * 0.065 + 0.14 * v
+                        } else {
+                            0.19 + z * 0.15 + bass * 0.05 + v * 0.07
+                        };
+                        self.point(cx + d * radius * a.cos(), cy + d * radius * a.sin());
+                    }
+                    self.end();
+                }
+            }
+            24 | 25 | 32 | 34 => {
+                let count = if mode == 24 { 22 } else { 10 };
+                if mode == 34 {
+                    self.dot(cx, cy, d * (0.15 + bass * 0.02), 0.72);
+                }
+                for j in 0..count {
+                    let v = self.band(j, count);
+                    let u = j as f32 / count as f32;
+                    let (r, squash, tilt, alpha) = match mode {
+                        24 => (0.12 + u * 0.32, 1., 0., 0.24 + v * 0.48),
+                        25 => {
+                            let p = (u + t * 0.18).fract();
+                            (p * 0.65, 0.54, 0., (1. - p) * (0.4 + v * 0.6))
+                        }
+                        32 => {
+                            let p = (u + t * 0.31).fract();
+                            (0.03 + p * p * 0.71, 1., t * 0.35 + u, 0.24 + v * 0.7)
+                        }
+                        _ => (0.24 + u * 0.24, 0.24, -0.36, 0.15 + v * 0.76),
+                    };
+                    let steps = if mode == 32 { 6 } else { n.clamp(40, 120) };
+                    let (s, c) = tilt.sin_cos();
+                    self.line(1. + v * 2., alpha);
+                    for i in 0..=steps {
+                        let a = i as f32 * TAU / steps as f32;
+                        let dx = d * r * a.cos();
+                        let dy = d * r * a.sin() * squash;
+                        self.point(cx + c * dx - s * dy, cy + s * dx + c * dy);
+                    }
+                    self.end();
+                }
+                if mode == 24 {
+                    self.dot(cx, cy, d * 0.095, 0.78);
+                    self.dot(
+                        cx + d * 0.37 * t.cos(),
+                        cy + d * 0.37 * t.sin(),
+                        d * 0.012,
+                        0.9,
+                    );
+                }
+            }
+            26 | 27 | 30 | 31 | 37 => {
+                for i in 0..n * 3 {
+                    let v = self.band(i % n, n);
+                    let k = i as f32;
+                    let u = (k * 0.618034).fract();
+                    let p = (k * 0.371 + t * (0.11 + u * 0.21)).fract();
+                    let (px, py, r, a) = match mode {
+                        26 | 27 => {
+                            let radial = if mode == 27 { 1. - p } else { u };
+                            let a =
+                                radial * 5. + (i % 4) as f32 * PI * 0.5 + t * 0.36 + 0.24 * k.sin();
+                            let r = (0.08 + radial * 0.4) * (1. + bass * 0.11);
+                            (
+                                cx + d * r * a.cos(),
+                                cy + d * r * a.sin() * if mode == 27 { 0.56 } else { 0.9 },
+                                0.002 + v * 0.005,
+                                0.38 + v * 0.58,
+                            )
+                        }
+                        37 => (
+                            cx + w * 0.43 * (t * 0.33 + k).sin(),
+                            cy + h * 0.36 * (k * 2.7 + t * 0.51).cos(),
+                            0.034 + 0.09 * v,
+                            0.048,
+                        ),
+                        _ => {
+                            let drift = if mode == 31 {
+                                p * 0.14 * (t + p * 5.).sin()
+                            } else {
+                                0.
+                            };
+                            (
+                                cx + w * ((u - 0.5) * (1. - p) * 0.83 + drift),
+                                y + h * (1. - p * (0.55 + 0.4 * v)),
+                                if mode == 31 {
+                                    0.028 + p * 0.1
+                                } else {
+                                    0.009 + (1. - p) * 0.022
+                                },
+                                (1. - p) * if mode == 31 { 0.065 } else { 0.42 },
+                            )
+                        }
+                    };
+                    self.dot(px, py, (r * d).max(0.8), a);
+                }
+            }
+            33 => {
+                for j in 0..13 {
+                    let f = j as f32 / 12. - 0.5;
+                    self.segment(cx, cy, cx + w * f, y + h, 1. + bass * 2., 0.46);
+                    let z = (j as f32 / 13. + t * 0.44).fract().powi(2);
+                    self.segment(
+                        cx - w * z * 0.5,
+                        cy + h * z * 0.5,
+                        cx + w * z * 0.5,
+                        cy + h * z * 0.5,
+                        1. + bass,
+                        0.64,
+                    );
+                }
+            }
+            35 => {
+                let px = cx + 0.32 * w * (t * 0.4).sin();
+                let py = cy + 0.18 * h * (t * 0.6).cos();
+                self.segment(x, py, x + w, py, 1. + bass * 3., 0.68);
+                for i in 0..10 {
+                    let v = self.band(i, 10);
+                    let f = i as f32 / 5.;
+                    self.dot(
+                        px + (cx - px) * f,
+                        py + (cy - py) * f,
+                        d * (0.025 + 0.09 * v),
+                        0.18,
+                    );
+                }
+            }
+            28 | 29 | 36 | 38 | 39 => {
+                for j in 0..12 {
+                    let z = j as f32 / 12.;
+                    self.line(
+                        if mode == 39 {
+                            1. + j as f32 * 0.9
+                        } else {
+                            1. + bass
+                        },
+                        if mode == 39 {
+                            0.78 / (1. + j as f32)
+                        } else {
+                            0.2 + z * 0.65
+                        },
+                    );
+                    for i in 0..=n {
+                        let f = i as f32 / n as f32;
+                        let v = self.band(i.min(n - 1), n);
+                        let a = f * TAU;
+                        let dy = match mode {
+                            28 => 0.8 - 0.56 * v - z * 0.16,
+                            29 => {
+                                0.5 + z * 0.45
+                                    - 0.18 * (a * 1.6 + z * 7. + t * 0.12).sin()
+                                    - 0.21 * v
+                            }
+                            36 => 0.14 + z * 0.76 - 0.16 * v * (a * 2. + t).sin(),
+                            38 => 0.25 + z * 0.59 + 0.09 * (a * 2. - t + z * 4.).sin() + 0.12 * v,
+                            _ => 0.5 + (a * 3. + t).sin() * (0.08 + v * 0.32),
+                        };
+                        self.point(x + f * w, y + dy * h);
+                    }
+                    self.end();
+                }
+            }
+            _ => {
+                for i in 0..n {
+                    let f = i as f32 / n as f32;
+                    let v = self.band(i, n);
+                    let top = y + h * (0.33 + 0.13 * (f * TAU + t * 0.45).sin() - 0.15 * v);
+                    let length = h * (0.14 + 0.24 * v + 0.09 * bass);
+                    for j in 0..4 {
+                        self.rect(
+                            x + w * f,
+                            top + j as f32 * length / 4.,
+                            w / n as f32 + 0.3,
+                            length / 4.,
+                            (0.3 + 0.62 * v) * (1. - j as f32 * 0.24),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn render_sound(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let mode = match self.n(13) as u8 {
-            style @ (0 | 1 | 5 | 6 | 8 | 9 | 12..=15) => style,
+            style @ (0 | 1 | 5 | 6 | 8 | 9 | 12..=39) => style,
             _ => 0,
         };
         let t = self.n(4); // Playback time freezes while paused, independent of UI repaints.
         let cy = y + h / 2.;
         match mode {
+            16..=39 => self.studio(mode, x, y, w, h, t),
             12..=15 => self.juice(mode, x, y, w, h),
             0 | 1 => {
                 // bars.js / centerbars.js

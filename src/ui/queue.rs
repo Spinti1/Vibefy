@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align, Frame, Layout, Margin, Rect, UiBuilder};
+use egui::{Align, Layout, Margin, Rect, UiBuilder};
 
 use crate::api::models::PlayableItem;
 use crate::app::App;
@@ -49,11 +49,11 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         .size_range(fit.range.clone())
         .show_separator_line(false)
         .frame(
-            Frame::new()
-                .fill(palette.panel)
+            super::studio_panel(app,palette.panel)
                 .inner_margin(Margin::symmetric(12, 12)),
         );
     let response = panel.show(ui, |ui| {
+        super::glass_surface(app,ui,ui.max_rect().expand(12.));
         let window_controls = super::window_controls_reservation(
             ui.ctx(),
             app.show_queue_panel,
@@ -458,7 +458,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     let row_height = if compact {
         theme::COMPACT_ROW_HEIGHT
     } else {
-        theme::ROW_HEIGHT
+        theme::studio::Finish::current(ui).layout().row_height
     };
     let queue_len = app.queue.get().map(|queue| queue.queue.len()).unwrap_or(0);
     // The user's own songs get their own section on top; the playing

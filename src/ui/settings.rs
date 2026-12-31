@@ -301,17 +301,86 @@ fn section(
     title: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.add_space(10.0);
-    theme::text(ui, title, theme::bold(18.0), palette.text);
-    ui.add_space(8.0);
+    ui.add_space(6.);
+    let searching = ui
+        .data(|d| d.get_temp::<String>(egui::Id::new(SETTINGS_FILTER_ID)))
+        .is_some_and(|s| !s.trim().is_empty());
+    let id = ui.make_persistent_id(("category", title, searching));
+    let mut open = ui
+        .data(|d| d.get_temp::<bool>(id))
+        .unwrap_or(searching || (cfg!(all(feature = "demo", not(test))) && title == "Themes"));
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().min(802.), 52.),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
+    });
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let hover = response.hovered() || response.has_focus();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hover"), hover || open, 0.14);
+    let p = ui.painter();
+    let glass = theme::studio::Finish::current(ui) == theme::studio::Finish::Glass;
+    let fill = palette.surface.lerp_to_gamma(palette.accent, t * 0.085);
+    if glass {
+        theme::studio::lens(
+            ui,
+            rect,
+            14.,
+            fill,
+            fill.lerp_to_gamma(palette.accent, 0.22),
+        );
+    } else {
+        p.rect_filled(rect, 14., fill);
+        p.rect_stroke(
+            rect,
+            14.,
+            Stroke::new(1., palette.outline.lerp_to_gamma(palette.accent, t * 0.35)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    p.text(
+        rect.left_center() + Vec2::new(18., 0.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        theme::semibold(16.),
+        palette.text,
+    );
+    theme::paint_icon(
+        ui,
+        if open {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        },
+        egui::Rect::from_center_size(rect.right_center() - Vec2::new(24., 0.), Vec2::splat(18.)),
+        17.,
+        if open {
+            palette.accent
+        } else {
+            palette.secondary
+        },
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !open {
+        return;
+    }
+    ui.add_space(3.);
     Frame::new()
-        .fill(
-            palette
-                .surface
-                .gamma_multiply(if palette.dark { 0.7 } else { 1.0 }),
-        )
+        .fill(palette.surface.gamma_multiply(if glass {
+            0.48
+        } else if palette.dark {
+            0.7
+        } else {
+            1.0
+        }))
         .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS + 2))
+        .corner_radius(CornerRadius::same(14))
         // Every row leaves 10 points below itself for the next one, so the
         // bottom margin is that much less than the top one (#1037).
         .inner_margin(Margin {
@@ -386,10 +455,297 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .unwrap_or(false);
     let mut changed = false;
     let mut any_visible = false;
+    let appearance = gettext(locale, "Appearance");
+    let theme_title = gettext(locale, "Theme");
+    let theme_guide = gettext(locale, "How to make a theme");
+    let themes_folder = gettext(locale, "Open themes folder");
+    let accent_from_art = gettext(locale, "Colour from album art");
+    let sidebar_compact = gettext(locale, "Compact library sidebar");
+    let tracklist_compact = gettext(locale, "Compact track list");
+    let middle_click = gettext(locale, "Middle-click autoscroll");
+    let custom_titlebar = gettext(locale, "Custom title bar");
+    let show_custom_titlebar = cfg!(target_os = "linux") || app.windows_controls_visible();
+    let player_bar_vis = gettext(locale, "Player bar visualizer");
+    let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
+    let appearance_rows = [
+        RowText::new(theme_title.clone(), {
+            let detail = theme::catalog_detail(
+                &app.custom_themes,
+                locale,
+                app.settings.custom_theme.as_deref(),
+            );
+            if !detail.is_empty() {
+                detail
+            } else if app.custom_themes.follows_omarchy() {
+                gettext(locale, "Follow system uses your Omarchy colours.")
+            } else {
+                gettext(
+                    locale,
+                    "Follow system uses your desktop's light or dark appearance.",
+                )
+            }
+        }),
+        RowText::new(
+            gettext(locale, "Language"),
+            gettext(
+                locale,
+                "System follows your computer's language. Untranslated text stays in English.",
+            ),
+        ),
+        RowText::new(
+            accent_from_art.clone(),
+            gettext(
+                locale,
+                "Use the current cover's colour on pages and the player bar.",
+            ),
+        ),
+        RowText::new(
+            sidebar_compact.clone(),
+            gettext(locale, "Show names without covers in the sidebar."),
+        ),
+        RowText::new(
+            tracklist_compact.clone(),
+            gettext(locale, "Show each track on one line without a cover."),
+        ),
+        RowText::new(
+            gettext(locale, "Interface zoom"),
+            super::keys::platform_shortcut(
+                &gettext(
+                    locale,
+                    "Ctrl+Plus and Ctrl+Minus work anywhere; Ctrl+0 resets.",
+                ),
+                &gettext(
+                    locale,
+                    "Cmd+Plus and Cmd+Minus work anywhere; Cmd+0 resets.",
+                ),
+            )
+            .to_owned(),
+        ),
+        RowText::new(
+            middle_click.clone(),
+            gettext(
+                locale,
+                "Middle-click a list, then move the pointer to scroll it. Off by default, because a middle click usually pastes on Linux.",
+            ),
+        )
+        .when(cfg!(target_os = "linux")),
+        RowText::new(
+            custom_titlebar.clone(),
+            gettext(
+                locale,
+                "Draw Vibefy's own title bar and window buttons instead of the desktop's.",
+            ),
+        )
+        .when(show_custom_titlebar),
+        RowText::new(
+            player_bar_vis.clone(),
+            gettext(
+                locale,
+                "Show the song moving behind the player bar's controls while it plays here.",
+            ),
+        ),
+        RowText::new(
+            player_bar_vis_click.clone(),
+            gettext(locale, "Allow clicks on empty player bar space to cycle the visualizer."),
+        ),
+        RowText::new(
+            gettext(locale, "Frame rate"),
+            gettext(
+                locale,
+                "How often the player bar and mini player visualizers draw. Lower rates use fewer resources.",
+            ),
+        ),
+    ];
+    let studio = theme::studio::COLORS;
+    let match_name = |name: &str| name.to_lowercase().contains(&needle);
+    let show_finish =
+        "interface layout buttons vibefy liquid glass element colors customize colors"
+            .contains(&needle);
+    let native_match = ThemeChoice::ALL
+        .into_iter()
+        .any(|c| match_name(&c.label(locale)))
+        || app
+            .custom_themes
+            .picker_themes()
+            .any(|t| match_name(&fastframe_theme::display_name(&t.filename)));
+    if show_finish
+        || section_matches(&needle, "Themes", &appearance_rows[..1])
+        || native_match
+        || studio.iter().any(|(name, _)| match_name(name))
+    {
+        any_visible = true;
+        section(ui, &palette, "Themes", |ui| {
+            let all = needle.is_empty() || "themes element colors".contains(&needle);
+            if all || show_finish {
+                ui.horizontal_wrapped(|ui| {
+                    theme::text(ui, "Interface", theme::semibold(14.), palette.secondary);
+                    for (finish, label) in theme::studio::Finish::OPTIONS {
+                        if theme::soft_button(
+                            ui,
+                            &palette,
+                            None,
+                            label,
+                            app.settings.button_finish == finish,
+                        )
+                        .clicked()
+                        {
+                            app.settings.button_finish = finish;
+                            finish.install(ui.ctx());
+                            let layout = finish.layout();
+                            if layout.library_width > 0. {
+                                app.settings.sidebar_width = layout.library_width;
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(12.);
+            }
+            theme::text(
+                ui,
+                "Element colors",
+                theme::semibold(14.),
+                palette.secondary,
+            );
+            if all || show_finish {
+                changed |= theme::studio::edit_colors(ui, &mut app.settings);
+            }
+            let columns = ((ui.available_width() + 8.) / 177.).floor().clamp(1., 4.) as usize;
+            let width = ((ui.available_width() + 8.) / columns as f32 - 8.).max(60.);
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            ui.horizontal_wrapped(|ui| {
+                let mut card = |name: &str, p: theme::Palette, selected: bool| -> bool {
+                    if !all && !match_name(name) {
+                        return false;
+                    }
+                    let (rect, res) =
+                        ui.allocate_exact_size(Vec2::new(width, 62.), egui::Sense::click());
+                    res.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+                    });
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+                            theme::studio::lens(
+                                ui,
+                                rect,
+                                14.,
+                                p.panel,
+                                p.panel.lerp_to_gamma(p.accent, 0.24),
+                            );
+                        } else {
+                            painter.rect_filled(rect, 14., p.panel);
+                        }
+                        let edge = if selected || res.hovered() || res.has_focus() {
+                            p.accent
+                        } else {
+                            p.outline
+                        };
+                        painter.rect_stroke(
+                            rect,
+                            14.,
+                            Stroke::new(if selected { 2. } else { 1. }, edge),
+                            egui::StrokeKind::Inside,
+                        );
+                        for (i, c) in [p.accent, p.secondary, p.text].into_iter().enumerate() {
+                            painter.circle_filled(
+                                rect.min + Vec2::new(18. + i as f32 * 17., 17.),
+                                6.,
+                                c,
+                            );
+                        }
+                        if selected {
+                            theme::paint_icon(
+                                ui,
+                                Icon::Check,
+                                egui::Rect::from_center_size(
+                                    rect.right_top() + Vec2::new(-18., 17.),
+                                    Vec2::splat(16.),
+                                ),
+                                15.,
+                                p.accent,
+                            );
+                        }
+                        painter.text(
+                            rect.left_bottom() + Vec2::new(12., -10.),
+                            egui::Align2::LEFT_BOTTOM,
+                            name,
+                            theme::semibold(13.),
+                            p.text,
+                        );
+                    }
+                    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                };
+                for choice in ThemeChoice::ALL {
+                    let p = match choice {
+                        ThemeChoice::Dark => theme::Palette::dark(),
+                        ThemeChoice::Light => theme::Palette::light(),
+                        ThemeChoice::System if palette.dark => theme::Palette::dark(),
+                        ThemeChoice::System => theme::Palette::light(),
+                    };
+                    if card(
+                        &choice.label(locale),
+                        p,
+                        app.settings.custom_theme.is_none() && app.settings.theme == choice,
+                    ) {
+                        app.actions.push(Action::SetTheme(choice));
+                    }
+                }
+                for entry in app.custom_themes.picker_themes() {
+                    let name = fastframe_theme::display_name(&entry.filename);
+                    if card(
+                        &name,
+                        entry.palette,
+                        app.settings.custom_theme.as_ref() == Some(&entry.filename),
+                    ) {
+                        app.actions
+                            .push(Action::SetCustomTheme(entry.filename.clone()));
+                    }
+                }
+                for &(name, colors) in studio {
+                    if name == "Obsidian Cyan" {
+                        continue;
+                    }
+                    let filename = format!("Vibefy - {name}.json");
+                    if card(
+                        name,
+                        theme::studio::palette(colors),
+                        app.settings.custom_theme.as_ref() == Some(&filename),
+                    ) {
+                        app.actions.push(Action::SetCustomTheme(filename));
+                    }
+                }
+            });
+            if all {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::ExternalLink),
+                        &themes_folder,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::OpenThemesFolder);
+                    }
+                    if theme::soft_button(ui, &palette, Some(Icon::Globe), &theme_guide, false)
+                        .clicked()
+                    {
+                        app.actions.push(Action::OpenUrl(THEMES_GUIDE_URL.into()));
+                    }
+                });
+            }
+            ui.add_space(10.);
+        });
+    }
     if crate::recommendations::available(app)
         && (needle.is_empty() || "recommendation privacy private listening".contains(&needle))
     {
-        crate::recommendations::privacy(app, ui);
+        section(ui, &palette, "Privacy", |ui| {
+            crate::recommendations::privacy(app, ui)
+        });
         any_visible = true;
     }
     let open_folder = gettext(locale, "Open folder");
@@ -917,208 +1273,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    let appearance = gettext(locale, "Appearance");
-    let theme_title = gettext(locale, "Theme");
-    let theme_guide = gettext(locale, "How to make a theme");
-    let themes_folder = gettext(locale, "Open themes folder");
-    let accent_from_art = gettext(locale, "Colour from album art");
-    let sidebar_compact = gettext(locale, "Compact library sidebar");
-    let tracklist_compact = gettext(locale, "Compact track list");
-    let middle_click = gettext(locale, "Middle-click autoscroll");
-    let custom_titlebar = gettext(locale, "Custom title bar");
-    let show_custom_titlebar = cfg!(target_os = "linux") || app.windows_controls_visible();
-    let player_bar_vis = gettext(locale, "Player bar visualizer");
-    let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
-    let appearance_rows = [
-        RowText::new(theme_title.clone(), {
-            let detail = theme::catalog_detail(
-                &app.custom_themes,
-                locale,
-                app.settings.custom_theme.as_deref(),
-            );
-            if !detail.is_empty() {
-                detail
-            } else if app.custom_themes.follows_omarchy() {
-                gettext(locale, "Follow system uses your Omarchy colours.")
-            } else {
-                gettext(
-                    locale,
-                    "Follow system uses your desktop's light or dark appearance.",
-                )
-            }
-        }),
-        RowText::new(
-            gettext(locale, "Language"),
-            gettext(
-                locale,
-                "System follows your computer's language. Untranslated text stays in English.",
-            ),
-        ),
-        RowText::new(
-            accent_from_art.clone(),
-            gettext(
-                locale,
-                "Use the current cover's colour on pages and the player bar.",
-            ),
-        ),
-        RowText::new(
-            sidebar_compact.clone(),
-            gettext(locale, "Show names without covers in the sidebar."),
-        ),
-        RowText::new(
-            tracklist_compact.clone(),
-            gettext(locale, "Show each track on one line without a cover."),
-        ),
-        RowText::new(
-            gettext(locale, "Interface zoom"),
-            super::keys::platform_shortcut(
-                &gettext(
-                    locale,
-                    "Ctrl+Plus and Ctrl+Minus work anywhere; Ctrl+0 resets.",
-                ),
-                &gettext(
-                    locale,
-                    "Cmd+Plus and Cmd+Minus work anywhere; Cmd+0 resets.",
-                ),
-            )
-            .to_owned(),
-        ),
-        RowText::new(
-            middle_click.clone(),
-            gettext(
-                locale,
-                "Middle-click a list, then move the pointer to scroll it. Off by default, because a middle click usually pastes on Linux.",
-            ),
-        )
-        .when(cfg!(target_os = "linux")),
-        RowText::new(
-            custom_titlebar.clone(),
-            gettext(
-                locale,
-                "Draw Vibefy's own title bar and window buttons instead of the desktop's.",
-            ),
-        )
-        .when(show_custom_titlebar),
-        RowText::new(
-            player_bar_vis.clone(),
-            gettext(
-                locale,
-                "Show the song moving behind the player bar's controls while it plays here.",
-            ),
-        ),
-        RowText::new(
-            player_bar_vis_click.clone(),
-            gettext(locale, "Allow clicks on empty player bar space to cycle the visualizer."),
-        ),
-        RowText::new(
-            gettext(locale, "Frame rate"),
-            gettext(
-                locale,
-                "How often the player bar and mini player visualizers draw. Lower rates use fewer resources.",
-            ),
-        ),
-    ];
-    if section_matches(&needle, &appearance, &appearance_rows) {
+    if section_matches(&needle, &appearance, &appearance_rows[1..]) {
         any_visible = true;
         section(ui, &palette, &appearance, |ui| {
-            // Wide enough for the theme's two buttons side by side.
-            let theme_buttons_width = theme::soft_button_width(ui, &theme_guide)
-                + theme::soft_button_width(ui, &themes_folder)
-                + 6.0;
-            filtered_row_sized(
-                ui,
-                &palette,
-                &needle,
-                &appearance,
-                &appearance_rows[0],
-                theme_buttons_width,
-                |ui| {
-                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                        let selected = app
-                            .settings
-                            .custom_theme
-                            .as_deref()
-                            .map(|filename| fastframe_theme::display_name(filename).into())
-                            .unwrap_or_else(|| app.settings.theme.label(locale));
-                        let response = egui::ComboBox::from_id_salt("appearance_theme")
-                            .selected_text(selected.as_ref())
-                            .width(200.0_f32.min(ui.available_width()))
-                            .show_ui(ui, |ui| {
-                                for choice in ThemeChoice::ALL {
-                                    if ui
-                                        .selectable_label(
-                                            app.settings.custom_theme.is_none()
-                                                && app.settings.theme == choice,
-                                            choice.label(locale).as_ref(),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.actions.push(Action::SetTheme(choice));
-                                    }
-                                }
-                                if app.custom_themes.picker_themes().next().is_some() {
-                                    ui.separator();
-                                }
-                                for theme in app.custom_themes.picker_themes() {
-                                    if ui
-                                        .selectable_label(
-                                            app.settings.custom_theme.as_deref()
-                                                == Some(theme.filename.as_str()),
-                                            fastframe_theme::display_name(&theme.filename),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.actions
-                                            .push(Action::SetCustomTheme(theme.filename.clone()));
-                                    }
-                                }
-                            });
-                        response.response.widget_info(|| {
-                            let mut info = egui::WidgetInfo::labeled(
-                                egui::WidgetType::ComboBox,
-                                ui.is_enabled(),
-                                theme_title.as_ref(),
-                            );
-                            info.current_text_value = Some(selected.to_string());
-                            info
-                        });
-                        // The guide to writing a theme sits beside the folder
-                        // it goes in, and above it when both do not fit.
-                        let (guide, folder) = (&theme_guide, &themes_folder);
-                        let gap = 6.0;
-                        let mut buttons = |ui: &mut egui::Ui| {
-                            if theme::soft_button(ui, &palette, Some(Icon::Globe), guide, false)
-                                .clicked()
-                            {
-                                app.actions.push(Action::OpenUrl(THEMES_GUIDE_URL.into()));
-                            }
-                            if theme::soft_button(
-                                ui,
-                                &palette,
-                                Some(Icon::ExternalLink),
-                                folder,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                app.actions.push(Action::OpenThemesFolder);
-                            }
-                        };
-                        let both = theme::soft_button_width(ui, guide)
-                            + theme::soft_button_width(ui, folder)
-                            + gap;
-                        if ui.available_width() >= both {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                buttons(ui);
-                            });
-                        } else {
-                            ui.spacing_mut().item_spacing.y = gap;
-                            buttons(ui);
-                        }
-                    });
-                },
-            );
             filtered_row(
                 ui,
                 &palette,
@@ -1568,12 +1725,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.label("Last 7 playback attempts on this device. Cleared when Vibefy exits.");
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let label = if preview.is_some() { "Refresh report" } else { "Generate report" };
-                if theme::soft_button(ui, &palette, Some(Icon::AudioLines), label, false).clicked() {
+                let label = if preview.is_some() {
+                    "Refresh report"
+                } else {
+                    "Generate report"
+                };
+                if theme::soft_button(ui, &palette, Some(Icon::AudioLines), label, false).clicked()
+                {
                     preview = Some(Report::snapshot());
                     ui.data_mut(|d| d.insert_temp(id, preview.clone()));
                 }
-                if preview.is_some() && theme::soft_button(ui, &palette, None, "Clear diagnostics", false).clicked() {
+                if preview.is_some()
+                    && theme::soft_button(ui, &palette, None, "Clear diagnostics", false).clicked()
+                {
                     playback_report::clear();
                     preview = None;
                     ui.data_mut(|d| d.remove::<Option<Report>>(id));
@@ -1586,7 +1750,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.label("Only timing, status and technical codes are included. GitHub opens a draft. Your GitHub username and report will be public if you submit it.");
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if theme::soft_button(ui, &palette, None, "Review on GitHub ↗", false).clicked() {
+                        if theme::soft_button(ui, &palette, None, "Review on GitHub ↗", false)
+                            .clicked()
+                        {
                             app.actions.push(Action::OpenUrl(report.github_url()));
                         }
                         if theme::soft_button(ui, &palette, None, "Copy report", false).clicked() {
@@ -1594,7 +1760,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     });
                 }
-                Some(None) => { ui.label("Play a track on this device, then refresh the report."); }
+                Some(None) => {
+                    ui.label("Play a track on this device, then refresh the report.");
+                }
                 None => {}
             }
         });
@@ -1886,7 +2054,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.add_space(12.0);
             theme::text(ui, "SoundVisualizer", theme::semibold(15.0), palette.text);
-            ui.label("12 built-in 2D effects adapted from CaYatur (Çağan Turgut / CaYaDev), MIT. Uses live post-EQ audio; Canvas bloom and GPU modes are not included.");
+            ui.label("Includes effects adapted from CaYatur (Çağan Turgut / CaYaDev), MIT. Eight additional Studio scenes react to live audio.");
             credit_link(
                 &mut app.actions,
                 ui,
@@ -2242,6 +2410,154 @@ mod tests {
 
     /// Save preset saves the typed name, and the saved preset in use offers
     /// its Delete (#702).
+    #[test]
+    fn studio_settings_categories_select_and_search() {
+        use crate::model::Action;
+        use egui::accesskit::{Action as AccessibleAction, ActionRequest, TreeId};
+        let root = std::env::temp_dir().join(format!(
+            "studio-category-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let mut app = crate::app::App::new(
+            &crate::backend::Waker::default(),
+            crate::paths::AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            crate::settings::Settings::default(),
+            crate::app::AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let frame = |app: &mut crate::app::App, events| {
+            app.actions.clear();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 2400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| super::show(app, ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let click = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert!(!node.is_disabled(), "{label} is enabled");
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                action: AccessibleAction::Click,
+                data: None,
+            })]
+        };
+
+        let closed = frame(&mut app, vec![]);
+        assert!(
+            !closed
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Aurora"))
+        );
+        let opened = frame(&mut app, click(&closed, "Themes"));
+        for label in ["Dark", "Light", "Follow system", "Liquid Glass"] {
+            assert!(
+                opened.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "{label}"
+            );
+        }
+        for label in [
+            "Spotify",
+            "Obsidian Cyan",
+            "Night Drive",
+            "Transparency",
+            "Refraction",
+            "Tinted",
+        ] {
+            assert!(
+                !opened.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "{label}"
+            );
+        }
+        let _ = frame(&mut app, click(&opened, "Aurora"));
+        let choice = app
+            .actions
+            .drain(..)
+            .find(|a| matches!(a, Action::SetCustomTheme(_)))
+            .unwrap();
+        app.apply(choice, &ctx);
+        assert_eq!(
+            app.settings.fixed_palette(),
+            Some(
+                crate::theme::studio::find("Vibefy - Aurora.json")
+                    .unwrap()
+                    .palette
+            )
+        );
+        let themes = frame(&mut app, vec![]);
+        let _ = frame(&mut app, click(&themes, "Liquid Glass"));
+        assert_eq!(
+            app.settings.button_finish,
+            crate::theme::studio::Finish::Glass
+        );
+        assert_eq!(app.settings.sidebar_width, 304.);
+        assert_eq!(
+            app.settings.custom_theme.as_deref(),
+            Some("Vibefy - Aurora.json")
+        );
+        let colors = crate::theme::studio::tokens(app.settings.custom_theme.as_deref()).unwrap();
+        assert_eq!(colors[10], 0x6dffc0);
+        assert_eq!(colors[12], 0xb59cff);
+        let glass = frame(&mut app, vec![]);
+        assert!(!glass.nodes.iter().any(|(_, n)| matches!(
+            n.label(),
+            Some("Clear" | "Tinted" | "Transparency" | "Blur" | "Edge highlights" | "Refraction")
+        )));
+        let _ = frame(&mut app, click(&glass, "Dark"));
+        assert!(
+            app.actions
+                .iter()
+                .any(|a| matches!(a, Action::SetTheme(crate::settings::ThemeChoice::Dark)))
+        );
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new(super::SETTINGS_FILTER_ID),
+                String::from("cherry"),
+            )
+        });
+        let results = frame(&mut app, vec![]);
+        assert!(
+            results
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Cherry Cola"))
+        );
+        assert!(
+            !results
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Aurora"))
+        );
+    }
     #[test]
     fn equalizer_preset_controls_save_and_delete_by_name() {
         use crate::model::Action;

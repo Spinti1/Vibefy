@@ -260,6 +260,10 @@ pub struct Settings {
     /// `spotify:local:` songs play from; `None` plays none.
     pub local_files_folder: Option<String>,
     pub theme: ThemeChoice,
+    #[serde(default)]
+    pub button_finish: crate::theme::studio::Finish,
+    #[serde(default)]
+    pub studio_colors: Option<[u32; 14]>,
     /// The interface language; older files without it follow the system.
     pub language: LanguageChoice,
     /// Filename selected from the local themes directory.
@@ -477,6 +481,8 @@ impl Default for Settings {
             audio_cache: true,
             audio_cache_mb: 1024,
             theme: ThemeChoice::System,
+            button_finish: Default::default(),
+            studio_colors: None,
             language: LanguageChoice::System,
             custom_theme: None,
             custom_theme_cache: None,
@@ -575,6 +581,10 @@ impl Settings {
 
     /// The one palette shown whatever the system's appearance: a chosen
     /// palette file, or Omarchy's while Follow system follows it.
+    pub(crate) fn glass(&self) -> crate::theme::studio::Glass {
+        crate::theme::studio::Glass::for_layout(self.button_finish.layout())
+    }
+
     pub(crate) fn fixed_palette(&self) -> Option<crate::theme::Palette> {
         let theme = if self.custom_theme.is_some() {
             self.custom_theme_cache.as_ref()

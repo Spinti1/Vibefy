@@ -32,7 +32,11 @@ pub(super) fn paint_neighbour(app: &App, ui: &egui::Ui, rect: egui::Rect, next: 
         .map(|t| t.title.as_str())
         .unwrap_or(fallback);
     let p = app.palette;
-    ui.painter().rect_filled(rect, 21.0, p.surface);
+    if theme::studio::Finish::current(ui) == theme::studio::Finish::Glass {
+        theme::studio::lens(ui, rect, 21., p.surface, p.surface.lerp_to_gamma(p.accent, 0.1));
+    } else {
+        ui.painter().rect_filled(rect, 21.0, p.surface);
+    }
     let width = rect.width();
     let cy = rect.center().y;
     let cover_size = if width >= 100.0 {
