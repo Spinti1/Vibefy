@@ -60,12 +60,14 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
         for (i, v) in app.addons.bands.iter().take(128).enumerate() {
             input[64 + i] = *v;
         }
-        for (i, sample) in app.addons.waveform.iter().take(256).enumerate() {
-            input[3328 + i] = *sample;
-        }
-        for (r, row) in app.addons.ridges.iter().take(24).enumerate() {
-            for (i, v) in row.iter().take(128).enumerate() {
-                input[256 + r * 128 + i] = *v;
+        if id == Id::Vivy || !(16..=39).contains(&config.style) {
+            for (i, sample) in app.addons.waveform.iter().take(256).enumerate() {
+                input[3328 + i] = *sample;
+            }
+            for (r, row) in app.addons.ridges.iter().take(24).enumerate() {
+                for (i, v) in row.iter().take(128).enumerate() {
+                    input[256 + r * 128 + i] = *v;
+                }
             }
         }
     }
@@ -74,7 +76,20 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
             input[i] = v;
         }
     }
-    let commands = if visual {
+    let studio = id == Id::SoundVisualizer
+        && (16..=39).contains(&config.style)
+        && super::music_light::paint(
+            ui,
+            rect,
+            config,
+            input,
+            app.visualizer_art_palette(),
+            app.palette.accent,
+        );
+    let commands = if studio {
+        // Only the cover and refresh commands remain in the native foreground.
+        crate::visualizers::foreground(id, input)
+    } else if visual {
         crate::visualizers::render(id, input)
     } else {
         let Ok(commands) = guest.unwrap().render(input.to_vec()) else {
@@ -249,7 +264,11 @@ pub fn render(app: &App, ui: &egui::Ui, id: Id, rect: Rect, extra: &[(usize, f32
                             ..Default::default()
                         },
                         Rect::from_center_size(pos2(a, b), Vec2::splat(c.clamp(0., 4096.))),
-                        d.clamp(0., 100.),
+                        if studio && config.style == 24 {
+                            d.min(127.)
+                        } else {
+                            d.clamp(0., 100.)
+                        },
                         Icon::Music,
                         Some(app.backend.art()),
                     );

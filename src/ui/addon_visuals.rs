@@ -330,11 +330,13 @@ fn fullscreen_controls(app: &mut App, ui: &mut egui::Ui, mode: Id) {
                                     .text("Smoothness")
                                     .show_value(false),
                             );
-                            ui.add(
-                                egui::Slider::new(&mut config.detail, 24..=96)
-                                    .text("Detail")
-                                    .show_value(false),
-                            );
+                            if mode != Id::SoundVisualizer || !(16..=39).contains(&config.style) {
+                                ui.add(
+                                    egui::Slider::new(&mut config.detail, 24..=96)
+                                        .text("Detail")
+                                        .show_value(false),
+                                );
+                            }
                         }
                         ui.add(egui::Slider::new(&mut config.fps, 15..=60).text("FPS"))
                             .on_hover_text("Lower values reduce graphics work.");

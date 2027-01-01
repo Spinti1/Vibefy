@@ -24,6 +24,7 @@ pub mod player_bar;
 
 mod juice_visual;
 mod music_background;
+pub mod music_light;
 mod prerelease;
 pub mod queue;
 pub mod radio;

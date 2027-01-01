@@ -466,6 +466,21 @@ pub fn render(id: Id, input: &[f32]) -> Vec<Draw> {
         Id::SoundVisualizer => frame.render_sound(x, y, w, h),
         _ => {}
     }
+    finish(frame, id, x, y, w, h)
+}
+
+pub(crate) fn foreground(id: Id, input: &[f32]) -> Vec<Draw> {
+    let mut frame = Frame {
+        input,
+        output: Vec::new(),
+    };
+    if frame.n(6) > 0. {
+        frame.repaint(frame.n(26));
+    }
+    finish(frame, id, input[0], input[1], input[2], input[3])
+}
+
+fn finish(mut frame: Frame<'_>, id: Id, x: f32, y: f32, w: f32, h: f32) -> Vec<Draw> {
     if id.is_visualizer() && frame.n(16) > 0. {
         let dim = w.min(h);
         let scale = if frame.n(21) > 0. {
@@ -473,7 +488,7 @@ pub fn render(id: Id, input: &[f32]) -> Vec<Draw> {
         } else {
             1.
         };
-        let offset = if matches!(frame.n(13) as u8, 12..=15) {
+        let offset = if matches!(frame.n(13) as u8, 12..=39) {
             0.
         } else {
             20.
@@ -483,7 +498,12 @@ pub fn render(id: Id, input: &[f32]) -> Vec<Draw> {
         let size = size.min(dim * 0.5);
         let cx = cx.clamp(x + size / 2., x + w - size / 2.);
         let cy = cy.clamp(y + size / 2., y + h - size / 2.);
-        frame.draw(7, [cx, cy, size, 12., 0., 0., 0., 0.]);
+        let corner = if frame.n(13) as u8 == 24 {
+            size * 0.5
+        } else {
+            12.
+        };
+        frame.draw(7, [cx, cy, size, corner, 0., 0., 0., 0.]);
     }
     frame.output
 }
